@@ -102,3 +102,45 @@ jobs:
             200) echo " ✓ DATABASE_URL 已同步,Render 會自動重新部署" ;;
             *)   echo "::error::同步失敗"; exit 1 ;;
           esac
+
+      - name: Copy BROADCAST_TICK_SECRET into Render
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          BROADCAST_TICK_SECRET: ${{ secrets.BROADCAST_TICK_SECRET }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${RENDER_API_KEY:-}" ]; then
+            echo "::warning::RENDER_API_KEY 沒設,跳過"
+            exit 0
+          fi
+          if [ -z "${BROADCAST_TICK_SECRET:-}" ]; then
+            echo "::warning::BROADCAST_TICK_SECRET 沒設,跳過"
+            exit 0
+          fi
+          if [ -z "${RENDER_SERVICE_ID:-}" ]; then
+            echo "::error::RENDER_SERVICE_ID repo variable 沒設"
+            exit 1
+          fi
+
+          payload=$(jq -n --arg v "$BROADCAST_TICK_SECRET" '{value:$v}')
+
+          # 同上,只用「單一 key」endpoint,避免整組 replace 洗掉其他 env var。
+          # 不印出 secret 值,回應只報 key 名稱。
+          code=$(curl -sS -o /tmp/out2.json -w "%{http_code}" \
+            --max-time 60 \
+            -X PUT \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/env-vars/BROADCAST_TICK_SECRET" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Accept: application/json" \
+            -H "Content-Type: application/json" \
+            -d "$payload")
+
+          echo "HTTP ${code}"
+          jq -r '.envVar.key' /tmp/out2.json 2>/dev/null || echo "(no json body)"
+
+          case "$code" in
+            200) echo " ✓ BROADCAST_TICK_SECRET 已同步,Render 會自動重新部署" ;;
+            *)   echo "::error::同步失敗"; exit 1 ;;
+          esac
