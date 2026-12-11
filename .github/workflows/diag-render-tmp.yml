@@ -1,0 +1,37 @@
+name: Diag Render (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Show service and latest deploys
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+        run: |
+          set -euo pipefail
+          echo "== service =="
+          curl -sS --max-time 60 \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Accept: application/json" \
+            | jq '{name: .name, suspended: .suspended, serviceDetails: {url: .serviceDetails.url, env: .serviceDetails.env, plan: .serviceDetails.plan}}'
+          echo "== latest deploys =="
+          curl -sS --max-time 60 \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys?limit=5" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Accept: application/json" \
+            | jq '[.[] | {status: .deploy.status, trigger: .deploy.trigger, createdAt: .deploy.createdAt, finishedAt: .deploy.finishedAt, commit: .deploy.commit.id[0:7]}]'
+          echo "== env var keys only =="
+          curl -sS --max-time 60 \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/env-vars" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Accept: application/json" \
+            | jq '[.[] | .envVar.key]'
