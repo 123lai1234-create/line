@@ -1,0 +1,72 @@
+name: Diagnose SSO deploy state (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check env keys and recent deploys
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+        run: |
+          set -euo pipefail
+          curl -sS --max-time 60 \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/env-vars" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Accept: application/json" > /tmp/envs.json
+          echo "env keys: $(jq -r '[.[] | .envVar.key] | join(",")' /tmp/envs.json)"
+          curl -sS --max-time 60 \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys?limit=6" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Accept: application/json" > /tmp/deploys.json
+          jq -r '.[] | .deploy | "deploy \(.id) status=\(.status) created=\(.createdAt) commit=\(.commit.id[0:7])"' /tmp/deploys.json
+
+      - name: Trigger fresh deploy and verify SSO
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+          SSO_SECRET: ${{ secrets.SSO_SECRET }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /tmp/newdeploy.json -w "%{http_code}" --max-time 60 -X POST \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Accept: application/json" \
+            -H "Content-Type: application/json" \
+            -d '{"clearCache": "do_not_clear"}')
+          echo "POST deploy -> HTTP $code"
+          jq -r '"new deploy: \(.id) status=\(.status)"' /tmp/newdeploy.json 2>/dev/null || cat /tmp/newdeploy.json
+
+          BASE="https://line-bot-api-sxhz.onrender.com"
+          ok=0
+          for i in $(seq 1 24); do
+            sleep 20
+            TOKEN=$(SSO_SECRET="$SSO_SECRET" python3 -c "
+          import os, time, hmac, hashlib
+          exp = int(time.time() * 1000) + 60000
+          payload = f'sso.{exp}'
+          sig = hmac.new(os.environ['SSO_SECRET'].encode(), payload.encode(), hashlib.sha256).hexdigest()
+          print(f'{payload}.{sig}')
+          ")
+            code=$(curl -sS -c /tmp/cookies.txt -o /dev/null -w "%{http_code}" --max-time 30 \
+              "$BASE/api/auth/sso?token=$TOKEN" || echo "000")
+            echo "try $i: sso -> HTTP $code"
+            if [ "$code" = "302" ]; then ok=1; break; fi
+          done
+          if [ "$ok" = "1" ]; then
+            scode=$(curl -sS -b /tmp/cookies.txt -o /dev/null -w "%{http_code}" --max-time 30 "$BASE/api/stats")
+            echo "GET /api/stats with sso session -> HTTP $scode"
+            bad=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 \
+              "$BASE/api/auth/sso?token=sso.9999999999999.deadbeef")
+            echo "garbage token -> HTTP $bad"
+          else
+            echo "SSO still not accepting tokens after fresh deploy"
+            exit 1
+          fi
