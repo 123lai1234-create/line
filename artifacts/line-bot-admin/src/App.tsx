@@ -10,6 +10,7 @@ const Login = lazy(() => import("@/pages/login"));
 const Dashboard = lazy(() => import("@/pages/dashboard"));
 const Profile = lazy(() => import("@/pages/profile"));
 const Broadcasts = lazy(() => import("@/pages/broadcasts"));
+const Users = lazy(() => import("@/pages/users"));
 import { AuthGuard } from "@/components/auth-guard";
 import { Layout } from "@/components/layout";
 
@@ -24,6 +25,7 @@ function ProtectedRoutes() {
             <Route path="/" component={Dashboard} />
             <Route path="/profile" component={Profile} />
             <Route path="/broadcasts" component={Broadcasts} />
+            <Route path="/users" component={Users} />
             <Route component={NotFound} />
           </Switch>
         </Suspense>

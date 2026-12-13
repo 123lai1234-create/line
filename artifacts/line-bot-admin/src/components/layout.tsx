@@ -2,7 +2,7 @@ import { Link, useLocation } from "wouter";
 import { useLogout } from "@workspace/api-client-react";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
-import { LayoutDashboard, User, Send, LogOut, Bot, Menu, X } from "lucide-react";
+import { LayoutDashboard, User, Send, LogOut, Bot, Menu, X, Users } from "lucide-react";
 import { useState } from "react";
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -27,6 +27,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { href: "/", label: "數據總覽", icon: LayoutDashboard },
     { href: "/profile", label: "機器人設定", icon: User },
     { href: "/broadcasts", label: "推播訊息", icon: Send },
+    { href: "/users", label: "好友名單", icon: Users },
   ];
 
   return (

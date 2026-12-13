@@ -5,6 +5,7 @@ import { routeMessage, routePostback, mainMenu } from "../lib/services/router";
 import { charactersWelcome } from "../lib/services/characters";
 import { stockUpdate } from "../lib/services/stock";
 import { ensureProfile, DEFAULT_PROFILE } from "./profile";
+import { recordLineUser } from "../lib/services/user-registry";
 
 const router: IRouter = Router();
 
@@ -143,7 +144,19 @@ async function handleWebhookEvents(req: Request): Promise<void> {
 
   // 平行處理:循序 await 會讓後面的事件等前面的慢查詢,
   // 拖到 reply token 過期。allSettled 保證單一事件失敗不影響其他。
-  await Promise.allSettled(events.map((event) => handleEvent(event, ctx, log)));
+  // 同時把有互動的人記進好友名單（best-effort，與回覆平行、不互相影響）：
+  // LINE 不給未認證帳號完整追蹤名單，只能靠事件逐筆累積。
+  const RECORDABLE = new Set(["follow", "unfollow", "message", "postback"]);
+  await Promise.allSettled(
+    events.flatMap((event) => {
+      const tasks: Promise<void>[] = [handleEvent(event, ctx, log)];
+      const uid = event.source?.userId;
+      if (uid && RECORDABLE.has(event.type)) {
+        tasks.push(recordLineUser(uid, event.type, log));
+      }
+      return tasks;
+    }),
+  );
 }
 
 // LINE Developers Console 的「Verify」按鈕會送 **GET**(空 body、空簽章)來測試 webhook。

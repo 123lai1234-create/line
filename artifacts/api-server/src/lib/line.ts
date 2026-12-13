@@ -95,6 +95,36 @@ export async function broadcastMessage(text: string): Promise<void> {
   await broadcastMessages([{ type: "text", text }]);
 }
 
+export interface LineUserProfile {
+  displayName: string;
+  pictureUrl?: string;
+  statusMessage?: string;
+}
+
+// 查單一使用者的公開檔案（顯示名稱／頭像／狀態訊息）。
+// 對方必須是好友（有加機器人）才查得到;查不到或非 200 一律回 null,不丟錯。
+export async function getUserProfile(userId: string): Promise<LineUserProfile | null> {
+  try {
+    const res = await fetch(`${LINE_API_BASE}/profile/${userId}`, {
+      headers: { Authorization: `Bearer ${getChannelAccessToken()}` },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      displayName?: string;
+      pictureUrl?: string;
+      statusMessage?: string;
+    };
+    if (!data.displayName) return null;
+    return {
+      displayName: data.displayName,
+      pictureUrl: data.pictureUrl,
+      statusMessage: data.statusMessage,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function getFollowerInsight(dateStr: string): Promise<{ followers: number } | null> {
   const res = await fetch(`${LINE_API_BASE}/insight/followers?date=${dateStr}`, {
     headers: { Authorization: `Bearer ${getChannelAccessToken()}` },
