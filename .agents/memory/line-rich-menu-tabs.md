@@ -5,17 +5,26 @@ description: How LINE's native "多頁籤" (tabbed) rich menu switching works, w
 
 # LINE multi-tab (多頁籤) rich menu — 現行生效方案(2026-10-30)
 
-## 現況(2026-10-30 發布後)
+## 現況(2026-11-19 發布後,第 3 項 Rich menu 人偶圖)
 
 | alias | richMenuId | 頁 |
 |---|---|---|
-| `bot-news` | `richmenu-f030a32e5e9741b40b4ea8bf21a4ecef` | 1/4 即時資訊(**預設頁**) |
-| `bot-food` | `richmenu-ae4d8c072244adb9af4985e6f859ef9d` | 2/4 惜食特價 |
-| `bot-projects` | `richmenu-eef770c232b6f58f68530088e73c6054` | 3/4 AI 專案 |
-| `bot-about` | `richmenu-64485f8ea870aad1dec84d153391753e` | 4/4 關於不說 |
+| `bot-news` | `richmenu-0d8d36de8a8efa12ebfcd7a2e43a65f9` | 1/5 即時資訊(**預設頁**) |
+| `bot-food` | `richmenu-251ef730ef002b8463f876d383e98929` | 2/5 惜食特價 |
+| `bot-projects` | `richmenu-c03a0ade5141e723e0ed8fdbbe448eac` | 3/5 AI 專案 |
+| `bot-about` | `richmenu-cd66699d6be0c73e9865ee2c92319a8a` | 4/5 關於不說 |
+| `bot-dolls` | `richmenu-c1b1e3aa04cec29325658765299b189d` | 5/5 人偶(六隻 3×2,點一隻進介紹 `s=char&id=<id>`) |
 
-每頁 2500×1686、**8 個 areas**(4 個 tab bar + 4 個 tile)。
-tab bar 在**底部**(`y = H - TAB_H` = 1422),每段寬 `W / TABS.length` = 625。
+發布方式:`.github/workflows/publish-richmenu.yml`(手動觸發)。token 不進 repo:
+workflow 用 `RENDER_API_KEY` secret 向 Render 讀 `LINE_CHANNEL_ACCESS_TOKEN`
+(runner 內遮罩),先等 Render deploy live 才發布,發完用 SHA256 複驗 5 頁圖片與預設頁。
+舊 4 頁因 tab bar 從 4 格變 5 格、areas 不同,全部重建(alias 改指向、舊頁已刪);
+新頁 `bot-dolls` 是新建。workflow run 44427065662(2026-11-19)全綠。
+舊紀錄(2026-10-30,4 頁):bot-news `richmenu-f030a32e…`、bot-food `richmenu-ae4d8c07…`、
+bot-projects `richmenu-eef770c2…`、bot-about `richmenu-64485f8e…`——已刪。
+
+每頁 2500×1686、**tab bar 格數 + tile 數個 areas**(人偶頁 5 tab + 6 tile = 11 個)。
+tab bar 在**底部**(`y = H - TAB_H` = 1422),每段寬 `W / TABS.length` = 500。
 
 ## ⚠️ LINE 沒有「更新 rich menu」的端點(踩過)
 
@@ -82,6 +91,9 @@ $env:APPLY='1'; $env:LINE_CHANNEL_ACCESS_TOKEN='...'; npx tsx src/setup-line-ric
 版面常數:`TAB_H = 264`、`COL_W = 1160`、`ROW_H = 621`、間距 `G = 60`。
 tab 分段寬度 = `W / TABS.length`,不是寫死 `W / 2`。
 卡片從畫面最上方開始排(2×2),tab bar 固定底部(拇指可達,也跟截圖一致)。
+人偶頁例外:3×2,格子由 `cellLayout()` 動態算(753×621);人偶卡是 PNG 置中大圖 +
+名字/一句話置中(`renderDollCard`),圖放 `scripts/assets/characters/<id>.png`
+(跟網站 3D 頁、LINE 輪播同一批 800×800 渲染圖)。
 
 ## 「滑動」的真相:rich menu 不能滑,但 Flex carousel 可以
 

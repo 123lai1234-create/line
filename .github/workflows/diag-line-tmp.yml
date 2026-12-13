@@ -1,0 +1,57 @@
+name: Diag LINE bot (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Service, deploys, env keys
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+        run: |
+          set -euo pipefail
+          echo "== service =="
+          curl -sS --max-time 60 \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Accept: application/json" \
+            | jq '{name: .name, suspended: .suspended, url: .serviceDetails.url, plan: .serviceDetails.plan}'
+          echo "== latest deploys =="
+          curl -sS --max-time 60 \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys?limit=5" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Accept: application/json" \
+            | jq '[.[] | {status: .deploy.status, trigger: .deploy.trigger, createdAt: .deploy.createdAt, finishedAt: .deploy.finishedAt, commit: .deploy.commit.id[0:7]}]'
+          echo "== env var keys + value lengths (no values) =="
+          curl -sS --max-time 60 \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/env-vars" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Accept: application/json" \
+            | jq '[.[] | {key: .envVar.key, len: (.envVar.value | length)}]'
+      - name: Recent logs (webhook / reply / errors)
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+        run: |
+          set -uo pipefail
+          OWNER_ID=$(curl -sS --max-time 60 "https://api.render.com/v1/owners?limit=1" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" -H "Accept: application/json" | jq -r '.[0].owner.id')
+          echo "owner: ${OWNER_ID}"
+          START=$(date -u -d '6 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          curl -sS --max-time 90 \
+            "https://api.render.com/v1/logs?ownerId=${OWNER_ID}&serviceId=${RENDER_SERVICE_ID}&startTime=${START}&endTime=${END}&direction=backward&limit=300" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" -H "Accept: application/json" > /tmp/logs.json
+          echo "== log count =="
+          jq '.logs | length' /tmp/logs.json
+          echo "== webhook/reply/error lines =="
+          jq -r '.logs[].message' /tmp/logs.json | grep -iE 'webhook|reply|signature|401|403|error|fail|routing|routed' | tail -80 || true
+          echo "== last 30 lines overall =="
+          jq -r '.logs[].message' /tmp/logs.json | tail -30 || true
