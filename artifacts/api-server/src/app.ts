@@ -2,6 +2,9 @@ import express, { type Express, type ErrorRequestHandler, type Request } from "e
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import pinoHttp from "pino-http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import router from "./routes";
 import { logger } from "./lib/logger";
 
@@ -69,5 +72,28 @@ app.use(((err: unknown, req, res, next) => {
   }
   next(err);
 }) as ErrorRequestHandler);
+
+// 管理面板（line-bot-admin 的 build 產物）與 API 同源托管：
+// 面板呼叫 API 用相對路徑，同源不需要 CORS；ADMIN_ORIGINS 只擋其他跨站來源。
+// 產物位置兩種 layout（同 rich-menu.jpg 的候選清單模式）：
+//   • 打包後（Docker）：bundle 在 /app/dist → 產物在 /app/admin-public
+//   • 本機 dev：__dirname 在 src/ → 產物在 artifacts/api-server/admin-public
+// 找不到產物就跳過，本機只跑 API 時不受影響。
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ADMIN_DIR_CANDIDATES = [
+  process.env.ADMIN_DIR,
+  path.resolve(__dirname, "../admin-public"),
+  path.resolve(__dirname, "../../admin-public"),
+].filter((p): p is string => Boolean(p));
+const adminDir = ADMIN_DIR_CANDIDATES.find((p) => fs.existsSync(path.join(p, "index.html")));
+if (adminDir) {
+  app.use(express.static(adminDir));
+  // SPA fallback：非 /api 的 GET 回 index.html，交給前端路由處理。
+  app.get(/^\/(?!api(?:\/|$)).*/, (_req, res) => {
+    res.sendFile(path.join(adminDir, "index.html"));
+  });
+  logger.info({ adminDir }, "Admin panel static files mounted");
+}
 
 export default app;
