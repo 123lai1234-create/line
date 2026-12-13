@@ -20,9 +20,7 @@ RUN corepack enable && corepack prepare pnpm@10.15.0 --activate
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json .npmrc ./
 COPY lib/db/package.json lib/db/
 COPY lib/api-zod/package.json lib/api-zod/
-COPY lib/api-client-react/package.json lib/api-client-react/
 COPY artifacts/api-server/package.json artifacts/api-server/
-COPY artifacts/line-bot-admin/package.json artifacts/line-bot-admin/
 
 # Install every workspace package (frozen lockfile for reproducibility).
 # BuildKit cache mount keeps pnpm store warm across rebuilds.
@@ -31,18 +29,14 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
     pnpm install --frozen-lockfile
 
 # Now copy the actual sources for the packages we need to build.
+# （管理面板不在 Docker 內 build：面板產物已預先 build 好放在
+#   artifacts/api-server/admin-public/ 隨原始碼進版控，見該目錄。）
 COPY lib/db/ lib/db/
 COPY lib/api-zod/ lib/api-zod/
-COPY lib/api-client-react/ lib/api-client-react/
 COPY artifacts/api-server/ artifacts/api-server/
-COPY artifacts/line-bot-admin/ artifacts/line-bot-admin/
 
 # Build only the api-server (esbuild bundles workspace deps inline).
 RUN pnpm --filter @workspace/api-server run build
-
-# Build 管理面板（Vite SPA），產物在 artifacts/line-bot-admin/dist/public。
-# vite.config 強制要 PORT / BASE_PATH；面板與 API 同源托管，base 用根路徑。
-RUN PORT=10000 BASE_PATH=/ pnpm --filter @workspace/line-bot-admin run build
 
 # -----------------------------------------------------------------------------
 # Runtime: only the bundled dist + pino-pretty worker (kept in node_modules)
@@ -66,8 +60,9 @@ COPY --from=build --chown=app:nodejs /repo/artifacts/api-server/dist ./dist
 #    `/app/dist/../data/rich-menu.jpg` = `/app/data/rich-menu.jpg` 找。
 #    少了這行 → rich menu 上傳必定 ENOENT → 500。
 COPY --from=build --chown=app:nodejs /repo/artifacts/api-server/data ./data
-# 管理面板產物：app.ts 會從 /app/admin-public 托管（同源，面板用相對路徑打 API）。
-COPY --from=build --chown=app:nodejs /repo/artifacts/line-bot-admin/dist/public ./admin-public
+# 管理面板產物（預先 build、隨原始碼進版控）：app.ts 會從 /app/admin-public
+# 托管（同源，面板用相對路徑打 API）。
+COPY --from=build --chown=app:nodejs /repo/artifacts/api-server/admin-public ./admin-public
 # Keep pino-pretty so the pino worker thread can spawn it at runtime.
 COPY --from=build --chown=app:nodejs /repo/artifacts/api-server/node_modules ./node_modules
 COPY --from=build --chown=app:nodejs /repo/node_modules ./node_modules
