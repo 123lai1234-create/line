@@ -1,0 +1,42 @@
+name: Verify panel via donttalk.pages.dev proxy (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Login and SSO through the /line-admin proxy
+        env:
+          SSO_SECRET: ${{ secrets.SSO_SECRET }}
+        run: |
+          set -euo pipefail
+          BASE="https://donttalk.pages.dev/line-admin"
+
+          # 故意用錯密碼：預期後端回 401 JSON，證明 POST 與 body 有穿過代理。
+          code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 60 \
+            -X POST "$BASE/api/auth/login" \
+            -H "Content-Type: application/json" \
+            -d "{\"password\": \"definitely-wrong\"}")
+          echo "POST login (wrong password) via proxy -> HTTP $code"
+
+          TOKEN=$(SSO_SECRET="$SSO_SECRET" python3 -c "
+          import os, time, hmac, hashlib
+          exp = int(time.time() * 1000) + 60000
+          payload = f'sso.{exp}'
+          sig = hmac.new(os.environ['SSO_SECRET'].encode(), payload.encode(), hashlib.sha256).hexdigest()
+          print(f'{payload}.{sig}')
+          ")
+          loc=$(curl -sS -c /tmp/c2.txt -o /dev/null -w "%{http_code} %{redirect_url}" --max-time 60 \
+            "$BASE/api/auth/sso?token=$TOKEN")
+          echo "GET sso via proxy -> $loc"
+          scode2=$(curl -sS -b /tmp/c2.txt -o /dev/null -w "%{http_code}" --max-time 60 "$BASE/api/stats")
+          echo "GET /api/stats via proxy with sso cookie -> HTTP $scode2"
+
+          page=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 60 "$BASE/users")
+          echo "GET /users (SPA route) via proxy -> HTTP $page"
