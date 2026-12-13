@@ -34,7 +34,10 @@ export async function replyMessage(replyToken: string, text: string): Promise<vo
   await replyMessages(replyToken, [{ type: "text", text }]);
 }
 
-export async function replyMessages(replyToken: string, messages: unknown[]): Promise<void> {
+// 回傳 true 表示 LINE 有收下;false 表示被拒絕(最常見是 reply token 過期)。
+// 以前失敗只記 log 就吞掉,呼叫端以為送成功了 — 現在把成敗交回去,
+// 讓 webhook 在 reply 失敗時能改用 push 補送。
+export async function replyMessages(replyToken: string, messages: unknown[]): Promise<boolean> {
   const res = await fetch(`${LINE_API_BASE}/message/reply`, {
     method: "POST",
     headers: {
@@ -47,7 +50,29 @@ export async function replyMessages(replyToken: string, messages: unknown[]): Pr
   if (!res.ok) {
     const body = await res.text();
     logger.error({ status: res.status, body }, "LINE reply message failed");
+    return false;
   }
+  return true;
+}
+
+// push 不吃 reply token,任何時候都能送,但會計入每月訊息額度,
+// 只當 reply 失敗時的備援(例如 Render 免費層冷啟動超過 token 壽命)。
+export async function pushMessages(to: string, messages: unknown[]): Promise<boolean> {
+  const res = await fetch(`${LINE_API_BASE}/message/push`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${getChannelAccessToken()}`,
+    },
+    body: JSON.stringify({ to, messages: messages.slice(0, 5) }),
+  });
+
+  if (!res.ok) {
+    const body = await res.text();
+    logger.error({ status: res.status, body }, "LINE push message failed");
+    return false;
+  }
+  return true;
 }
 
 export async function broadcastMessages(messages: unknown[]): Promise<void> {

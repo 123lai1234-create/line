@@ -1,6 +1,6 @@
 import { Router, type IRouter, type Request } from "express";
 import type { Logger } from "pino";
-import { verifyLineSignature, replyMessages } from "../lib/line";
+import { verifyLineSignature, replyMessages, pushMessages } from "../lib/line";
 import { routeMessage, routePostback, mainMenu } from "../lib/services/router";
 import { charactersWelcome } from "../lib/services/characters";
 import { stockUpdate } from "../lib/services/stock";
@@ -11,6 +11,7 @@ const router: IRouter = Router();
 interface LineWebhookEvent {
   type: string;
   replyToken?: string;
+  source?: { type?: string; userId?: string };
   message?: { type: string; text?: string };
   postback?: { data?: string };
 }
@@ -33,9 +34,32 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }
 
+// 先用 reply 送;被 LINE 拒絕(最常見:Render 免費層冷啟動太久、
+// reply token 已過期)就改用 push 把同一批訊息補送給使用者本人。
+// push 會計入每月訊息額度,所以只在 reply 失敗時才用。
+async function deliver(
+  replyToken: string,
+  userId: string | undefined,
+  messages: unknown[],
+  log: Logger,
+): Promise<void> {
+  const ok = await replyMessages(replyToken, messages);
+  if (ok) {
+    log.info("reply sent");
+    return;
+  }
+  if (!userId) {
+    log.error("reply failed and no userId for push fallback");
+    return;
+  }
+  const pushed = await pushMessages(userId, messages);
+  log.info({ pushed }, "reply failed, push fallback attempted");
+}
+
 async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger): Promise<void> {
   if (!event.replyToken) return;
   const replyToken = event.replyToken;
+  const userId = event.source?.userId;
   try {
     let messages: unknown[] | null | undefined;
     if (event.type === "follow") {
@@ -61,17 +85,16 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
 
     if (!messages) {
       // 逾時:至少回一句話,不要靜悄悄沒反應。
-      await replyMessages(replyToken, [{ type: "text", text: FALLBACK_TEXT }]);
+      await deliver(replyToken, userId, [{ type: "text", text: FALLBACK_TEXT }], log);
       return;
     }
-    await replyMessages(replyToken, messages);
-    log.info("reply sent");
+    await deliver(replyToken, userId, messages, log);
   } catch (err) {
-    // 一個 event 失敗不能影響其他 events;失敗時也盡量回一句話,
-    // 除非 reply token 已經過期(那時 reply 本身也會失敗,只能記 log)。
+    // 一個 event 失敗不能影響其他 events;失敗時也盡量回一句話。
+    // reply token 過期時 deliver 會自動改走 push 補送。
     log.error({ err, type: event.type }, "event handler failed");
     try {
-      await replyMessages(replyToken, [{ type: "text", text: FALLBACK_TEXT }]);
+      await deliver(replyToken, userId, [{ type: "text", text: FALLBACK_TEXT }], log);
     } catch {
       // 備援回覆也失敗就真的沒辦法了,log 已經記了。
     }
