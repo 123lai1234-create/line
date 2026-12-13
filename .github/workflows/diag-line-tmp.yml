@@ -35,6 +35,28 @@ jobs:
             -H "Authorization: Bearer ${RENDER_API_KEY}" \
             -H "Accept: application/json" \
             | jq '[.[] | {key: .envVar.key, len: (.envVar.value | length)}]'
+      - name: LINE API checks (token validity + webhook endpoint)
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+        run: |
+          set -uo pipefail
+          resp=$(curl -sS --max-time 60 -H "Authorization: Bearer ${RENDER_API_KEY}" "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/env-vars")
+          token=$(printf '%s' "$resp" | jq -r '.[] | .envVar | select(.key=="LINE_CHANNEL_ACCESS_TOKEN") | .value')
+          if [ -z "$token" ] || [ "$token" = "null" ]; then echo "TOKEN MISSING"; exit 1; fi
+          echo "::add-mask::$token"
+          echo "== GET /v2/bot/info =="
+          curl -sS --max-time 30 -w "\nHTTP %{http_code}\n" "https://api.line.me/v2/bot/info" -H "Authorization: Bearer $token"
+          echo "== GET /v2/bot/channel/webhook/endpoint =="
+          curl -sS --max-time 30 -w "\nHTTP %{http_code}\n" "https://api.line.me/v2/bot/channel/webhook/endpoint" -H "Authorization: Bearer $token"
+          echo "== POST /v2/bot/channel/webhook/test =="
+          ep=$(curl -sS --max-time 30 "https://api.line.me/v2/bot/channel/webhook/endpoint" -H "Authorization: Bearer $token" | jq -r '.endpoint // empty')
+          echo "endpoint from console: $ep"
+          if [ -n "$ep" ]; then
+            curl -sS --max-time 60 -w "\nHTTP %{http_code}\n" -X POST "https://api.line.me/v2/bot/channel/webhook/test" \
+              -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+              -d "{\"endpoint\": \"$ep\"}"
+          fi
       - name: Recent logs (webhook / reply / errors)
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
