@@ -61,17 +61,28 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
   const replyToken = event.replyToken;
   const userId = event.source?.userId;
   try {
-    let messages: unknown[] | null | undefined;
     if (event.type === "follow") {
-      // 加好友 → 先一張人偶開場大圖,再 bento 主選單,再 append 一張「即時快報」market update。
-      // 共 3 則 message,符合 LINE Messaging API 5 則上限。
-      // 用 stockUpdate()(只發 page 1)而非 stockMenu()(會給 5 則 sector bubbles),
-      // 避免 reply token 1 分鐘上限被拖到極限。
-      messages = await withTimeout(
-        (async () => [...charactersWelcome(ctx.websiteUrl), ...mainMenu(ctx.botName, ctx.websiteUrl), await stockUpdate()])(),
-        EVENT_TIMEOUT_MS,
-      );
-    } else if (event.type === "message" && event.message?.type === "text") {
+      // 加好友 → 人偶開場大圖 + bento 主選單先用 reply 秒送。
+      // 「即時快報」stockUpdate() 要現查外部股價,以前跟歡迎訊息綁在同一個
+      // reply 裡,查太久會拖到整個回覆逾時;改成移出關鍵路徑:先送歡迎,
+      // 股價查到再用 push 補送,逾時或失敗就跳過,不擋新好友的第一則回覆。
+      const base = [...charactersWelcome(ctx.websiteUrl), ...mainMenu(ctx.botName, ctx.websiteUrl)];
+      await deliver(replyToken, userId, base, log);
+      if (userId) {
+        try {
+          const stock = await withTimeout(stockUpdate(), EVENT_TIMEOUT_MS);
+          if (stock) {
+            const pushed = await pushMessages(userId, [stock]);
+            log.info({ pushed }, "follow stock update pushed");
+          }
+        } catch (err) {
+          log.warn({ err }, "follow stock update skipped");
+        }
+      }
+      return;
+    }
+    let messages: unknown[] | null | undefined;
+    if (event.type === "message" && event.message?.type === "text") {
       const text = event.message.text ?? "";
       const t0 = Date.now();
       log.info({ text, len: text.length }, "routing text");
