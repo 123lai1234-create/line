@@ -37,9 +37,7 @@ coverage/
 *.test.ts
 
 # The monorepo siblings we don't need in build context
-artifacts/line-bot-admin/
 artifacts/mockup-sandbox/
 lib/api-spec/
-lib/api-client-react/
 lib/integrations/
 scripts/
