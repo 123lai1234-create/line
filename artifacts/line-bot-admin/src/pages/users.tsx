@@ -41,7 +41,7 @@ export default function Users() {
   useEffect(() => {
     let cancelled = false;
     setIsError(false);
-    fetch("/api/users", { credentials: "same-origin" })
+    fetch(`${import.meta.env.BASE_URL}api/users`, { credentials: "same-origin" })
       .then(async (res) => {
         if (!res.ok) throw new Error(String(res.status));
         const data = (await res.json()) as { users: LineUser[] };

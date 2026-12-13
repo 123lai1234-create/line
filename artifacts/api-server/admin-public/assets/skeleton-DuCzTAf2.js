@@ -1,0 +1,1 @@
+import{c as a,j as c,z as n}from"./index-CHvDO-sd.js";const t=[["circle",{cx:"12",cy:"12",r:"10",key:"1mglay"}],["path",{d:"M12 16v-4",key:"1dtifu"}],["path",{d:"M12 8h.01",key:"e9boi3"}]],i=a("info",t);function r({className:e,...o}){return c.jsx("div",{className:n("animate-pulse rounded-md bg-primary/10",e),...o})}export{i as I,r as S};
