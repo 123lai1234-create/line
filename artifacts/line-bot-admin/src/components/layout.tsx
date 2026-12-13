@@ -2,7 +2,7 @@ import { Link, useLocation } from "wouter";
 import { useLogout } from "@workspace/api-client-react";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
-import { LayoutDashboard, User, Send, LogOut, Bot, Menu, X, Users } from "lucide-react";
+import { LayoutDashboard, User, Send, LogOut, Bot, Menu, X, Users, ExternalLink } from "lucide-react";
 import { useState } from "react";
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -51,6 +51,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </Link>
             );
           })}
+          <a
+            href="https://donttalk.pages.dev/admin/"
+            className="flex items-center gap-3 px-3.5 py-3 rounded-md transition-all font-medium text-sm text-muted-foreground hover:bg-secondary hover:text-foreground"
+          >
+            <ExternalLink size={18} className="text-muted-foreground" />
+            網站後台
+          </a>
         </nav>
 
         <div className="mt-auto border-t border-border/50 pt-6">
@@ -92,6 +99,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 </Link>
               );
             })}
+            <a
+              href="https://donttalk.pages.dev/admin/"
+              className="flex items-center gap-3 px-4 py-3.5 rounded-md transition-colors font-medium text-sm mb-1 text-muted-foreground hover:bg-secondary"
+            >
+              <ExternalLink size={18} />
+              網站後台
+            </a>
             <Button variant="ghost" className="w-full justify-start text-muted-foreground hover:text-foreground mt-4 border-t border-border/50 pt-4 rounded-none" onClick={handleLogout}>
               <LogOut size={18} className="mr-3" />
               登出

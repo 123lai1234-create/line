@@ -4,6 +4,7 @@ import { LoginBody } from "@workspace/api-zod";
 import {
   createSessionToken,
   isValidSessionToken,
+  isValidSsoToken,
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_MS,
 } from "../lib/auth";
@@ -43,6 +44,24 @@ router.post("/auth/login", (req, res) => {
     maxAge: SESSION_MAX_AGE_MS,
   });
   res.json({ authenticated: true });
+});
+
+// 從網站後台免密碼直達：網站端先驗 Google 登入＋站主身份，才簽發 60 秒
+// 的 SSO token 導向這裡；驗證通過就比照密碼登入發 session cookie，
+// 再導回後台首頁。token 無效或過期一律 401，不給任何提示細節。
+router.get("/auth/sso", (req, res) => {
+  const token = typeof req.query.token === "string" ? req.query.token : undefined;
+  if (!isValidSsoToken(token)) {
+    res.status(401).json({ error: "Invalid or expired SSO token" });
+    return;
+  }
+  res.cookie(SESSION_COOKIE_NAME, createSessionToken(), {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    maxAge: SESSION_MAX_AGE_MS,
+  });
+  res.redirect(302, "/");
 });
 
 router.post("/auth/logout", (_req, res) => {
