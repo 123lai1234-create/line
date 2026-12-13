@@ -1,0 +1,45 @@
+name: List bot followers (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  followers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Fetch follower ids and profiles
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+        run: |
+          set -euo pipefail
+          curl -sS --max-time 60 \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/env-vars" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Accept: application/json" > /tmp/envs.json
+          TOKEN=$(jq -r '.[] | .envVar | select(.key == "LINE_CHANNEL_ACCESS_TOKEN") | .value' /tmp/envs.json)
+          echo "token length: ${#TOKEN}"
+
+          echo "== followers/ids =="
+          code=$(curl -sS -o /tmp/f.json -w "%{http_code}" --max-time 60 \
+            "https://api.line.me/v2/bot/followers/ids?limit=1000" \
+            -H "Authorization: Bearer $TOKEN")
+          echo "followers/ids -> HTTP $code"
+          if [ "$code" != "200" ]; then cat /tmp/f.json; exit 0; fi
+          jq -r '"count: \(.userIds | length)"' /tmp/f.json
+
+          echo "== profiles =="
+          for uid in $(jq -r '.userIds[]' /tmp/f.json); do
+            pcode=$(curl -sS -o /tmp/p.json -w "%{http_code}" --max-time 30 \
+              "https://api.line.me/v2/bot/profile/$uid" \
+              -H "Authorization: Bearer $TOKEN")
+            if [ "$pcode" = "200" ]; then
+              jq -r '"- \(.displayName)"' /tmp/p.json
+            else
+              echo "- (profile HTTP $pcode, id ...${uid: -4})"
+            fi
+          done
