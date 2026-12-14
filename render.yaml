@@ -70,3 +70,13 @@ services:
         sync: false
       - key: PUBLIC_URL
         fromService: { type: web, name: line-bot-api, property: hostUrl }
+      # 查行事曆(唯讀 Google 日曆 + 服務帳號):三個都填了功能才啟用,
+      # 缺任一自動停用、不影響其他功能。既有服務不會因改這份檔案自動
+      # 多出變數,要到 Render Dashboard → Environment 手動新增同名變數。
+      # 設定步驟見 artifacts/api-server/OPERATIONS.md「查行事曆功能」。
+      - key: GOOGLE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: GOOGLE_CALENDAR_ID
+        sync: false
+      - key: OWNER_LINE_USER_ID
+        sync: false

@@ -8,6 +8,7 @@ import { proteinGuide, proteinHowto, proteinAnalyze, looksLikeProteinSeq } from 
 import { foodRescue, foodScheduleText } from "./food";
 import { getFoodSchedule } from "./food-source";
 import { fetchFamilyStock, familyStockCard } from "./family-stock";
+import { parseCalendarIntent, isCalendarOwner, isCalendarEnabled, calendarReply } from "./calendar";
 
 const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "🤿 潛水海況", text: "潛水海況" },
@@ -422,7 +423,7 @@ function withMenu(messages: LineMessage[]): LineMessage[] {
   return messages;
 }
 
-export async function routeMessage(raw: string, ctx: RouteContext): Promise<LineMessage[]> {
+export async function routeMessage(raw: string, ctx: RouteContext, userId?: string): Promise<LineMessage[]> {
   const text = raw.trim();
 
   if (isMenuTrigger(text)) return mainMenu(ctx.botName, ctx.websiteUrl);
@@ -430,6 +431,19 @@ export async function routeMessage(raw: string, ctx: RouteContext): Promise<Line
   if (styleCmd) return mainMenu(ctx.botName, ctx.websiteUrl, styleCmd);
   if (/關於我|about|作者|你是誰|自我介紹/i.test(text)) {
     return aboutMessage(ctx.introMessage, ctx.websiteUrl);
+  }
+
+  // 查行事曆:唯讀 Google 日曆(服務帳號),只有版主本人能查。
+  // 不是版主 → 友善婉拒,不洩漏任何行程;是版主但憑證還沒設定 → 明說還沒接好。
+  const calRange = parseCalendarIntent(text);
+  if (calRange) {
+    if (!isCalendarOwner(userId)) {
+      return withMenu([textMessage("查行事曆是版主專屬功能 🙏 其他服務可以照常用下面的選單問我。")]);
+    }
+    if (!isCalendarEnabled()) {
+      return withMenu([textMessage("行事曆功能還沒完成設定(缺服務帳號憑證),暫時查不到 🙏")]);
+    }
+    return withMenu(await calendarReply(calRange));
   }
 
   // 人偶:六隻 3D 角色輪播(跟網站 3D 頁、右下角浮動人偶同一批)。

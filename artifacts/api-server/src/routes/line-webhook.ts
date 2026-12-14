@@ -87,7 +87,7 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
       const text = event.message.text ?? "";
       const t0 = Date.now();
       log.info({ text, len: text.length }, "routing text");
-      messages = await withTimeout(routeMessage(text, ctx), EVENT_TIMEOUT_MS);
+      messages = await withTimeout(routeMessage(text, ctx, userId), EVENT_TIMEOUT_MS);
       log.info({ ms: Date.now() - t0, msgs: messages?.length ?? 0 }, "routed, sending reply");
     } else if (
       event.type === "message" &&

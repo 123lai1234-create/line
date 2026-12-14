@@ -29,6 +29,35 @@
   `POST /api/broadcasts/tick` 直接回 503。
 - `/api/debug/logs` 已收回管理員驗證後面,未登入回 401。
 
+## 查行事曆功能
+
+版主本人在 LINE 問「今天有什麼行程」「明天行程」「這週行程」時,
+bot 以 Google 服務帳號**唯讀**查詢他的日曆回覆。實作在
+`src/lib/services/calendar.ts`,授權 scope 只有 `calendar.readonly`,
+就算金鑰外洩也不能改行程。其他人問行程一律婉拒,不洩漏內容。
+
+三個環境變數都設定了功能才啟用,缺任一自動停用(不影響其他功能):
+
+- `OWNER_LINE_USER_ID`:版主本人的 LINE user ID。取得方式:管理後台
+  「好友名單」頁(`/users`)裡找自己那一筆(第一筆記錄),複製 user_id。
+- `GOOGLE_SERVICE_ACCOUNT_JSON`:服務帳號金鑰 JSON 整包貼上。
+- `GOOGLE_CALENDAR_ID`:要讀的日曆 ID,通常是版主的 Gmail 地址。
+
+一次性設定(在 Google 端,約 10 分鐘):
+
+1. 到 Google Cloud Console 建立(或選一個)專案,啟用 **Google Calendar API**。
+2. 「IAM 與管理」→「服務帳號」→ 建立服務帳號(不用給它任何專案角色)。
+3. 對該服務帳號建立金鑰(JSON),下載 JSON 檔——整包內容就是
+   `GOOGLE_SERVICE_ACCOUNT_JSON` 要貼的值。記下服務帳號的信箱
+   (形如 `xxx@專案.iam.gserviceaccount.com`)。
+4. 到 Google 日曆(網頁版)→ 設定 → 選要被查的那個日曆 →
+   「與特定人員共用」→ 把服務帳號信箱加進去,權限選
+   「查看所有活動詳細資料」。沒共用 API 會回 404,這是最常見的漏步驟。
+5. 在 Render Dashboard → line-bot-api → Environment 新增上面三個變數,
+   存檔後等它重新部署完成。
+6. 用自己的 LINE 傳「今天有什麼行程」實測;別人傳同樣訊息應該只會
+   收到婉拒,這樣就是對的。
+
 ## 部署注意事項
 
 - Render 免費版 15 分鐘沒流量會睡著,冷啟動約 50 秒;目前靠
