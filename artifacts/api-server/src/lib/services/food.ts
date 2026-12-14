@@ -1,4 +1,4 @@
-import { dot, pill, type LineMessage } from "./flex";
+import { dot, linkButton, pill, type LineMessage } from "./flex";
 
 // ════════════════════════════════════════════════════════════════════════
 // 惜食特價 — 超商即期品(惜食)折扣時段
@@ -214,6 +214,13 @@ function storeRow(store: FoodStore, minutes: number): LineMessage {
   };
 }
 
+// 分店庫存地圖連結(卡片頁尾按鈕):
+// - 全家:官網「地圖趣」頁上的官方開 app 連結(RedirectApp),點了直接開 FamilyMart app 的地圖模組,
+//   可查各分店友善食光品項與數量。
+// - 7-11:i珍食庫存地圖只有 OPENPOINT app 內有,官方沒有外部連結;這顆連官方電子地圖(門市查詢)。
+const FAMILY_MAP_URL = "https://app3.family.com.tw/home/RedirectApp?type=map_module&awq=MjAyMTA2MzAy";
+const SEVEN_MAP_URL = "https://emap.pcsc.com.tw/";
+
 export interface FoodRescueMeta {
   /** 幾家是從官方公告即時解析出來的 */
   liveCount?: number;
@@ -298,6 +305,31 @@ export function foodRescue(
           spacing: "sm",
           paddingAll: "16px",
           contents: body,
+        },
+        footer: {
+          type: "box",
+          layout: "vertical",
+          spacing: "sm",
+          paddingAll: "12px",
+          contents: [
+            {
+              type: "box",
+              layout: "horizontal",
+              spacing: "sm",
+              contents: [
+                linkButton("🗺️ 全家友善地圖", FAMILY_MAP_URL, "#009944"),
+                linkButton("🗺️ 7-11 門市地圖", SEVEN_MAP_URL, "#F58220"),
+              ],
+            },
+            {
+              type: "text",
+              text: "全家按鈕會開 app 查各分店庫存;i珍食庫存在 OPENPOINT app 的「i地圖」裡",
+              size: "xxs",
+              color: "#94A3B8",
+              align: "center",
+              wrap: true,
+            },
+          ],
         },
       },
     },
