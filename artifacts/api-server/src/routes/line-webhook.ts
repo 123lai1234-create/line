@@ -1,7 +1,7 @@
 import { Router, type IRouter, type Request } from "express";
 import type { Logger } from "pino";
 import { verifyLineSignature, replyMessages, pushMessages } from "../lib/line";
-import { routeMessage, routePostback, mainMenu } from "../lib/services/router";
+import { routeMessage, routePostback, routeLocation, mainMenu } from "../lib/services/router";
 import { charactersWelcome } from "../lib/services/characters";
 import { stockUpdate } from "../lib/services/stock";
 import { ensureProfile, DEFAULT_PROFILE } from "./profile";
@@ -13,7 +13,7 @@ interface LineWebhookEvent {
   type: string;
   replyToken?: string;
   source?: { type?: string; userId?: string };
-  message?: { type: string; text?: string };
+  message?: { type: string; text?: string; latitude?: number; longitude?: number; address?: string };
   postback?: { data?: string };
 }
 
@@ -89,6 +89,17 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
       log.info({ text, len: text.length }, "routing text");
       messages = await withTimeout(routeMessage(text, ctx), EVENT_TIMEOUT_MS);
       log.info({ ms: Date.now() - t0, msgs: messages?.length ?? 0 }, "routed, sending reply");
+    } else if (
+      event.type === "message" &&
+      event.message?.type === "location" &&
+      typeof event.message.latitude === "number" &&
+      typeof event.message.longitude === "number"
+    ) {
+      // 位置訊息 → 查附近全家友善食光逐店庫存
+      messages = await withTimeout(
+        routeLocation(event.message.latitude, event.message.longitude),
+        EVENT_TIMEOUT_MS,
+      );
     } else if (event.type === "postback" && event.postback?.data) {
       messages = await withTimeout(routePostback(event.postback.data, ctx), EVENT_TIMEOUT_MS);
     } else {

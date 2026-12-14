@@ -7,6 +7,7 @@ import { projectsMenu, projectResult } from "./projects";
 import { proteinGuide, proteinHowto, proteinAnalyze, looksLikeProteinSeq } from "./protein";
 import { foodRescue, foodScheduleText } from "./food";
 import { getFoodSchedule } from "./food-source";
+import { fetchFamilyStock, familyStockCard } from "./family-stock";
 
 const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "🤿 潛水海況", text: "潛水海況" },
@@ -444,10 +445,21 @@ export async function routeMessage(raw: string, ctx: RouteContext): Promise<Line
     if (/時段|時間表|schedule/i.test(text)) {
       return withMenu([textMessage(foodScheduleText(schedule.stores, new Date()))]);
     }
-    return withMenu(foodRescue(schedule.stores, new Date(), {
+    const msgs = foodRescue(schedule.stores, new Date(), {
       liveCount: schedule.liveCount,
       updatedAt: schedule.updatedAt.time,
-    }));
+    });
+    // 卡片掛一顆「傳位置查庫存」的 quick reply(location action 開位置挑選器),
+    // 使用者傳位置訊息後 routeLocation 回附近全家友善食光逐店庫存。
+    const last = msgs[msgs.length - 1];
+    const menuItems = (quickReply(MAIN_MENU_ITEMS) as { items: unknown[] }).items;
+    last.quickReply = {
+      items: [
+        { type: "action", action: { type: "location", label: "📍 查附近全家庫存" } },
+        ...menuItems.slice(0, 7),
+      ],
+    };
+    return withMenu(msgs);
   }
 
   // 明確的「專案 <名稱>」請求 → 專案詳情(需早於蛋白質關鍵字,才能讓「專案 蛋白質」進到報告)
@@ -499,6 +511,23 @@ export async function routeMessage(raw: string, ctx: RouteContext): Promise<Line
 }
 
 // 處理 postback(卡片按鈕、quick reply chip 帶 data)
+/**
+ * 位置訊息 → 查附近全家友善食光逐店庫存。
+ * 只有全家有可用的公開介面(見 family-stock.ts);7-11 i珍食查不到,不在這裡處理。
+ */
+export async function routeLocation(lat: number, lng: number): Promise<LineMessage[]> {
+  const stores = await fetchFamilyStock(lat, lng);
+  if (stores === null) {
+    return withMenu([textMessage("全家友善食光庫存查詢暫時失敗,請稍後再試 🙏")]);
+  }
+  if (stores.length === 0) {
+    return withMenu([
+      textMessage("附近 1 公里內的全家目前沒有查到友善食光庫存,可能已被買完或還沒到折扣時段(17:00–24:00) 🛒"),
+    ]);
+  }
+  return withMenu(familyStockCard(stores));
+}
+
 export async function routePostback(data: string, ctx: RouteContext): Promise<LineMessage[]> {
   const params = new URLSearchParams(data);
   const svc = params.get("s");
