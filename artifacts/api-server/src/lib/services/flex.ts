@@ -120,6 +120,17 @@ export function linkButton(label: string, uri: string, color = "#10B981"): LineM
   };
 }
 
+// 位置按鈕:點了開 LINE 位置挑選器,選好位置會送出 location 訊息事件(由 routeLocation 接)
+export function locationButton(label: string, color = "#10B981"): LineMessage {
+  return {
+    type: "button",
+    style: "primary",
+    height: "sm",
+    color,
+    action: { type: "location", label: label.slice(0, 20) },
+  };
+}
+
 // 彩色圓角標籤(pill),用於漲跌幅、狀態徽章等
 export function pill(text: string, bg: string, color: string): LineMessage {
   return {
