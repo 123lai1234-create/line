@@ -14,6 +14,7 @@ import { parseThsrIntent, hasThsrKeyword, thsrReply } from "./thsr";
 import { parseBusIntent, hasBusKeyword, busReply } from "./bus";
 import { parseIntercityIntent, hasIntercityKeyword, intercityReply } from "./intercity";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
+import { brainFallback } from "./brain";
 
 // 主選單(兩層設計):交通五項(火車/高鐵/公車/客運/問路)收成一顆
 // 「🚆 交通查詢」,點開才展開 TRANSPORT_MENU_ITEMS 子選單。
@@ -636,7 +637,11 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
     return hasName ? withMenu(projectResult(text, ctx.websiteUrl)) : withMenu(projectsMenu());
   }
 
-  // Fallback: gentle nudge to the menu
+  // Fallback:固定功能都比對不到 → 先送桌機的本地腦自由回答(brain.ts)。
+  // 腦沒啟用、逾時或回空字串時 brainFallback 回 null,維持原本的選單
+  // 提示(一字不改);腦連不上(桌機關機)時它會回「腦袋休息中」訊息。
+  const brainMsgs = await brainFallback(text, userId);
+  if (brainMsgs) return brainMsgs;
   return [
     textMessage(
       "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」,查客運打「客運 1815」或「客運 台北到桃園」,問路打「去花蓮怎麼搭」(要先傳一次位置給我)。",
