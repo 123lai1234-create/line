@@ -2,6 +2,7 @@ import { Router, type IRouter, type Request } from "express";
 import type { Logger } from "pino";
 import { verifyLineSignature, replyMessages, pushMessages } from "../lib/line";
 import { routeMessage, routePostback, routeLocation, mainMenu } from "../lib/services/router";
+import { handleVoiceMessage } from "../lib/services/voice";
 import { charactersWelcome } from "../lib/services/characters";
 import { stockUpdate } from "../lib/services/stock";
 import { ensureProfile, DEFAULT_PROFILE } from "./profile";
@@ -13,13 +14,16 @@ interface LineWebhookEvent {
   type: string;
   replyToken?: string;
   source?: { type?: string; userId?: string };
-  message?: { type: string; text?: string; latitude?: number; longitude?: number; address?: string };
+  message?: { type: string; id?: string; text?: string; latitude?: number; longitude?: number; address?: string };
   postback?: { data?: string };
 }
 
 // reply token 只有約 1 分鐘壽命,單一事件的處理預算壓在 50 秒,
 // 超時就回一句話,不要讓使用者空等、也不要讓後面的事件跟著過期。
 const EVENT_TIMEOUT_MS = 50_000;
+// 語音:下載音檔 + STT 轉寫本身就允許到 50 秒,再加上轉完文字後的查詢,
+// 預算給寬一點;真的拖過 reply token 壽命,deliver 會自動改走 push 補送。
+const VOICE_TIMEOUT_MS = 100_000;
 const FALLBACK_TEXT = "查詢逾時或服務暫時異常,請再試一次 🙏";
 
 // 上次成功抓到的 profile:DB 短暫故障時用舊值繼續跑,
@@ -89,6 +93,12 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
       log.info({ text, len: text.length }, "routing text");
       messages = await withTimeout(routeMessage(text, ctx, userId), EVENT_TIMEOUT_MS);
       log.info({ ms: Date.now() - t0, msgs: messages?.length ?? 0 }, "routed, sending reply");
+    } else if (event.type === "message" && event.message?.type === "audio" && event.message.id) {
+      // 語音訊息 → 下載音檔送桌機 STT 轉文字,轉出的文字當打字訊息走既有 router。
+      const t0 = Date.now();
+      log.info({ messageId: event.message.id }, "routing voice message");
+      messages = await withTimeout(handleVoiceMessage(event.message.id, ctx, userId), VOICE_TIMEOUT_MS);
+      log.info({ ms: Date.now() - t0, msgs: messages?.length ?? 0 }, "voice routed, sending reply");
     } else if (
       event.type === "message" &&
       event.message?.type === "location" &&

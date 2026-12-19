@@ -88,3 +88,12 @@ services:
         sync: false
       - key: TDX_CLIENT_SECRET
         sync: false
+      # 語音訊息(語音轉文字,STT 服務跑在使用者桌機):URL 填完整網址
+      # (含 /transcribe),SECRET 是與桌機服務約定的共用密鑰。兩個都填了
+      # 功能才啟用,缺任一自動停用、不影響其他功能。既有服務同樣要到
+      # Render Dashboard → Environment 手動新增。設定步驟見
+      # artifacts/api-server/OPERATIONS.md「語音訊息功能」。
+      - key: VOICE_STT_URL
+        sync: false
+      - key: VOICE_STT_SECRET
+        sync: false

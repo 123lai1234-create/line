@@ -412,7 +412,7 @@ export function mainMenu(
 export function aboutMessage(introMessage: string, websiteUrl: string): LineMessage[] {
   return [
     {
-      ...textMessage(`${introMessage}\n\n${websiteUrl}`),
+      ...textMessage(`${introMessage}\n\n也可以直接傳語音訊息給我\n\n${websiteUrl}`),
       quickReply: quickReply(MAIN_MENU_ITEMS),
     },
   ];
