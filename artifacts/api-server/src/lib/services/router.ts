@@ -14,11 +14,12 @@ import { parseThsrIntent, hasThsrKeyword, thsrReply } from "./thsr";
 import { parseBusIntent, hasBusKeyword, busReply } from "./bus";
 import { parseMetroIntent, hasMetroKeyword, isMetroEnabled, metroReply } from "./metro";
 import { parseBikeIntent, hasBikeKeyword, isBikeEnabled, bikeReply } from "./bike";
+import { parseParkingIntent, hasParkingKeyword, isParkingEnabled, parkingReply } from "./parking";
 import { parseIntercityIntent, hasIntercityKeyword, intercityReply } from "./intercity";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 import { brainFallback } from "./brain";
 
-// 主選單(兩層設計):交通七項(火車/捷運/高鐵/公車/客運/問路/YouBike)
+// 主選單(兩層設計):交通各項(火車/捷運/YouBike/停車場/高鐵/公車/客運/問路)
 // 收成一顆「🚆 交通查詢」,點開才展開 TRANSPORT_MENU_ITEMS 子選單。
 // 主選單因此從 13 項(LINE quick reply 上限)降到 9 項,留出擴充空間。
 export const MAIN_MENU_ITEMS: QuickItem[] = [
@@ -33,12 +34,13 @@ export const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "ℹ️ 關於我", text: "關於我" },
 ];
 
-// 交通子選單:七個交通功能 + 回主選單。交通家族的回覆(範例提示與查詢
+// 交通子選單:八個交通功能 + 回主選單。交通家族的回覆(範例提示與查詢
 // 結果)都附這組 quick reply,讓使用者能在交通功能之間直接切換。
 export const TRANSPORT_MENU_ITEMS: QuickItem[] = [
   { label: "🚆 查火車", text: "查火車" },
   { label: "🚇 查捷運", text: "查捷運" },
   { label: "🚲 YouBike", text: "YouBike" },
+  { label: "🅿️ 停車場", text: "停車場" },
   { label: "🚄 查高鐵", text: "查高鐵" },
   { label: "🚌 公車到站", text: "公車到站" },
   { label: "🚍 查客運", text: "查客運" },
@@ -590,6 +592,25 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
       ]);
     }
     return withTransportMenu(await metroReply(metroIntent));
+  }
+
+  // 查停車場即時車位:用存過的位置找最近的路外停車場,或用地名/站名
+  // 查該區停車場(交通部 TDX Parking),所有人可用。放在捷運之後、
+  // 台鐵之前:「停車」關鍵字很獨特,不會搶其他交通句型;帶「去」的
+  // 「去○○停車」在更前面的問路區塊已被 nav 攔走(parseNavIntent),
+  // 這裡只接不帶「去」的停車句型,兩邊不打架。
+  // TDX 金鑰共用同一組(isParkingEnabled 即 TDX 是否已設定)。
+  const parkingIntent = parseParkingIntent(text);
+  if (parkingIntent || hasParkingKeyword(text)) {
+    if (!isParkingEnabled()) {
+      return withTransportMenu([textMessage("停車場查詢還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+    }
+    if (!parkingIntent) {
+      return withTransportMenu([
+        textMessage("想查停車場?這樣問我就會查:\n・停車(找你附近的停車場,要先傳過一次位置給我)\n・西門町停車\n・台北車站停車場\n(查全台路外停車場的即時剩餘車位與收費)"),
+      ]);
+    }
+    return withTransportMenu(await parkingReply(parkingIntent, userId));
   }
 
   // 查火車時刻表:台鐵站間時刻表 + 即時誤點(交通部 TDX),所有人可用。

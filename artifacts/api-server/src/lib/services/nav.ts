@@ -134,7 +134,7 @@ function walkText(km: number): string {
 }
 
 // ── 終點 geocode(OpenStreetMap Nominatim) ─────────────────────────
-interface GeoResult extends GeoPoint {
+export interface GeoResult extends GeoPoint {
   displayName: string;
 }
 
@@ -169,7 +169,7 @@ async function loadGeocode(query: string): Promise<GeoResult | null> {
 }
 
 /** 地名 → 座標(快取 24 小時,含「查不到」的結果);服務掛掉回 null。 */
-async function geocode(query: string): Promise<GeoResult | null> {
+export async function geocodePlace(query: string): Promise<GeoResult | null> {
   try {
     return await cached(`nav:geocode:${query}`, GEOCODE_CACHE_MS, () => loadGeocode(query));
   } catch {
@@ -221,7 +221,7 @@ export async function navReply(intent: NavIntent, userId?: string): Promise<Line
   if (!origin) {
     return [textMessage(NO_LOCATION_TEXT)];
   }
-  const geo = await geocode(dest);
+  const geo = await geocodePlace(dest);
   if (!geo) {
     return [
       textMessage(

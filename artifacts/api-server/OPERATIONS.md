@@ -163,6 +163,35 @@ TYMC、中捷 TMRT、淡海輕軌 NTDLRT、高雄輕軌 KLRT)的票價、車程�
 - 路由順序:YouBike 區塊刻意排在捷運之前——站名常含「捷運」
   二字,只看關鍵字的捷運攔截會把站名查詢吞掉。
 
+## 查停車場功能
+
+使用者在 LINE 問「停車」(找附近,需先傳過一次位置)或「西門町停車」
+(地名關鍵字),bot 查全台路外停車場的即時剩餘車位與收費回覆。
+實作在 `src/lib/services/parking.ts`,靜態停車場清單集中走
+`parking-repo.ts`(目前是程序內快取 24 小時包 TDX 同步;之後改讀
+DB 只動該檔案)。同一組 TDX 金鑰,沒多餘設定。
+
+- 端點:基本資料 `/v2/Parking/OffStreet/CarPark/City/{City}`,
+  即時餘位 `/v2/Parking/OffStreet/ParkingAvailability/City/{City}`
+  (不是 CarParkAvailability,那支不存在)。欄位形狀照交通部
+  「停車資料標準」V1.1 查證(2026-12-19;本機無 TDX 憑證,
+  比照 YouBike 是規格查證、非實打)。
+- CarPark 本身沒有 TotalSpaces:總車位在即時端點的 TotalSpaces,
+  兩邊用 CarParkID join(CarParkID 只在同縣市內唯一,不可跨城市
+  join)。OData $top 預設只有 30 筆,loader 一律 $top/$skip 分頁
+  抓全量。Availability 是即時資料,不進 repo,service 自帶
+  45 秒短快取。
+- AvailableSpaces 為 -1 或缺值 = 該場無即時資料,一律顯示
+  「車位資料未提供」,不顯示負數;總欄位缺值時退回細分
+  Availabilities 的小客車位(SpaceType=1)湊。收費只顯示
+  FareDescription 的第一段摘要(原文常是多時段長文)。
+- 地名查詢順序:先比對場名/地址,都沒對到才用 nav 的 geocode
+  (Nominatim)轉座標找附近——「西門町停車」靠這條才找得到
+  峨嵋立體停車場。附近查詢比照 YouBike:用存過的位置取最近
+  2 個城市合併排序,回最近 5 場含距離。
+- 路由順序:停車區塊排在捷運之後、台鐵之前;帶「去」的
+  「去○○停車」會先被問路(nav)攔走,不進這裡,兩邊不打架。
+
 ## 語音訊息功能
 
 使用者傳語音訊息,bot 下載音檔送去 STT(語音轉文字)服務,轉出的
