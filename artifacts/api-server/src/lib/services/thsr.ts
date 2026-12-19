@@ -1,7 +1,7 @@
 import { textMessage, type LineMessage } from "./flex";
-import { cached } from "../cache";
 import { tdxGet, taipeiYmd, taipeiHhmm, ymdLabel } from "./tdx";
-import { normalizeStationName, resolveStation, type TraStation } from "./train";
+import { resolveStation, type TraStation } from "./train";
+import { getThsrStations } from "./stations-repo";
 
 // ════════════════════════════════════════════════════════════════════════
 // 查高鐵時刻表 — 台灣高鐵(THSR)站間時刻表 + 標準車廂全票票價,
@@ -15,7 +15,6 @@ import { normalizeStationName, resolveStation, type TraStation } from "./train";
 
 const API_BASE = "https://tdx.transportdata.tw/api/basic/v2/Rail/THSR";
 const MAX_RESULTS = 5;
-const STATION_CACHE_MS = 24 * 60 * 60 * 1000;
 
 function thsrGet<T>(path: string): Promise<T | null> {
   return tdxGet<T>(`${API_BASE}${path}`);
@@ -59,29 +58,9 @@ export function parseThsrIntent(raw: string): ThsrIntent | null {
 }
 
 // ── 高鐵車站清單(站名 → StationID,與台鐵共用 resolve 邏輯) ───────
-interface RawStation {
-  StationID?: string;
-  StationName?: { Zh_tw?: string };
-}
-
-async function loadStations(): Promise<TraStation[]> {
-  const data = await thsrGet<RawStation[]>("/Station?$format=JSON");
-  if (!data) throw new Error("TDX THSR station list unavailable");
-  const stations: TraStation[] = [];
-  for (const s of data) {
-    const zh = s.StationName?.Zh_tw;
-    if (s.StationID && zh) stations.push({ id: s.StationID, name: normalizeStationName(zh) });
-  }
-  if (stations.length === 0) throw new Error("TDX THSR station list empty");
-  return stations;
-}
-
+// 存取集中在 stations-repo.ts,這裡只透過 repo 拿,不再自己打 TDX。
 async function getStations(): Promise<TraStation[] | null> {
-  try {
-    return await cached("thsr:stations", STATION_CACHE_MS, loadStations);
-  } catch {
-    return null;
-  }
+  return getThsrStations();
 }
 
 // ── 站間票價(ODFare):取單程/全票/標準車廂 ───────────────────────

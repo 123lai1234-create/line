@@ -12,6 +12,8 @@ import { parseCalendarIntent, isCalendarOwner, isCalendarEnabled, calendarReply 
 import { parseTrainIntent, hasTrainKeyword, isTrainEnabled, trainReply } from "./train";
 import { parseThsrIntent, hasThsrKeyword, thsrReply } from "./thsr";
 import { parseBusIntent, hasBusKeyword, busReply } from "./bus";
+import { parseIntercityIntent, hasIntercityKeyword, intercityReply } from "./intercity";
+import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 
 const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "🤿 潛水海況", text: "潛水海況" },
@@ -24,6 +26,8 @@ const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "🚆 查火車", text: "查火車" },
   { label: "🚄 查高鐵", text: "查高鐵" },
   { label: "🚌 公車到站", text: "公車到站" },
+  { label: "🚍 查客運", text: "查客運" },
+  { label: "🧭 問路", text: "問路" },
   { label: "ℹ️ 關於我", text: "關於我" },
 ];
 
@@ -452,6 +456,38 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
     return withMenu(await calendarReply(calRange));
   }
 
+  // 查客運(公路/國道客運):路線編號查詢 + 起訖查詢(交通部 TDX),所有人可用。
+  // 一定要在問路/高鐵/公車/台鐵之前判斷:「客運 台北到台中」的「A 到 B」
+  // 句型會被台鐵攔走,含「客運」關鍵字一律優先走這裡。
+  // TDX 金鑰共用同一組(isTrainEnabled 即 TDX 是否已設定)。
+  const intercityIntent = parseIntercityIntent(text);
+  if (intercityIntent || hasIntercityKeyword(text)) {
+    if (!isTrainEnabled()) {
+      return withMenu([textMessage("客運查詢還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+    }
+    if (!intercityIntent) {
+      return withMenu([
+        textMessage("想查哪條客運?這樣問我就會查:\n・客運 1815\n・客運 9005\n・客運 台北到桃園\n(查公路/國道客運的業者、起訖站與今天接下來的班次)"),
+      ]);
+    }
+    return withMenu(await intercityReply(intercityIntent));
+  }
+
+  // 導航問路:用使用者傳過的位置當起點,問「去 X 怎麼搭」→ 最近車站 + 班次。
+  // 要在高鐵/公車/台鐵之前判斷,但 parseNavIntent 已排除帶交通關鍵字的
+  // 句子與純「A 到 B」句型,不會搶走時刻表查詢。沒位置的使用者由
+  // navReply 引導他先傳位置。TDX 沒設定時跟其他交通功能一樣明說。
+  const navIntent = parseNavIntent(text);
+  if (navIntent || hasNavKeyword(text)) {
+    if (!isTrainEnabled()) {
+      return withMenu([textMessage("問路功能還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+    }
+    if (!navIntent) {
+      return withMenu([textMessage(NAV_GUIDE_TEXT)]);
+    }
+    return withMenu(await navReply(navIntent, userId));
+  }
+
   // 查高鐵時刻表:台灣高鐵站間時刻表 + 票價(交通部 TDX),所有人可用。
   // 一定要在台鐵之前判斷:「高鐵 台北到台中」的「A 到 B」句型會被
   // parseTrainIntent 解析出台鐵意圖,順序反了高鐵永遠查不到。
@@ -575,7 +611,7 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   // Fallback: gentle nudge to the menu
   return [
     textMessage(
-      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」。",
+      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」,查客運打「客運 1815」或「客運 台北到桃園」,問路打「去花蓮怎麼搭」(要先傳一次位置給我)。",
       MAIN_MENU_ITEMS,
     ),
   ];
@@ -583,20 +619,28 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
 
 // 處理 postback(卡片按鈕、quick reply chip 帶 data)
 /**
- * 位置訊息 → 查附近全家友善食光逐店庫存。
- * 只有全家有可用的公開介面(見 family-stock.ts);7-11 i珍食查不到,不在這裡處理。
+ * 位置訊息 → 兩件事:
+ * 1. 問路功能:把位置存成使用者的「最後位置」(nav.ts / user-locations.ts),
+ *    回覆他附近最近的台鐵/高鐵站。有 userId 才存(群組匿名事件存不了)。
+ * 2. 查附近全家友善食光逐店庫存(原有功能)。只有全家有可用的公開介面
+ *    (見 family-stock.ts);7-11 i珍食查不到,不在這裡處理。
+ * 全家查失敗/沒庫存時不再另外佔一則訊息(位置回覆已經送出),
+ * 有庫存才附上庫存卡。
  */
-export async function routeLocation(lat: number, lng: number): Promise<LineMessage[]> {
+export async function routeLocation(
+  lat: number,
+  lng: number,
+  userId?: string,
+  address?: string,
+): Promise<LineMessage[]> {
+  const messages: LineMessage[] = userId
+    ? await navLocationReply(userId, lat, lng, address)
+    : [textMessage("📍 收到你的位置了!想去哪裡?先傳一次位置再問我「去○○怎麼搭」🧭")];
   const stores = await fetchFamilyStock(lat, lng);
-  if (stores === null) {
-    return withMenu([textMessage("全家友善食光庫存查詢暫時失敗,請稍後再試 🙏")]);
+  if (stores && stores.length > 0) {
+    messages.push(...familyStockCard(stores));
   }
-  if (stores.length === 0) {
-    return withMenu([
-      textMessage("附近 1 公里內的全家目前沒有查到友善食光庫存,可能已被買完或還沒到折扣時段(17:00–24:00) 🛒"),
-    ]);
-  }
-  return withMenu(familyStockCard(stores));
+  return withMenu(messages);
 }
 
 export async function routePostback(data: string, ctx: RouteContext): Promise<LineMessage[]> {

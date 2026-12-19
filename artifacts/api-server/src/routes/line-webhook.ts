@@ -95,9 +95,10 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
       typeof event.message.latitude === "number" &&
       typeof event.message.longitude === "number"
     ) {
-      // 位置訊息 → 查附近全家友善食光逐店庫存
+      // 位置訊息 → 存成問路起點 + 回附近車站(routeLocation 內處理),
+      // 同時附查附近全家友善食光逐店庫存。
       messages = await withTimeout(
-        routeLocation(event.message.latitude, event.message.longitude),
+        routeLocation(event.message.latitude, event.message.longitude, userId, event.message.address),
         EVENT_TIMEOUT_MS,
       );
     } else if (event.type === "postback" && event.postback?.data) {

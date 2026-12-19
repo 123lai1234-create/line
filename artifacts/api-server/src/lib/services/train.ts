@@ -1,6 +1,9 @@
 import { textMessage, type LineMessage } from "./flex";
 import { cached } from "../cache";
 import { isTdxEnabled, tdxGet, taipeiYmd, taipeiHhmm, ymdLabel } from "./tdx";
+import { getTraStations, normalizeStationName } from "./stations-repo";
+
+export { normalizeStationName };
 
 // ════════════════════════════════════════════════════════════════════════
 // 查火車時刻表 — 台鐵(TRA)站間時刻表 + 即時誤點,資料來源:交通部 TDX
@@ -19,7 +22,6 @@ import { isTdxEnabled, tdxGet, taipeiYmd, taipeiHhmm, ymdLabel } from "./tdx";
 
 const API_BASE = "https://tdx.transportdata.tw/api/basic/v2/Rail/TRA";
 const MAX_RESULTS = 5;
-const STATION_CACHE_MS = 24 * 60 * 60 * 1000;
 const DELAY_CACHE_MS = 60 * 1000;
 
 export function isTrainEnabled(): boolean {
@@ -73,43 +75,16 @@ export function parseTrainIntent(raw: string): TrainIntent | null {
 }
 
 // ── 台鐵車站清單(站名 → StationID) ────────────────────────────────
+// 車站清單的存取已集中到 stations-repo.ts(先同步、查詢讀快取/DB 的
+// repository 介面),這裡只透過 repo 拿,不再自己打 TDX /Station。
 export interface TraStation {
   id: string;
   /** 正規化後的站名(臺→台、去掉尾巴的「站/車站」) */
   name: string;
 }
 
-interface RawStation {
-  StationID?: string;
-  StationName?: { Zh_tw?: string };
-}
-
-/** 站名正規化:臺→台、去掉結尾的「車站」或「站」,讓「臺北車站」對得上「台北」。 */
-export function normalizeStationName(name: string): string {
-  let n = name.replace(/臺/g, "台").trim();
-  if (n.endsWith("車站")) n = n.slice(0, -2);
-  else if (n.length >= 3 && n.endsWith("站")) n = n.slice(0, -1);
-  return n;
-}
-
-async function loadStations(): Promise<TraStation[]> {
-  const data = await traGet<RawStation[]>("/Station?$format=JSON");
-  if (!data) throw new Error("TDX station list unavailable");
-  const stations: TraStation[] = [];
-  for (const s of data) {
-    const zh = s.StationName?.Zh_tw;
-    if (s.StationID && zh) stations.push({ id: s.StationID, name: normalizeStationName(zh) });
-  }
-  if (stations.length === 0) throw new Error("TDX station list empty");
-  return stations;
-}
-
 async function getStations(): Promise<TraStation[] | null> {
-  try {
-    return await cached("tra:stations", STATION_CACHE_MS, loadStations);
-  } catch {
-    return null;
-  }
+  return getTraStations();
 }
 
 /** 用使用者打的站名找車站:先完全比對,再退而求其次用前綴/包含(取名字最短的)。 */
