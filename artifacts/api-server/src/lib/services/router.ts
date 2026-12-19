@@ -12,11 +12,12 @@ import { parseCalendarIntent, isCalendarOwner, isCalendarEnabled, calendarReply 
 import { parseTrainIntent, hasTrainKeyword, isTrainEnabled, trainReply } from "./train";
 import { parseThsrIntent, hasThsrKeyword, thsrReply } from "./thsr";
 import { parseBusIntent, hasBusKeyword, busReply } from "./bus";
+import { parseMetroIntent, hasMetroKeyword, isMetroEnabled, metroReply } from "./metro";
 import { parseIntercityIntent, hasIntercityKeyword, intercityReply } from "./intercity";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 import { brainFallback } from "./brain";
 
-// 主選單(兩層設計):交通五項(火車/高鐵/公車/客運/問路)收成一顆
+// 主選單(兩層設計):交通六項(火車/捷運/高鐵/公車/客運/問路)收成一顆
 // 「🚆 交通查詢」,點開才展開 TRANSPORT_MENU_ITEMS 子選單。
 // 主選單因此從 13 項(LINE quick reply 上限)降到 9 項,留出擴充空間。
 export const MAIN_MENU_ITEMS: QuickItem[] = [
@@ -31,10 +32,11 @@ export const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "ℹ️ 關於我", text: "關於我" },
 ];
 
-// 交通子選單:五個交通功能 + 回主選單。交通家族的回覆(範例提示與查詢
+// 交通子選單:六個交通功能 + 回主選單。交通家族的回覆(範例提示與查詢
 // 結果)都附這組 quick reply,讓使用者能在交通功能之間直接切換。
 export const TRANSPORT_MENU_ITEMS: QuickItem[] = [
   { label: "🚆 查火車", text: "查火車" },
+  { label: "🚇 查捷運", text: "查捷運" },
   { label: "🚄 查高鐵", text: "查高鐵" },
   { label: "🚌 公車到站", text: "公車到站" },
   { label: "🚍 查客運", text: "查客運" },
@@ -549,6 +551,25 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
     return withTransportMenu(await busReply(busIntent));
   }
 
+  // 查捷運/輕軌:六系統站間票價+車程、車站班次(交通部 TDX),所有人可用。
+  // 放在公車之後、台鐵之前:公車先判是因為「公車 捷運劍潭站」的站牌名
+  // 含「捷運」二字;捷運意圖要求以「捷運/輕軌」開頭(parseMetroIntent),
+  // 不會搶純「A 到 B」的台鐵句型,但要在台鐵之前攔下,免得
+  // 「捷運 台北車站到西門」被 parseTrainIntent 當成台鐵 OD 解析。
+  // TDX 金鑰共用同一組(isMetroEnabled 即 TDX 是否已設定)。
+  const metroIntent = parseMetroIntent(text);
+  if (metroIntent || hasMetroKeyword(text)) {
+    if (!isMetroEnabled()) {
+      return withTransportMenu([textMessage("捷運查詢還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+    }
+    if (!metroIntent) {
+      return withTransportMenu([
+        textMessage("想查哪段捷運?這樣問我就會查:\n・捷運 台北車站到西門\n・捷運 台北車站\n・捷運班次 西門\n(查北捷/高捷/桃捷/中捷/淡海輕軌/高雄輕軌的票價、車程與接下來的班次)"),
+      ]);
+    }
+    return withTransportMenu(await metroReply(metroIntent));
+  }
+
   // 查火車時刻表:台鐵站間時刻表 + 即時誤點(交通部 TDX),所有人可用。
   // 帶火車關鍵字 → 一定回覆(查不到站名也回友善說明);只有「A 到 B」句型
   // 且站名對不到台鐵車站時,trainReply 回 null,繼續往下走其他服務。
@@ -644,7 +665,7 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   if (brainMsgs) return brainMsgs;
   return [
     textMessage(
-      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」,查客運打「客運 1815」或「客運 台北到桃園」,問路打「去花蓮怎麼搭」(要先傳一次位置給我)。",
+      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查捷運打「捷運 台北車站到西門」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」,查客運打「客運 1815」或「客運 台北到桃園」,問路打「去花蓮怎麼搭」(要先傳一次位置給我)。",
       MAIN_MENU_ITEMS,
     ),
   ];

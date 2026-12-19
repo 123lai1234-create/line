@@ -1,6 +1,6 @@
 // 主選單兩層設計(router.ts)的 stub 測試:
 //   node --test test/menu.test.mjs
-// 主選單 9 項(交通五項收成「🚆 交通查詢」)+ 交通子選單 6 項;
+// 主選單 9 項(交通六項收成「🚆 交通查詢」)+ 交通子選單 7 項;
 // 交通家族的範例提示回覆改附交通子選單,其他功能維持主選單;
 // 惜食位置流程的 quick reply 組裝(位置 action + 主選單前 7 項)不壞。
 // 比照 intercity.test.mjs:esbuild 打包 router.ts,fetch 全 stub,不打真 API。
@@ -44,7 +44,7 @@ const MAIN_LABELS = [
   "🗂 專案介紹",
   "ℹ️ 關於我",
 ];
-const TRANSPORT_LABELS = ["🚆 查火車", "🚄 查高鐵", "🚌 公車到站", "🚍 查客運", "🧭 問路", "↩️ 回主選單"];
+const TRANSPORT_LABELS = ["🚆 查火車", "🚇 查捷運", "🚄 查高鐵", "🚌 公車到站", "🚍 查客運", "🧭 問路", "↩️ 回主選單"];
 
 function qrLabels(msg) {
   return (msg.quickReply?.items ?? []).map((i) => i.action.label);
@@ -57,19 +57,19 @@ function lastOf(msgs) {
 }
 
 // ── 選單常數 ───────────────────────────────────────────────────────
-test("menu: 主選單 = 9 項且含交通查詢;交通子選單 = 6 項", () => {
+test("menu: 主選單 = 9 項且含交通查詢;交通子選單 = 7 項", () => {
   assert.equal(router.MAIN_MENU_ITEMS.length, 9);
   assert.deepEqual(
     router.MAIN_MENU_ITEMS.map((i) => i.label),
     MAIN_LABELS,
   );
-  assert.equal(router.TRANSPORT_MENU_ITEMS.length, 6);
+  assert.equal(router.TRANSPORT_MENU_ITEMS.length, 7);
   assert.deepEqual(
     router.TRANSPORT_MENU_ITEMS.map((i) => i.label),
     TRANSPORT_LABELS,
   );
   // 回主選單 chip 送出的文字要是既有主選單觸發字
-  assert.equal(router.TRANSPORT_MENU_ITEMS[5].text, "主選單");
+  assert.equal(router.TRANSPORT_MENU_ITEMS[6].text, "主選單");
 });
 
 test("menu: mainMenu 卡片附的 quick reply 是新 9 項主選單", () => {
@@ -85,14 +85,15 @@ test("menu: 「交通查詢」與「交通」回交通子選單", async () => {
     assert.equal(msgs.length, 1);
     assert.match(msgs[0].text, /想查哪種交通/);
     assert.deepEqual(qrLabels(msgs[0]), TRANSPORT_LABELS);
-    assert.deepEqual(qrTexts(msgs[0]), ["查火車", "查高鐵", "公車到站", "查客運", "問路", "主選單"]);
+    assert.deepEqual(qrTexts(msgs[0]), ["查火車", "查捷運", "查高鐵", "公車到站", "查客運", "問路", "主選單"]);
   }
 });
 
 // ── 交通範例提示回覆附子選單 ───────────────────────────────────────
-test("menu: 五個交通項目的範例提示回覆都附交通子選單", async () => {
+test("menu: 六個交通項目的範例提示回覆都附交通子選單", async () => {
   const cases = [
     ["查火車", /想查哪一段火車/],
+    ["查捷運", /想查哪段捷運/],
     ["查高鐵", /想查哪一段高鐵/],
     ["公車到站", /想查哪個站牌的公車/],
     ["查客運", /想查哪條客運/],
