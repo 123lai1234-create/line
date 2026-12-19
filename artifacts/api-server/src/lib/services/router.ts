@@ -20,6 +20,7 @@ import { parseFreewayIntent, hasFreewayKeyword, isFreewayEnabled, freewayReply }
 import { parseFlightIntent, hasFlightKeyword, isFlightEnabled, flightReply } from "./flight";
 import { parseTourismIntent, hasTourismKeyword, isTourismEnabled, tourismReply } from "./tourism";
 import { parseFxIntent, hasFxKeyword, fxReply, FX_GUIDE_TEXT } from "./fx";
+import { parseCryptoIntent, hasCryptoKeyword, cryptoReply, CRYPTO_GUIDE_TEXT } from "./crypto";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 import { brainFallback } from "./brain";
 
@@ -44,6 +45,7 @@ export const MAIN_MENU_ITEMS: QuickItem[] = [
 // 之後的天氣/空氣品質也進這組,主選單維持精簡。
 export const LIFE_MENU_ITEMS: QuickItem[] = [
   { label: "💱 匯率", text: "匯率" },
+  { label: "🪙 加密貨幣", text: "加密貨幣" },
   { label: "↩️ 回主選單", text: "主選單" },
 ];
 
@@ -733,6 +735,17 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
       return withLifeMenu([textMessage(FX_GUIDE_TEXT)]);
     }
     return withLifeMenu(await fxReply(fxIntent));
+  }
+
+  // 加密貨幣價格:CoinGecko 免費端點(免金鑰),所有人可用。
+  // 排在匯率之後:幣名與法幣別名不重疊不會互搶;「比特幣多少」
+  // 這種句型匯率的 findCurrency 也認不得,不會被攔走。
+  const cryptoIntent = parseCryptoIntent(text);
+  if (cryptoIntent || hasCryptoKeyword(text)) {
+    if (!cryptoIntent) {
+      return withLifeMenu([textMessage(CRYPTO_GUIDE_TEXT)]);
+    }
+    return withLifeMenu(await cryptoReply(cryptoIntent));
   }
 
   // 人偶:六隻 3D 角色輪播(跟網站 3D 頁、右下角浮動人偶同一批)。
