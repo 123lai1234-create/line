@@ -14,7 +14,7 @@ import { routeMessage } from "./router";
 //   設定方式見 OPERATIONS.md「語音訊息功能」。
 //
 // 錯誤分兩種,文案不要混用:
-//   - 服務連不上(桌機關機/網路不通) → 「語音服務休息中…」
+//   - 服務連不上(桌機關機/網路不通/Funnel 回 502/503/504) → 「語音服務休息中…」
 //   - 連上了但轉不出來(失敗/逾時/空字串)、音檔下載失敗 → 「我聽不清楚…」
 // ════════════════════════════════════════════════════════════════════════
 
@@ -77,7 +77,15 @@ export async function transcribeAudio(audio: Buffer): Promise<SttResult> {
     if (err instanceof Error && err.name === "AbortError") return { ok: false, reason: "failed" };
     return { ok: false, reason: "unreachable" };
   }
-  if (!res.ok) return { ok: false, reason: "failed" };
+  if (!res.ok) {
+    // Funnel/代理還活著、但後端 STT 服務已死時會回 502/503/504:這是「服務休息中」,
+    // 不是使用者說不清楚(2026-12-20 實證:STT 被視窗關閉事件殺掉、Funnel 回 502,
+    // 舊邏輯歸成 failed → 誤報「我聽不清楚」,誤導診斷方向)。
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      return { ok: false, reason: "unreachable" };
+    }
+    return { ok: false, reason: "failed" };
+  }
   try {
     const data = (await res.json()) as { text?: unknown };
     const text = typeof data.text === "string" ? data.text.trim() : "";

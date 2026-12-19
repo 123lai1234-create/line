@@ -84,6 +84,7 @@ globalThis.fetch = async (url, init) => {
     lastSttInit = init;
     if (sttMode === "throw") throw new TypeError("fetch failed");
     if (sttMode === "http500") return json({ error: "boom" }, 500);
+    if (sttMode === "http502") return json({ error: "bad gateway" }, 502);
     if (sttMode === "empty") return json({ text: "  " });
     return json({ text: "台北到花蓮" });
   }
@@ -130,6 +131,14 @@ test("voice: STT 回空字串 → 我聽不清楚", async () => {
 test("voice: STT 連不上 → 語音服務休息中", async () => {
   sttMode = "throw";
   const msgs = await svc.handleVoiceMessage("msg-4", CTX, "u1");
+  assert.equal(msgs[0].text, "語音服務休息中（桌機沒開），請先用打字查詢");
+  sttMode = "ok";
+});
+
+// ── STT 後端已死、Funnel 回 502 → 休息中(不要誤報聽不清楚) ─────
+test("voice: STT 回 502 → 語音服務休息中", async () => {
+  sttMode = "http502";
+  const msgs = await svc.handleVoiceMessage("msg-6", CTX, "u1");
   assert.equal(msgs[0].text, "語音服務休息中（桌機沒開），請先用打字查詢");
   sttMode = "ok";
 });
