@@ -85,7 +85,7 @@ export function parseLotteryIntent(raw: string): LotteryIntent | null {
 
 // ── 發票 ────────────────────────────────────────────────────────────
 
-interface InvoicePeriod {
+export interface InvoicePeriod {
   title: string;
   special: string; // 特別獎(1000萬)
   grand: string; // 特獎(200萬)
@@ -107,9 +107,9 @@ function parseInvoiceXml(xml: string): InvoicePeriod[] {
   return out;
 }
 
-async function fetchInvoice(): Promise<InvoicePeriod[]> {
+export async function fetchInvoice(): Promise<InvoicePeriod[]> {
   return cached("lottery:invoice", INVOICE_CACHE_MS, async () => {
-    const res = await fetchWithTimeout(INVOICE_URL, {}, 8000);
+    const res = await fetchWithTimeout(INVOICE_URL, {}, 20000);
     if (!res.ok) throw new Error(`invoice ${res.status}`);
     const periods = parseInvoiceXml(await res.text());
     if (periods.length === 0) throw new Error("invoice parse empty");

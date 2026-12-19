@@ -36,7 +36,7 @@ export function parseAqiIntent(raw: string): AqiIntent | null {
 
 // ── 資料 ────────────────────────────────────────────────────────────
 
-interface Station {
+export interface Station {
   site: string;
   county: string;
   aqi: number | null;
@@ -50,13 +50,14 @@ function toNum(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-async function fetchStations(): Promise<Station[]> {
+export async function fetchStations(): Promise<Station[]> {
   return cached("aqi:all-stations", AQI_CACHE_MS, async () => {
     const url = `${AQI_URL}?api_key=${encodeURIComponent(process.env.MOENV_API_KEY ?? "")}&format=json`;
     const res = await fetchWithTimeout(url, {}, 10000);
     if (!res.ok) throw new Error(`moenv aqi ${res.status}`);
-    const json = (await res.json()) as { records?: Record<string, unknown>[] };
-    const records = json.records ?? [];
+    const json = (await res.json()) as { records?: Record<string, unknown>[] } | Record<string, unknown>[];
+    // 環境部 v2 API 實際回頂層裸陣列;舊形狀 { records: [...] } 也相容
+    const records = Array.isArray(json) ? json : (json.records ?? []);
     const out: Station[] = records
       .map((r) => ({
         site: String(r.sitename ?? ""),
@@ -72,7 +73,7 @@ async function fetchStations(): Promise<Station[]> {
   });
 }
 
-function aqiLevel(aqi: number): string {
+export function aqiLevel(aqi: number): string {
   if (aqi <= 50) return "良好";
   if (aqi <= 100) return "普通";
   if (aqi <= 150) return "對敏感族群不健康";
@@ -81,7 +82,7 @@ function aqiLevel(aqi: number): string {
   return "危害";
 }
 
-function aqiAdvice(maxAqi: number): string {
+export function aqiAdvice(maxAqi: number): string {
   if (maxAqi <= 50) return "空氣很好,放心出門運動 🌿";
   if (maxAqi <= 100) return "空氣普通,正常活動沒問題";
   if (maxAqi <= 150) return "敏感族群(過敏/氣喘/長輩小孩)出門建議戴口罩 😷";

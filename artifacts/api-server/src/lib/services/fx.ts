@@ -20,7 +20,7 @@ export function isFxEnabled(): boolean {
   return true; // 免金鑰,永遠可用
 }
 
-interface CurrencyDef {
+export interface CurrencyDef {
   code: string;
   name: string;
   flag: string;
@@ -29,7 +29,7 @@ interface CurrencyDef {
   unit?: number;
 }
 
-const CURRENCIES: CurrencyDef[] = [
+export const CURRENCIES: CurrencyDef[] = [
   { code: "USD", name: "美金", flag: "🇺🇸", aliases: ["美金", "美元", "美圓", "USD"] },
   { code: "JPY", name: "日幣", flag: "🇯🇵", aliases: ["日幣", "日圓", "日元", "JPY"], unit: 100 },
   { code: "EUR", name: "歐元", flag: "🇪🇺", aliases: ["歐元", "EUR"] },
@@ -127,13 +127,13 @@ export function parseFxIntent(raw: string): FxIntent | null {
 
 // ── 資料 ────────────────────────────────────────────────────────────
 
-interface FxData {
+export interface FxData {
   /** rates[code] = 1 TWD 可換多少該幣別 */
   rates: Record<string, number>;
   updatedUtc: string;
 }
 
-async function fetchFx(): Promise<FxData> {
+export async function fetchFx(): Promise<FxData> {
   return cached("fx:latest-twd", FX_CACHE_MS, async () => {
     const res = await fetchWithTimeout(FX_API_URL, {}, 8000);
     if (!res.ok) throw new Error(`fx api ${res.status}`);
@@ -144,7 +144,7 @@ async function fetchFx(): Promise<FxData> {
 }
 
 /** 1 單位外幣 = 多少台幣 */
-function twdPerUnit(data: FxData, code: string): number | null {
+export function twdPerUnit(data: FxData, code: string): number | null {
   const r = data.rates[code];
   if (!r || r <= 0) return null;
   return 1 / r;

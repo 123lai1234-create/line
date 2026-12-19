@@ -86,7 +86,7 @@ export function parseCwaIntent(raw: string): CwaIntent | null {
 
 // ── 天氣預報 ────────────────────────────────────────────────────────
 
-interface ForecastSlot {
+export interface ForecastSlot {
   label: string;
   wx: string;
   pop: number | null;
@@ -104,11 +104,11 @@ function slotLabel(startTime: string, endTime: string): string {
   const md = startTime.slice(5, 10).replace("-", "/");
   const startH = Number(startTime.slice(11, 13));
   const endH = Number(endTime.slice(11, 13));
-  const dayPart = startH >= 6 && endH <= 18 ? "白天" : "晚上";
+  const dayPart = startH >= 6 && endH <= 18 && endH > startH ? "白天" : "晚上";
   return `${md} ${dayPart}`;
 }
 
-async function fetchForecast(county: string): Promise<ForecastSlot[]> {
+export async function fetchForecast(county: string): Promise<ForecastSlot[]> {
   return cached(`cwa:forecast:${county}`, FORECAST_CACHE_MS, async () => {
     const url = cwaUrl("F-C0032-001", `&locationName=${encodeURIComponent(county)}`);
     const res = await fetchWithTimeout(url, {}, 8000);
@@ -137,12 +137,12 @@ async function fetchForecast(county: string): Promise<ForecastSlot[]> {
 
 // ── 警特報 ──────────────────────────────────────────────────────────
 
-interface Warning {
+export interface Warning {
   phenomena: string;
   significance: string;
 }
 
-async function fetchWarnings(county: string): Promise<Warning[]> {
+export async function fetchWarnings(county: string): Promise<Warning[]> {
   return cached(`cwa:warnings:${county}`, WARNING_CACHE_MS, async () => {
     const url = cwaUrl("W-C0033-001", `&locationName=${encodeURIComponent(county)}`);
     const res = await fetchWithTimeout(url, {}, 8000);
@@ -163,7 +163,7 @@ async function fetchWarnings(county: string): Promise<Warning[]> {
 
 // ── 地震 ────────────────────────────────────────────────────────────
 
-interface Quake {
+export interface Quake {
   no: number;
   originTime: string;
   location: string;
@@ -173,7 +173,7 @@ interface Quake {
   topIntensity: { county: string; intensity: string }[];
 }
 
-async function fetchLatestQuake(): Promise<Quake | null> {
+export async function fetchLatestQuake(): Promise<Quake | null> {
   return cached("cwa:quake:latest", QUAKE_CACHE_MS, async () => {
     const res = await fetchWithTimeout(cwaUrl("E-A0015-001"), {}, 8000);
     if (!res.ok) throw new Error(`cwa quake ${res.status}`);
@@ -195,10 +195,18 @@ async function fetchLatestQuake(): Promise<Quake | null> {
     const q = json.records?.Earthquake?.[0];
     if (!q) return null;
     const areas = q.Intensity?.ShakingArea ?? [];
-    const topIntensity = [...areas]
-      .sort((a, b) => intensityRank(b.AreaIntensity) - intensityRank(a.AreaIntensity))
-      .slice(0, 3)
-      .map((a) => ({ county: a.CountyName, intensity: a.AreaIntensity }));
+    // 同縣市有多個測區,只留最大震度那筆,避免「宜蘭縣 4級、宜蘭縣 4級」重複
+    const bestByCounty = new Map<string, string>();
+    for (const a of areas) {
+      const cur = bestByCounty.get(a.CountyName);
+      if (!cur || intensityRank(a.AreaIntensity) > intensityRank(cur)) {
+        bestByCounty.set(a.CountyName, a.AreaIntensity);
+      }
+    }
+    const topIntensity = [...bestByCounty.entries()]
+      .map(([county, intensity]) => ({ county, intensity }))
+      .sort((a, b) => intensityRank(b.intensity) - intensityRank(a.intensity))
+      .slice(0, 3);
     return {
       no: q.EarthquakeNo,
       originTime: q.EarthquakeInfo.OriginTime,
