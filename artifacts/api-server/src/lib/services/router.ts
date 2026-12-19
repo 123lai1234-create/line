@@ -9,6 +9,7 @@ import { foodRescue, foodScheduleText } from "./food";
 import { getFoodSchedule } from "./food-source";
 import { fetchFamilyStock, familyStockCard } from "./family-stock";
 import { parseCalendarIntent, isCalendarOwner, isCalendarEnabled, calendarReply } from "./calendar";
+import { parseTrainIntent, hasTrainKeyword, isTrainEnabled, trainReply } from "./train";
 
 const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "🤿 潛水海況", text: "潛水海況" },
@@ -18,6 +19,7 @@ const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "🗂 專案介紹", text: "專案介紹" },
   { label: "🎭 人偶", text: "人偶" },
   { label: "🛒 惜食特價", text: "惜食特價" },
+  { label: "🚆 查火車", text: "查火車" },
   { label: "ℹ️ 關於我", text: "關於我" },
 ];
 
@@ -446,6 +448,25 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
     return withMenu(await calendarReply(calRange));
   }
 
+  // 查火車時刻表:台鐵站間時刻表 + 即時誤點(交通部 TDX),所有人可用。
+  // 帶火車關鍵字 → 一定回覆(查不到站名也回友善說明);只有「A 到 B」句型
+  // 且站名對不到台鐵車站時,trainReply 回 null,繼續往下走其他服務。
+  // TDX 金鑰還沒設定 → 明說還沒接好(只有帶關鍵字或句型成立時才攔截,
+  // 避免誤傷其他功能)。
+  const trainIntent = parseTrainIntent(text);
+  if (trainIntent || hasTrainKeyword(text)) {
+    if (!isTrainEnabled()) {
+      return withMenu([textMessage("火車時刻表還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+    }
+    if (!trainIntent) {
+      return withMenu([
+        textMessage("想查哪一段火車?這樣問我就會查:\n・台北到花蓮\n・查火車 台中 台北\n(v1 只查台鐵、今天接下來的班次)"),
+      ]);
+    }
+    const trainMsgs = await trainReply(trainIntent);
+    if (trainMsgs) return withMenu(trainMsgs);
+  }
+
   // 人偶:六隻 3D 角色輪播(跟網站 3D 頁、右下角浮動人偶同一批)。
   if (/人偶|角色|玩偶|doll|character/i.test(text)) {
     return withMenu(charactersCarousel(ctx.websiteUrl));
@@ -518,7 +539,7 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   // Fallback: gentle nudge to the menu
   return [
     textMessage(
-      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」。",
+      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」。",
       MAIN_MENU_ITEMS,
     ),
   ];

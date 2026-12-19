@@ -80,3 +80,11 @@ services:
         sync: false
       - key: OWNER_LINE_USER_ID
         sync: false
+      # 查火車時刻表(台鐵時刻表 + 即時誤點,交通部 TDX):兩個都填了
+      # 功能才啟用,缺任一自動停用、不影響其他功能。既有服務同樣要到
+      # Render Dashboard → Environment 手動新增。設定步驟見
+      # artifacts/api-server/OPERATIONS.md「查火車時刻表功能」。
+      - key: TDX_CLIENT_ID
+        sync: false
+      - key: TDX_CLIENT_SECRET
+        sync: false
