@@ -17,12 +17,13 @@ import { parseBikeIntent, hasBikeKeyword, isBikeEnabled, bikeReply } from "./bik
 import { parseParkingIntent, hasParkingKeyword, isParkingEnabled, parkingReply } from "./parking";
 import { parseIntercityIntent, hasIntercityKeyword, intercityReply } from "./intercity";
 import { parseFreewayIntent, hasFreewayKeyword, isFreewayEnabled, freewayReply } from "./freeway";
+import { parseTourismIntent, hasTourismKeyword, isTourismEnabled, tourismReply } from "./tourism";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 import { brainFallback } from "./brain";
 
 // 主選單(兩層設計):交通各項(火車/捷運/YouBike/停車場/高鐵/公車/客運/問路)
 // 收成一顆「🚆 交通查詢」,點開才展開 TRANSPORT_MENU_ITEMS 子選單。
-// 主選單因此從 13 項(LINE quick reply 上限)降到 9 項,留出擴充空間。
+// 主選單因此從 13 項(LINE quick reply 上限)降到 10 項,留出擴充空間。
 export const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "🚆 交通查詢", text: "交通查詢" },
   { label: "🛒 惜食特價", text: "惜食特價" },
@@ -33,6 +34,7 @@ export const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "🧬 蛋白質設計", text: "蛋白質設計" },
   { label: "🗂 專案介紹", text: "專案介紹" },
   { label: "ℹ️ 關於我", text: "關於我" },
+  { label: "🎪 觀光活動", text: "觀光活動" },
 ];
 
 // 交通子選單:九個交通功能 + 回主選單。交通家族的回覆(範例提示與查詢
@@ -654,6 +656,25 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
     if (trainMsgs) return withTransportMenu(trainMsgs);
   }
 
+  // 查觀光活動:最近 14 天全台/指定縣市的活動、展覽、節慶(交通部 TDX
+  // Tourism),所有人可用。不是交通功能,放在一般功能區(人偶之前)、
+  // 腦 fallback 之前;回覆比照其他一般功能附主選單(withMenu),不附
+  // 交通子選單。關鍵字「活動/展覽/節慶」獨特,不搶其他句型;景點/
+  // 餐廳/旅館不在範圍內(使用者裁決資料太弱不做)。
+  // TDX 金鑰共用同一組(isTourismEnabled 即 TDX 是否已設定)。
+  const tourismIntent = parseTourismIntent(text);
+  if (tourismIntent || hasTourismKeyword(text)) {
+    if (!isTourismEnabled()) {
+      return withMenu([textMessage("觀光活動還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+    }
+    if (!tourismIntent) {
+      return withMenu([
+        textMessage("想查活動?這樣問我就會查:\n・最近有什麼活動\n・這週末活動\n・台北有什麼活動\n(查全台各縣市今天起 14 天內的活動、展覽與節慶)"),
+      ]);
+    }
+    return withMenu(await tourismReply(tourismIntent));
+  }
+
   // 人偶:六隻 3D 角色輪播(跟網站 3D 頁、右下角浮動人偶同一批)。
   if (/人偶|角色|玩偶|doll|character/i.test(text)) {
     return withMenu(charactersCarousel(ctx.websiteUrl));
@@ -730,7 +751,7 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   if (brainMsgs) return brainMsgs;
   return [
     textMessage(
-      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查捷運打「捷運 台北車站到西門」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」,查客運打「客運 1815」或「客運 台北到桃園」,問路打「去花蓮怎麼搭」(要先傳一次位置給我),查 YouBike 打「YouBike 西門站」或傳位置後打「YouBike」。",
+      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查捷運打「捷運 台北車站到西門」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」,查客運打「客運 1815」或「客運 台北到桃園」,問路打「去花蓮怎麼搭」(要先傳一次位置給我),查 YouBike 打「YouBike 西門站」或傳位置後打「YouBike」,查活動打「最近有什麼活動」或「台北有什麼活動」。",
       MAIN_MENU_ITEMS,
     ),
   ];
