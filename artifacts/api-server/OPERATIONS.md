@@ -140,6 +140,29 @@ TYMC、中捷 TMRT、淡海輕軌 NTDLRT、高雄輕軌 KLRT)的票價、車程�
   查詢若兩站有共同系統則優先用共同系統,真的不同系統才回
   「分段查」訊息。
 
+## 查 YouBike 功能
+
+使用者在 LINE 問「YouBike」(找附近的站,需先傳過一次位置)或
+「YouBike 西門站」(站名關鍵字),bot 查全台 YouBike 的即時可借/
+可還車數回覆。實作在 `src/lib/services/bike.ts`,靜態站點清單
+集中走 `bike-repo.ts`(目前是程序內快取 24 小時包 TDX 同步;
+之後改讀 DB 只動該檔案)。同一組 TDX 金鑰,沒多餘設定。
+
+- 端點是 `/v2/Bike/Station/City/{City}` 與
+  `/v2/Bike/Availability/City/{City}`(中間有 City 段)。Bike 有
+  資料的城市共 15 個(金門只有自行車道、沒有租借站)。Availability
+  沒有站名,只有 StationUID,要跟站點清單 join;站名帶
+  「YouBike2.0_」前綴,顯示前剝掉。
+- Availability 是即時資料,不進 repo,service 自帶 30 秒短快取。
+  ServiceStatus:0=停止營運、1=正常、2=暫停(暫停的站車數可能是
+  null,回覆只標「暫停營運」不顯示車數);電輔車台數在
+  AvailableRentBikesDetail.ElectricBikes,有才附註。
+- 附近查詢:用 user-locations 存過的位置,取中心座標最近的 2 個
+  城市合併排序(台北/新北交界才不會只查一邊撲空),回最近 5 站
+  含距離;沒存過位置 → 回引導訊息請他先傳位置(比照問路)。
+- 路由順序:YouBike 區塊刻意排在捷運之前——站名常含「捷運」
+  二字,只看關鍵字的捷運攔截會把站名查詢吞掉。
+
 ## 語音訊息功能
 
 使用者傳語音訊息,bot 下載音檔送去 STT(語音轉文字)服務,轉出的

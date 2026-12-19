@@ -13,12 +13,13 @@ import { parseTrainIntent, hasTrainKeyword, isTrainEnabled, trainReply } from ".
 import { parseThsrIntent, hasThsrKeyword, thsrReply } from "./thsr";
 import { parseBusIntent, hasBusKeyword, busReply } from "./bus";
 import { parseMetroIntent, hasMetroKeyword, isMetroEnabled, metroReply } from "./metro";
+import { parseBikeIntent, hasBikeKeyword, isBikeEnabled, bikeReply } from "./bike";
 import { parseIntercityIntent, hasIntercityKeyword, intercityReply } from "./intercity";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 import { brainFallback } from "./brain";
 
-// 主選單(兩層設計):交通六項(火車/捷運/高鐵/公車/客運/問路)收成一顆
-// 「🚆 交通查詢」,點開才展開 TRANSPORT_MENU_ITEMS 子選單。
+// 主選單(兩層設計):交通七項(火車/捷運/高鐵/公車/客運/問路/YouBike)
+// 收成一顆「🚆 交通查詢」,點開才展開 TRANSPORT_MENU_ITEMS 子選單。
 // 主選單因此從 13 項(LINE quick reply 上限)降到 9 項,留出擴充空間。
 export const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "🚆 交通查詢", text: "交通查詢" },
@@ -32,11 +33,12 @@ export const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "ℹ️ 關於我", text: "關於我" },
 ];
 
-// 交通子選單:六個交通功能 + 回主選單。交通家族的回覆(範例提示與查詢
+// 交通子選單:七個交通功能 + 回主選單。交通家族的回覆(範例提示與查詢
 // 結果)都附這組 quick reply,讓使用者能在交通功能之間直接切換。
 export const TRANSPORT_MENU_ITEMS: QuickItem[] = [
   { label: "🚆 查火車", text: "查火車" },
   { label: "🚇 查捷運", text: "查捷運" },
+  { label: "🚲 YouBike", text: "YouBike" },
   { label: "🚄 查高鐵", text: "查高鐵" },
   { label: "🚌 公車到站", text: "公車到站" },
   { label: "🚍 查客運", text: "查客運" },
@@ -551,6 +553,26 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
     return withTransportMenu(await busReply(busIntent));
   }
 
+  // 查 YouBike 即時車位:用存過的位置找最近的站,或用站名關鍵字搜尋
+  // (交通部 TDX),所有人可用。一定要在捷運之前判斷:YouBike 站名
+  // 常含「捷運」二字(例「YouBike 捷運西門站」),捷運區塊只看關鍵字
+  // 就會攔截(hasMetroKeyword),順序反了站名查詢永遠被捷運範例提示
+  // 吞掉。反過來 bike 關鍵字(youbike/ubike/優拜/公共自行車)很獨特,
+  // 捷運句型不會含這些字,不會被這裡搶走。
+  // TDX 金鑰共用同一組(isBikeEnabled 即 TDX 是否已設定)。
+  const bikeIntent = parseBikeIntent(text);
+  if (bikeIntent || hasBikeKeyword(text)) {
+    if (!isBikeEnabled()) {
+      return withTransportMenu([textMessage("YouBike 查詢還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+    }
+    if (!bikeIntent) {
+      return withTransportMenu([
+        textMessage("想查 YouBike?這樣問我就會查:\n・YouBike(找你附近的站,要先傳過一次位置給我)\n・YouBike 西門站\n・YouBike 板橋車站\n(查全台 YouBike 的即時可借/可還車數)"),
+      ]);
+    }
+    return withTransportMenu(await bikeReply(bikeIntent, userId));
+  }
+
   // 查捷運/輕軌:六系統站間票價+車程、車站班次(交通部 TDX),所有人可用。
   // 放在公車之後、台鐵之前:公車先判是因為「公車 捷運劍潭站」的站牌名
   // 含「捷運」二字;捷運意圖要求以「捷運/輕軌」開頭(parseMetroIntent),
@@ -665,7 +687,7 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   if (brainMsgs) return brainMsgs;
   return [
     textMessage(
-      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查捷運打「捷運 台北車站到西門」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」,查客運打「客運 1815」或「客運 台北到桃園」,問路打「去花蓮怎麼搭」(要先傳一次位置給我)。",
+      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查捷運打「捷運 台北車站到西門」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」,查客運打「客運 1815」或「客運 台北到桃園」,問路打「去花蓮怎麼搭」(要先傳一次位置給我),查 YouBike 打「YouBike 西門站」或傳位置後打「YouBike」。",
       MAIN_MENU_ITEMS,
     ),
   ];
