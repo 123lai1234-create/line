@@ -21,6 +21,7 @@ import { parseFlightIntent, hasFlightKeyword, isFlightEnabled, flightReply } fro
 import { parseTourismIntent, hasTourismKeyword, isTourismEnabled, tourismReply } from "./tourism";
 import { parseFxIntent, hasFxKeyword, fxReply, FX_GUIDE_TEXT } from "./fx";
 import { parseCryptoIntent, hasCryptoKeyword, cryptoReply, CRYPTO_GUIDE_TEXT } from "./crypto";
+import { parseLotteryIntent, hasLotteryKeyword, lotteryReply, LOTTERY_GUIDE_TEXT } from "./lottery";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 import { brainFallback } from "./brain";
 
@@ -46,6 +47,8 @@ export const MAIN_MENU_ITEMS: QuickItem[] = [
 export const LIFE_MENU_ITEMS: QuickItem[] = [
   { label: "💱 匯率", text: "匯率" },
   { label: "🪙 加密貨幣", text: "加密貨幣" },
+  { label: "🧾 發票開獎", text: "發票開獎" },
+  { label: "🎰 台彩開獎", text: "台彩開獎" },
   { label: "↩️ 回主選單", text: "主選單" },
 ];
 
@@ -746,6 +749,18 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
       return withLifeMenu([textMessage(CRYPTO_GUIDE_TEXT)]);
     }
     return withLifeMenu(await cryptoReply(cryptoIntent));
+  }
+
+  // 發票 + 台彩開獎:財政部電子發票官方 RSS + 台彩官方 API
+  // (皆免金鑰),所有人可用。「發票 12345678」可對獎;台彩遊戲名
+  // (威力彩/大樂透/今彩539)查最新一期。台彩 API 若被官網擋 IP,
+  // lotteryReply 會明說,不掰號碼。
+  const lotteryIntent = parseLotteryIntent(text);
+  if (lotteryIntent || hasLotteryKeyword(text)) {
+    if (!lotteryIntent) {
+      return withLifeMenu([textMessage(LOTTERY_GUIDE_TEXT)]);
+    }
+    return withLifeMenu(await lotteryReply(lotteryIntent));
   }
 
   // 人偶:六隻 3D 角色輪播(跟網站 3D 頁、右下角浮動人偶同一批)。

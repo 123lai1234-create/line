@@ -46,7 +46,7 @@ const MAIN_LABELS = [
   "🎪 觀光活動",
   "🧰 生活工具",
 ];
-const LIFE_LABELS = ["💱 匯率", "🪙 加密貨幣", "↩️ 回主選單"];
+const LIFE_LABELS = ["💱 匯率", "🪙 加密貨幣", "🧾 發票開獎", "🎰 台彩開獎", "↩️ 回主選單"];
 const TRANSPORT_LABELS = ["🚆 查火車", "🚇 查捷運", "🚲 YouBike", "🅿️ 停車場", "🛣️ 國道路況", "✈️ 國內航班", "🚄 查高鐵", "🚌 公車到站", "🚍 查客運", "🧭 問路", "↩️ 回主選單"];
 
 function qrLabels(msg) {
@@ -60,7 +60,7 @@ function lastOf(msgs) {
 }
 
 // ── 選單常數 ───────────────────────────────────────────────────────
-test("menu: 主選單 = 11 項且含交通查詢;交通子選單 = 11 項;生活子選單 = 3 項", () => {
+test("menu: 主選單 = 11 項且含交通查詢;交通子選單 = 11 項;生活子選單 = 5 項", () => {
   assert.equal(router.MAIN_MENU_ITEMS.length, 11);
   assert.deepEqual(
     router.MAIN_MENU_ITEMS.map((i) => i.label),
