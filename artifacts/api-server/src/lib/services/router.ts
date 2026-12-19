@@ -17,11 +17,12 @@ import { parseBikeIntent, hasBikeKeyword, isBikeEnabled, bikeReply } from "./bik
 import { parseParkingIntent, hasParkingKeyword, isParkingEnabled, parkingReply } from "./parking";
 import { parseIntercityIntent, hasIntercityKeyword, intercityReply } from "./intercity";
 import { parseFreewayIntent, hasFreewayKeyword, isFreewayEnabled, freewayReply } from "./freeway";
+import { parseFlightIntent, hasFlightKeyword, isFlightEnabled, flightReply } from "./flight";
 import { parseTourismIntent, hasTourismKeyword, isTourismEnabled, tourismReply } from "./tourism";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 import { brainFallback } from "./brain";
 
-// 主選單(兩層設計):交通各項(火車/捷運/YouBike/停車場/高鐵/公車/客運/問路)
+// 主選單(兩層設計):交通各項(火車/捷運/YouBike/停車場/國道/航班/高鐵/公車/客運/問路)
 // 收成一顆「🚆 交通查詢」,點開才展開 TRANSPORT_MENU_ITEMS 子選單。
 // 主選單因此從 13 項(LINE quick reply 上限)降到 10 項,留出擴充空間。
 export const MAIN_MENU_ITEMS: QuickItem[] = [
@@ -37,7 +38,7 @@ export const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "🎪 觀光活動", text: "觀光活動" },
 ];
 
-// 交通子選單:九個交通功能 + 回主選單。交通家族的回覆(範例提示與查詢
+// 交通子選單:十個交通功能 + 回主選單。交通家族的回覆(範例提示與查詢
 // 結果)都附這組 quick reply,讓使用者能在交通功能之間直接切換。
 export const TRANSPORT_MENU_ITEMS: QuickItem[] = [
   { label: "🚆 查火車", text: "查火車" },
@@ -45,6 +46,7 @@ export const TRANSPORT_MENU_ITEMS: QuickItem[] = [
   { label: "🚲 YouBike", text: "YouBike" },
   { label: "🅿️ 停車場", text: "停車場" },
   { label: "🛣️ 國道路況", text: "國道路況" },
+  { label: "✈️ 國內航班", text: "國內航班" },
   { label: "🚄 查高鐵", text: "查高鐵" },
   { label: "🚌 公車到站", text: "公車到站" },
   { label: "🚍 查客運", text: "查客運" },
@@ -532,6 +534,25 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
     return withTransportMenu(await freewayReply(freewayIntent));
   }
 
+  // 查國內線航班:今天該航線的即時航班(FIDS 看板)或機場出發看板
+  // (交通部 TDX Air),所有人可用。一定要排在問路/台鐵之前:意圖要求
+  // 含「航班/飛機/班機/飛」才成立(parseFlightIntent),純「台北到
+  // 花蓮」沒有飛字不會進來;反過來「航班 松山到金門」的「A 到 B」
+  // 句型若先被台鐵解析,松山是台鐵站會被誤搶,所以航班先判。
+  // TDX 金鑰共用同一組(isFlightEnabled 即 TDX 是否已設定)。
+  const flightIntent = parseFlightIntent(text);
+  if (flightIntent || hasFlightKeyword(text)) {
+    if (!isFlightEnabled()) {
+      return withTransportMenu([textMessage("航班查詢還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+    }
+    if (!flightIntent) {
+      return withTransportMenu([
+        textMessage("想查哪班飛機?這樣問我就會查:\n・航班 松山到金門\n・航班 松山\n・飛澎湖\n(查國內線今天接下來的航班與即時狀態)"),
+      ]);
+    }
+    return withTransportMenu(await flightReply(flightIntent));
+  }
+
   // 導航問路:用使用者傳過的位置當起點,問「去 X 怎麼搭」→ 最近車站 + 班次。
   // 要在高鐵/公車/台鐵之前判斷,但 parseNavIntent 已排除帶交通關鍵字的
   // 句子與純「A 到 B」句型,不會搶走時刻表查詢。沒位置的使用者由
@@ -751,7 +772,7 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   if (brainMsgs) return brainMsgs;
   return [
     textMessage(
-      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查捷運打「捷運 台北車站到西門」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」,查客運打「客運 1815」或「客運 台北到桃園」,問路打「去花蓮怎麼搭」(要先傳一次位置給我),查 YouBike 打「YouBike 西門站」或傳位置後打「YouBike」,查活動打「最近有什麼活動」或「台北有什麼活動」。",
+      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查捷運打「捷運 台北車站到西門」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」,查客運打「客運 1815」或「客運 台北到桃園」,問路打「去花蓮怎麼搭」(要先傳一次位置給我),查 YouBike 打「YouBike 西門站」或傳位置後打「YouBike」,查活動打「最近有什麼活動」或「台北有什麼活動」,查國內航班打「航班 松山到金門」或「飛澎湖」。",
       MAIN_MENU_ITEMS,
     ),
   ];

@@ -1,6 +1,6 @@
 // 主選單兩層設計(router.ts)的 stub 測試:
 //   node --test test/menu.test.mjs
-// 主選單 10 項(交通各項收成「🚆 交通查詢」)+ 交通子選單 10 項;
+// 主選單 10 項(交通各項收成「🚆 交通查詢」)+ 交通子選單 11 項;
 // 交通家族的範例提示回覆改附交通子選單,其他功能維持主選單;
 // 惜食位置流程的 quick reply 組裝(位置 action + 主選單前 7 項)不壞。
 // 比照 intercity.test.mjs:esbuild 打包 router.ts,fetch 全 stub,不打真 API。
@@ -45,7 +45,7 @@ const MAIN_LABELS = [
   "ℹ️ 關於我",
   "🎪 觀光活動",
 ];
-const TRANSPORT_LABELS = ["🚆 查火車", "🚇 查捷運", "🚲 YouBike", "🅿️ 停車場", "🛣️ 國道路況", "🚄 查高鐵", "🚌 公車到站", "🚍 查客運", "🧭 問路", "↩️ 回主選單"];
+const TRANSPORT_LABELS = ["🚆 查火車", "🚇 查捷運", "🚲 YouBike", "🅿️ 停車場", "🛣️ 國道路況", "✈️ 國內航班", "🚄 查高鐵", "🚌 公車到站", "🚍 查客運", "🧭 問路", "↩️ 回主選單"];
 
 function qrLabels(msg) {
   return (msg.quickReply?.items ?? []).map((i) => i.action.label);
@@ -58,19 +58,19 @@ function lastOf(msgs) {
 }
 
 // ── 選單常數 ───────────────────────────────────────────────────────
-test("menu: 主選單 = 10 項且含交通查詢;交通子選單 = 10 項", () => {
+test("menu: 主選單 = 10 項且含交通查詢;交通子選單 = 11 項", () => {
   assert.equal(router.MAIN_MENU_ITEMS.length, 10);
   assert.deepEqual(
     router.MAIN_MENU_ITEMS.map((i) => i.label),
     MAIN_LABELS,
   );
-  assert.equal(router.TRANSPORT_MENU_ITEMS.length, 10);
+  assert.equal(router.TRANSPORT_MENU_ITEMS.length, 11);
   assert.deepEqual(
     router.TRANSPORT_MENU_ITEMS.map((i) => i.label),
     TRANSPORT_LABELS,
   );
   // 回主選單 chip 送出的文字要是既有主選單觸發字
-  assert.equal(router.TRANSPORT_MENU_ITEMS[9].text, "主選單");
+  assert.equal(router.TRANSPORT_MENU_ITEMS[10].text, "主選單");
 });
 
 test("menu: mainMenu 卡片附的 quick reply 是新 10 項主選單", () => {
@@ -86,12 +86,12 @@ test("menu: 「交通查詢」與「交通」回交通子選單", async () => {
     assert.equal(msgs.length, 1);
     assert.match(msgs[0].text, /想查哪種交通/);
     assert.deepEqual(qrLabels(msgs[0]), TRANSPORT_LABELS);
-    assert.deepEqual(qrTexts(msgs[0]), ["查火車", "查捷運", "YouBike", "停車場", "國道路況", "查高鐵", "公車到站", "查客運", "問路", "主選單"]);
+    assert.deepEqual(qrTexts(msgs[0]), ["查火車", "查捷運", "YouBike", "停車場", "國道路況", "國內航班", "查高鐵", "公車到站", "查客運", "問路", "主選單"]);
   }
 });
 
 // ── 交通範例提示回覆附子選單 ───────────────────────────────────────
-test("menu: 九個交通項目的範例提示回覆都附交通子選單", async () => {
+test("menu: 十個交通項目的範例提示回覆都附交通子選單", async () => {
   const cases = [
     ["查火車", /想查哪一段火車/],
     ["查捷運", /想查哪段捷運/],
@@ -100,6 +100,7 @@ test("menu: 九個交通項目的範例提示回覆都附交通子選單", async
     ["查客運", /想查哪條客運/],
     ["問路", /問路這樣用/],
     ["國道路況", /想查哪條國道/],
+    ["國內航班", /想查哪班飛機/],
     ["YouBike", /還不知道你在哪裡/], // 無位置時回引導,一樣附子選單
     ["停車場", /還不知道你在哪裡/], // 同上
   ];
