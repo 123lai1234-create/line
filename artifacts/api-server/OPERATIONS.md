@@ -367,6 +367,24 @@ fallback:固定功能的優先順序完全不變,腦只接比對不到的訊息�
 - 空氣品質:環境部 `data.moenv.gov.tw/api/v2/aqx_p_432`,需
   `MOENV_API_KEY`(免費註冊)。快取 30 分鐘。
 
+## AI 小鎮功能（網站 little-town 頁「AI 居民」模式代理）
+
+小鎮引擎跑在使用者桌機（`C:\Tools\ai-town`，schtasks AiTown 常駐），
+經 Tailscale Funnel 對外，端點需共用密鑰（header `X-Town-Secret`）。
+本服務只做代理（`src/lib/services/town.ts`＋`src/routes/town.ts`），
+密鑰只留在 Render env，網站前端打 `/api/town/*`、永遠拿不到密鑰。
+
+- `GET /api/town/state`：轉打桌機 `GET {TOWN_API_URL}/state`，
+  回 `{ enabled, state }`；未設定回 `enabled:false`，上游失敗回
+  `state:null`（前端顯示「暫時無法取得」），不影響其他功能。
+- `POST /api/town/announce`：轉打桌機 `POST {TOWN_API_URL}/announce`
+  （body `{"text": "..."}`，上限 200 字），公告進桌機 durable queue，
+  居民下一個 tick（4 分鐘）會看到並反應。
+- 環境變數：`TOWN_API_URL`（基底網址，含 `/town` 路徑）、
+  `TOWN_SECRET`（與桌機 `C:\Tools\ai-town\secret.txt` 約定的共用密鑰）。
+  兩個都填了才啟用，缺任一自動停用。Render Dashboard → Environment
+  手動新增（render.yaml 已宣告 `sync: false`）。
+
 ## 部署注意事項
 
 - Render 免費版 15 分鐘沒流量會睡著,冷啟動約 50 秒;目前靠

@@ -115,3 +115,12 @@ services:
       # 空氣品質 AQI 查詢。缺此金鑰時空氣品質功能自動停用。
       - key: MOENV_API_KEY
         sync: false
+      # AI 小鎮(引擎跑在使用者桌機,經 Tailscale Funnel 對外):
+      # TOWN_API_URL 填基底網址(含 /town 路徑),TOWN_SECRET 是與桌機
+      # 服務約定的共用密鑰。網站 /api/town/* 代理端點專用,兩個都填了
+      # 功能才啟用,缺任一自動停用、不影響其他功能。既有服務同樣要到
+      # Render Dashboard → Environment 手動新增。
+      - key: TOWN_API_URL
+        sync: false
+      - key: TOWN_SECRET
+        sync: false

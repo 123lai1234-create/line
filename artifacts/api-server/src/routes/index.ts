@@ -9,6 +9,7 @@ import lineWebhookRouter from "./line-webhook";
 import richMenuRouter from "./rich-menu";
 import debugRouter from "./debug";
 import lifeRouter from "./life";
+import townRouter from "./town";
 
 const router: IRouter = Router();
 
@@ -22,5 +23,6 @@ router.use(lineWebhookRouter);
 router.use(richMenuRouter);
 router.use(debugRouter);
 router.use(lifeRouter);
+router.use(townRouter);
 
 export default router;
