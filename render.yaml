@@ -106,3 +106,12 @@ services:
         sync: false
       - key: BRAIN_SECRET
         sync: false
+      # 中央氣象署開放資料金鑰(opendata.cwa.gov.tw 免費註冊取得):
+      # 天氣預報/警特報/地震查詢 + 地震與警特報主動推播給版主。
+      # 缺此金鑰時天氣/地震功能自動停用(天氣泛問退回潛水海況)。
+      - key: CWA_API_KEY
+        sync: false
+      # 環境部開放資料金鑰(data.moenv.gov.tw 免費註冊取得):
+      # 空氣品質 AQI 查詢。缺此金鑰時空氣品質功能自動停用。
+      - key: MOENV_API_KEY
+        sync: false

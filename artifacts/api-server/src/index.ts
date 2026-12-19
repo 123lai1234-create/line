@@ -1,6 +1,7 @@
 import app from "./app";
 import { logger } from "./lib/logger";
 import { startBroadcastScheduler } from "./lib/scheduler";
+import { startCwaWatcher } from "./lib/services/cwa";
 
 const rawPort = process.env["PORT"];
 
@@ -28,6 +29,9 @@ app.listen(port, (err) => {
   if (process.env.SCHEDULER_ENABLED !== "false") {
     startBroadcastScheduler();
   } else {
+
     logger.info("In-process broadcast scheduler disabled (SCHEDULER_ENABLED=false)");
   }
+  // 氣象署 watcher:地震報告/警特報主動推播給版主(缺金鑰或缺版主 ID 時自動停用)
+  startCwaWatcher();
 });

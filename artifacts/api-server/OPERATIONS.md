@@ -337,6 +337,36 @@ fallback:固定功能的優先順序完全不變,腦只接比對不到的訊息�
   沒開），固定功能還是能用：查火車、查股票、查行程都可以」;
   逾時/失敗/回空字串 → 回原本的 fallback 選單提示,不讓使用者卡住。
 
+## 生活工具（匯率／加密貨幣／發票台彩／天氣／地震／空氣品質）
+
+主選單「🧰 生活工具」子選單收納,實作在 `src/lib/services/` 的
+`fx.ts`／`crypto.ts`／`lottery.ts`／`cwa.ts`／`aqi.ts`,router 里排在
+一般功能區、腦 fallback 之前。
+
+- 匯率:exchangerate-api 免費端點 `open.er-api.com/v6/latest/TWD`
+  (免金鑰,每日更新,市場中間價非銀行牌告;台銀牌告 CSV 有 bot
+  驗證牆,伺服器打不進去)。快取 1 小時。
+- 加密貨幣:CoinGecko 免費端點(免金鑰,有速率限制),快取 60 秒。
+- 發票:財政部官方 RSS `invoice.etax.nat.gov.tw/invoice.xml`
+  (免金鑰),快取 6 小時;支援完整號碼與末三碼對獎。
+- 台彩:官方 API `api.taiwanlottery.com/TLCAPIWeB/Lottery/{Game}Result`
+  (威力彩 SuperLotto638Result／大樂透 Lotto649Result／今彩539
+  Daily539Result,參數 `?period=&month=YYYY-MM&pageNum=1&pageSize=10`)。
+  端點與欄位形狀查證自開源專案 adsandcode/taiwan-lottery 的
+  fixtures(2026-10 錄下的官方回應)。**注意:該 API 對部分國外/
+  機房 IP 回 403**,若 Render 出口被擋,回覆會明說「官網暫時擋住」;
+  屆時改走桌機(台灣 IP)代理抓取。快取 30 分鐘。
+- 天氣/地震:中央氣象署開放資料,需 `CWA_API_KEY`
+  (opendata.cwa.gov.tw 免費註冊)。資料集 F-C0032-001 預報、
+  W-C0033-001 警特報、E-A0015-001 顯著有感地震。缺金鑰時「天氣」
+  泛問放行給潛水海況(舊行為),「地震」回未設定提示。
+- 地震/警特報主動推播:`index.ts` 啟動 `startCwaWatcher()`,每 5
+  分鐘巡邏,有新的顯著有感地震報告或臺北市新警特報 → push 給
+  `OWNER_LINE_USER_ID`。首次啟動只記住現況不推播。需同時有
+  `CWA_API_KEY` 與 `OWNER_LINE_USER_ID` 才啟用。
+- 空氣品質:環境部 `data.moenv.gov.tw/api/v2/aqx_p_432`,需
+  `MOENV_API_KEY`(免費註冊)。快取 30 分鐘。
+
 ## 部署注意事項
 
 - Render 免費版 15 分鐘沒流量會睡著,冷啟動約 50 秒;目前靠

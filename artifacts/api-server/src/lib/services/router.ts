@@ -22,6 +22,8 @@ import { parseTourismIntent, hasTourismKeyword, isTourismEnabled, tourismReply }
 import { parseFxIntent, hasFxKeyword, fxReply, FX_GUIDE_TEXT } from "./fx";
 import { parseCryptoIntent, hasCryptoKeyword, cryptoReply, CRYPTO_GUIDE_TEXT } from "./crypto";
 import { parseLotteryIntent, hasLotteryKeyword, lotteryReply, LOTTERY_GUIDE_TEXT } from "./lottery";
+import { parseCwaIntent, hasCwaKeyword, isCwaEnabled, cwaReply, CWA_GUIDE_TEXT } from "./cwa";
+import { parseAqiIntent, hasAqiKeyword, isAqiEnabled, aqiReply, AQI_GUIDE_TEXT } from "./aqi";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 import { brainFallback } from "./brain";
 
@@ -49,6 +51,9 @@ export const LIFE_MENU_ITEMS: QuickItem[] = [
   { label: "🪙 加密貨幣", text: "加密貨幣" },
   { label: "🧾 發票開獎", text: "發票開獎" },
   { label: "🎰 台彩開獎", text: "台彩開獎" },
+  { label: "🌦️ 天氣", text: "天氣" },
+  { label: "😱 地震", text: "地震" },
+  { label: "🌫️ 空氣品質", text: "空氣品質" },
   { label: "↩️ 回主選單", text: "主選單" },
 ];
 
@@ -761,6 +766,39 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
       return withLifeMenu([textMessage(LOTTERY_GUIDE_TEXT)]);
     }
     return withLifeMenu(await lotteryReply(lotteryIntent));
+  }
+
+  // 中央氣象署:縣市天氣預報 + 警特報 + 最新有感地震報告,所有人
+  // 可用(需 CWA_API_KEY)。一定要排在潛水海況之前:泛問「天氣」
+  // 歸這裡;帶潛水/海況/浪字眼的 parseCwaIntent 會放行給海況。
+  // 地震主動推播由 index.ts 的 watcher 負責,不在這條路徑。
+  const cwaIntent = parseCwaIntent(text);
+  if (cwaIntent || hasCwaKeyword(text)) {
+    if (!isCwaEnabled()) {
+      // 金鑰還沒設定:「地震」是新功能,直接明說還沒接好;
+      // 「天氣」泛問先放行給既有的潛水海況入口,不要讓新功能
+      // 在上線前把舊行為擋掉。金鑰設定後天氣才切過來。
+      if (cwaIntent?.kind === "quake") {
+        return withLifeMenu([textMessage("地震功能還沒完成設定(缺氣象署金鑰),暫時查不到 🙏")]);
+      }
+    } else if (!cwaIntent) {
+      return withLifeMenu([textMessage(CWA_GUIDE_TEXT)]);
+    } else {
+      return withLifeMenu(await cwaReply(cwaIntent));
+    }
+  }
+
+  // 空氣品質 AQI:環境部開放資料(需 MOENV_API_KEY),所有人可用。
+  // 關鍵字「空氣/空品/AQI/PM2.5」獨特,不搶其他句型。
+  const aqiIntent = parseAqiIntent(text);
+  if (aqiIntent || hasAqiKeyword(text)) {
+    if (!isAqiEnabled()) {
+      return withLifeMenu([textMessage("空氣品質還沒完成設定(缺環境部金鑰),暫時查不到 🙏")]);
+    }
+    if (!aqiIntent) {
+      return withLifeMenu([textMessage(AQI_GUIDE_TEXT)]);
+    }
+    return withLifeMenu(await aqiReply(aqiIntent));
   }
 
   // 人偶:六隻 3D 角色輪播(跟網站 3D 頁、右下角浮動人偶同一批)。
