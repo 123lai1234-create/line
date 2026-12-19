@@ -19,6 +19,7 @@ import { parseIntercityIntent, hasIntercityKeyword, intercityReply } from "./int
 import { parseFreewayIntent, hasFreewayKeyword, isFreewayEnabled, freewayReply } from "./freeway";
 import { parseFlightIntent, hasFlightKeyword, isFlightEnabled, flightReply } from "./flight";
 import { parseTourismIntent, hasTourismKeyword, isTourismEnabled, tourismReply } from "./tourism";
+import { parseFxIntent, hasFxKeyword, fxReply, FX_GUIDE_TEXT } from "./fx";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 import { brainFallback } from "./brain";
 
@@ -36,6 +37,14 @@ export const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "🗂 專案介紹", text: "專案介紹" },
   { label: "ℹ️ 關於我", text: "關於我" },
   { label: "🎪 觀光活動", text: "觀光活動" },
+  { label: "🧰 生活工具", text: "生活工具" },
+];
+
+// 生活子選單:匯率/加密貨幣/發票台彩這類生活查詢收在這裡,
+// 之後的天氣/空氣品質也進這組,主選單維持精簡。
+export const LIFE_MENU_ITEMS: QuickItem[] = [
+  { label: "💱 匯率", text: "匯率" },
+  { label: "↩️ 回主選單", text: "主選單" },
 ];
 
 // 交通子選單:十個交通功能 + 回主選單。交通家族的回覆(範例提示與查詢
@@ -473,6 +482,23 @@ function isTransportMenuTrigger(t: string): boolean {
   return /^(交通|交通查詢)$/.test(t);
 }
 
+// 生活家族專用:回覆附生活子選單。
+function withLifeMenu(messages: LineMessage[]): LineMessage[] {
+  if (messages.length === 0) return messages;
+  const last = messages[messages.length - 1];
+  if (!last.quickReply) last.quickReply = quickReply(LIFE_MENU_ITEMS);
+  return messages;
+}
+
+// 點主選單的「🧰 生活工具」→ 短訊息 + 生活子選單
+export function lifeMenu(): LineMessage[] {
+  return [textMessage("生活小工具都在這,點下面選一個,或直接打字問我 🧰", LIFE_MENU_ITEMS)];
+}
+
+function isLifeMenuTrigger(t: string): boolean {
+  return /^(生活|生活工具|生活查詢)$/.test(t);
+}
+
 export async function routeMessage(raw: string, ctx: RouteContext, userId?: string): Promise<LineMessage[]> {
   const text = raw.trim();
 
@@ -480,6 +506,7 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   const styleCmd = menuStyleByText(text);
   if (styleCmd) return mainMenu(ctx.botName, ctx.websiteUrl, styleCmd);
   if (isTransportMenuTrigger(text)) return transportMenu();
+  if (isLifeMenuTrigger(text)) return lifeMenu();
   if (/關於我|about|作者|你是誰|自我介紹/i.test(text)) {
     return aboutMessage(ctx.introMessage, ctx.websiteUrl);
   }
@@ -694,6 +721,18 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
       ]);
     }
     return withMenu(await tourismReply(tourismIntent));
+  }
+
+  // 匯率查詢:主要貨幣對台幣匯率與雙向換算(exchangerate-api 免費
+  // 端點,免金鑰),所有人可用。放在一般功能區、腦 fallback 之前;
+  // 意圖要有「匯率/換匯」或「幣別+多少/換/台幣」句型才成立,單獨
+  // 聊到幣別名不搶(見 fx.ts 檔頭)。回覆附生活子選單。
+  const fxIntent = parseFxIntent(text);
+  if (fxIntent || hasFxKeyword(text)) {
+    if (!fxIntent) {
+      return withLifeMenu([textMessage(FX_GUIDE_TEXT)]);
+    }
+    return withLifeMenu(await fxReply(fxIntent));
   }
 
   // 人偶:六隻 3D 角色輪播(跟網站 3D 頁、右下角浮動人偶同一批)。
