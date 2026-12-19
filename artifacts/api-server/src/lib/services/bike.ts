@@ -43,29 +43,61 @@ export function isBikeEnabled(): boolean {
   return isTdxEnabled();
 }
 
-/** 訊息裡有沒有 YouBike 關鍵字(有 → 就算解析不到也要回覆說明)。 */
+/**
+ * YouBike 品牌詞:講出品牌就算有意圖(大小寫不敏感)。
+ * 「微笑單車」是 YouBike 在台灣的正式別名,「ubike / u-bike」是
+ * 最常見的口語縮寫——2026-12-19 使用者實測:用 ubike/微笑單車問
+ * 沒被攔截、掉進本地腦,腦還回「我沒辦法查 YouBike」,其實功能
+ * 早就有,純粹是觸發詞太窄,所以把台灣常見講法一次補齊。
+ */
+const BIKE_BRAND_RE = /you\s?bike|u[\s-]?bike|微笑單車|優拜|公共自行車|公共腳踏車/i;
+
+/**
+ * 借車講法:「借/租」跟「腳踏車/自行車/單車」同時出現才算意圖
+ * (借腳踏車、租單車、腳踏車哪裡借、哪裡可以借腳踏車…)。
+ * 只有「腳踏車」三個字沒有借/租訊號不攔——「我想騎腳踏車去淡水」
+ * 是閒聊,不是要查站點(測試有釘住)。
+ */
+const BIKE_BORROW_RE =
+  /(?:借|租)(?:腳踏車|自行車|單車)|(?:腳踏車|自行車|單車)(?:哪裡|哪邊|在哪裡|在哪|去哪)?(?:借|租)/;
+
+/** 訊息裡有沒有 YouBike 意圖訊號(有 → 就算解析不到也要回覆說明)。 */
 export function hasBikeKeyword(raw: string): boolean {
-  return /youbike|ubike|優拜|公共自行車/i.test(raw);
+  return BIKE_BRAND_RE.test(raw) || BIKE_BORROW_RE.test(raw);
 }
 
 export type BikeIntent = { kind: "nearby" } | { kind: "name"; keyword: string };
 
 /**
- * 從訊息文字解析 YouBike 意圖。一定要有 YouBike 關鍵字才算數。
+ * 從訊息文字解析 YouBike 意圖。要有品牌詞或借車講法才算數
+ * (見 hasBikeKeyword 的兩個正則)。
  * 認得的句型:
- *   「YouBike」「附近YouBike」「youbike」→ 用存過的位置找最近的站
- *   「YouBike 西門站」「YouBike 板橋車站」→ 站名關鍵字搜尋
- * 只打「YouBike」(選單按鈕文字)→ nearby 意圖,沒存過位置時由
+ *   「YouBike」「附近YouBike」「youbike」「ubike」「微笑單車」
+ *   「借腳踏車」「腳踏車哪裡借」→ 用存過的位置找最近的站
+ *   「YouBike 西門站」「ubike 西門站」「微笑單車 板橋車站」
+ *   「西門站哪裡借腳踏車」→ 站名關鍵字搜尋
+ * 只打品牌詞(選單按鈕文字)→ nearby 意圖,沒存過位置時由
  * bikeReply 回引導訊息(比照 nav 的作法)。
  */
 export function parseBikeIntent(raw: string): BikeIntent | null {
   const text = raw.trim();
   if (!hasBikeKeyword(text)) return null;
+  // 先把觸發詞與借車講法的零件全剝掉,剩下的就是站名關鍵字
+  // (或空字串 = nearby)。「哪裡/可以/嗎」這類填充詞也一併清掉,
+  // 例:「西門站哪裡借腳踏車」→「西門站」、「哪裡可以借腳踏車」→「」。
   const rest = text
-    .replace(/you\s?bike/gi, "")
-    .replace(/ubike/gi, "")
-    .replace(/優拜|公共自行車/g, "")
+    .replace(/you\s?bike/gi, " ")
+    .replace(/u[\s-]?bike/gi, " ")
+    .replace(/微笑單車|優拜|公共自行車|公共腳踏車/g, " ")
+    .replace(/腳踏車|自行車|單車/g, " ")
+    .replace(/借|租/g, " ")
+    // 先把空白全去掉再清填充詞:品牌詞被換成空白會把「有 嗎」拆開,
+    // 不去掉的話「有嗎」就對不起來(實測踩到)。站名關鍵字本身不含
+    // 空白,全去掉不影響搜尋。
+    .replace(/\s+/g, "")
+    .replace(/哪裡|哪邊|在哪裡|在哪|有沒有|有嗎|可以|請問|幫我|我想|想要|我要|想|一下|嗎|呢/g, "")
     .replace(/^查詢|^查/, "")
+    .replace(/\s+/g, " ")
     .trim();
   if (!rest || /^(附近(的)?|我附近|附近有嗎|有嗎)$/.test(rest)) return { kind: "nearby" };
   const keyword = rest.replace(/^附近(的)?\s*/, "").replace(/\s*附近$/, "").trim();
@@ -132,7 +164,7 @@ async function getAvailability(
 
 // ── 回覆文案 ───────────────────────────────────────────────────────
 const EXAMPLE_HINT =
-  "這樣問我就會查:\n・YouBike(找你附近的站,要先傳過一次位置給我)\n・YouBike 西門站\n・YouBike 板橋車站\n(查全台 YouBike 的即時可借/可還車數)";
+  "這樣問我就會查:\n・YouBike(找你附近的站,要先傳過一次位置給我)\n・YouBike 西門站\n・微笑單車 板橋車站\n(查全台 YouBike 的即時可借/可還車數)";
 
 const FAIL_TEXT = "YouBike 查詢暫時失敗,請稍後再試 🙏";
 

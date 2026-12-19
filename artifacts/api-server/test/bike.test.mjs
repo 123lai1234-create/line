@@ -102,6 +102,36 @@ test("bike: 意圖解析(需 YouBike 關鍵字)", () => {
   assert.equal(svc.hasBikeKeyword("台北到花蓮"), false);
 });
 
+// 2026-12-19 觸發詞擴充:ubike/微笑單車/借車講法(使用者實測踩到:
+// 只認 YouBike 寫法,講 ubike、微笑單車會掉進本地腦)。
+test("bike: 意圖解析(ubike/微笑單車/借車講法)", () => {
+  assert.deepEqual(svc.parseBikeIntent("ubike"), { kind: "nearby" });
+  assert.deepEqual(svc.parseBikeIntent("UBike"), { kind: "nearby" });
+  assert.deepEqual(svc.parseBikeIntent("u-bike"), { kind: "nearby" });
+  assert.deepEqual(svc.parseBikeIntent("微笑單車"), { kind: "nearby" });
+  assert.deepEqual(svc.parseBikeIntent("附近有微笑單車嗎"), { kind: "nearby" });
+  assert.deepEqual(svc.parseBikeIntent("借腳踏車"), { kind: "nearby" });
+  assert.deepEqual(svc.parseBikeIntent("租腳踏車"), { kind: "nearby" });
+  assert.deepEqual(svc.parseBikeIntent("我想借腳踏車"), { kind: "nearby" });
+  assert.deepEqual(svc.parseBikeIntent("腳踏車哪裡借"), { kind: "nearby" });
+  assert.deepEqual(svc.parseBikeIntent("哪裡可以借腳踏車"), { kind: "nearby" });
+  assert.deepEqual(svc.parseBikeIntent("ubike 西門站"), { kind: "name", keyword: "西門站" });
+  assert.deepEqual(svc.parseBikeIntent("微笑單車 板橋車站"), { kind: "name", keyword: "板橋車站" });
+  assert.deepEqual(svc.parseBikeIntent("西門站哪裡借腳踏車"), { kind: "name", keyword: "西門站" });
+  assert.equal(svc.hasBikeKeyword("微笑單車"), true);
+  assert.equal(svc.hasBikeKeyword("借單車"), true);
+});
+
+// 邊界:只有「腳踏車」沒有借/租或品牌訊號 → 不攔,留給閒聊/本地腦。
+test("bike: 邊界(純腳踏車閒聊不攔)", () => {
+  assert.equal(svc.parseBikeIntent("我想騎腳踏車去淡水"), null);
+  assert.equal(svc.hasBikeKeyword("我想騎腳踏車去淡水"), false);
+  assert.equal(svc.parseBikeIntent("腳踏車"), null);
+  assert.equal(svc.parseBikeIntent("我想騎腳踏車"), null);
+  assert.equal(svc.parseBikeIntent("租車去機場"), null); // 租車不是租腳踏車
+  assert.equal(svc.parseBikeIntent("借券賣出"), null); // 股票借券,不是借車
+});
+
 // ── 站名查詢 ───────────────────────────────────────────────────────
 test("bike 站名: 前綴剝除、可借/可還、電輔車拆分", async () => {
   const msgs = await svc.bikeReply({ kind: "name", keyword: "西門站" });
@@ -128,6 +158,12 @@ test("bike 站名: 跨城市搜尋(板橋在新北市)", async () => {
 test("bike 站名: 查不到 → 友善訊息", async () => {
   const msgs = await svc.bikeReply({ kind: "name", keyword: "火星" });
   assert.match(msgs[0].text, /找不到名字裡有「火星」的 YouBike 站/);
+});
+
+test("bike 站名: 微笑單車講法端到端(解析→回覆)", async () => {
+  const intent = svc.parseBikeIntent("微笑單車 板橋車站");
+  const msgs = await svc.bikeReply(intent);
+  assert.match(msgs[0].text, /・板橋車站\(新北市\):可借 15 台、可還 5 格/);
 });
 
 // ── 附近查詢 ───────────────────────────────────────────────────────
