@@ -1,12 +1,11 @@
-import { fetchWithTimeout, textMessage, type LineMessage } from "./flex";
+import { textMessage, type LineMessage } from "./flex";
 import { cached } from "../cache";
+import { isTdxEnabled, tdxGet, taipeiYmd, taipeiHhmm, ymdLabel } from "./tdx";
 
 // ════════════════════════════════════════════════════════════════════════
 // 查火車時刻表 — 台鐵(TRA)站間時刻表 + 即時誤點,資料來源:交通部 TDX
 // ────────────────────────────────────────────────────────────────────────
-// 接法:TDX 會員 API 金鑰(Client Id / Client Secret),用 OIDC
-//   client_credentials 換 access token 再呼叫 v2 基礎 API。
-//   金鑰是「一般會員」等級的免費額度,只能讀公開運輸資料。
+// 認證/日期等共用邏輯在 tdx.ts(台鐵/高鐵/公車共用同一組金鑰)。
 //
 // 需要的環境變數(缺任一 → 功能自動停用,不影響 bot 其他功能):
 //   TDX_CLIENT_ID / TDX_CLIENT_SECRET
@@ -18,17 +17,17 @@ import { cached } from "../cache";
 //   誤點來自 TrainLiveBoard 即時資料,查不到誤點就不顯示,不擋時刻表。
 // ════════════════════════════════════════════════════════════════════════
 
-const TZ = "Asia/Taipei";
-const AUTH_URL =
-  "https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token";
 const API_BASE = "https://tdx.transportdata.tw/api/basic/v2/Rail/TRA";
-const FETCH_TIMEOUT_MS = 10_000;
 const MAX_RESULTS = 5;
 const STATION_CACHE_MS = 24 * 60 * 60 * 1000;
 const DELAY_CACHE_MS = 60 * 1000;
 
 export function isTrainEnabled(): boolean {
-  return Boolean(process.env.TDX_CLIENT_ID && process.env.TDX_CLIENT_SECRET);
+  return isTdxEnabled();
+}
+
+function traGet<T>(path: string): Promise<T | null> {
+  return tdxGet<T>(`${API_BASE}${path}`);
 }
 
 /** 訊息裡有沒有明確的火車關鍵字(有 → 就算解析不到站名也要回覆說明)。 */
@@ -73,86 +72,6 @@ export function parseTrainIntent(raw: string): TrainIntent | null {
   return null;
 }
 
-// ── 台北時區的日期/時間工具 ────────────────────────────────────────
-function taipeiYmd(d: Date): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: TZ,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(d);
-}
-
-function taipeiHhmm(d: Date): string {
-  return new Intl.DateTimeFormat("en-GB", {
-    timeZone: TZ,
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(d);
-}
-
-function ymdLabel(ymd: string): string {
-  const [, m, d] = ymd.split("-");
-  const weekday = new Intl.DateTimeFormat("zh-TW", {
-    timeZone: TZ,
-    weekday: "short",
-  }).format(new Date(`${ymd}T12:00:00+08:00`));
-  return `${Number(m)}/${Number(d)}(${weekday})`;
-}
-
-// ── TDX 認證(OIDC client_credentials,token 快取到到期前) ─────────
-let tokenCache: { token: string; expiresAt: number } | null = null;
-
-async function getAccessToken(): Promise<string | null> {
-  const id = process.env.TDX_CLIENT_ID;
-  const secret = process.env.TDX_CLIENT_SECRET;
-  if (!id || !secret) return null;
-  const now = Date.now();
-  if (tokenCache && tokenCache.expiresAt > now + 60_000) return tokenCache.token;
-  try {
-    const res = await fetchWithTimeout(
-      AUTH_URL,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "client_credentials",
-          client_id: id,
-          client_secret: secret,
-        }).toString(),
-      },
-      FETCH_TIMEOUT_MS,
-    );
-    if (!res || !res.ok) return null;
-    const data = (await res.json()) as { access_token?: string; expires_in?: number };
-    if (!data.access_token) return null;
-    tokenCache = {
-      token: data.access_token,
-      expiresAt: now + (data.expires_in ?? 3600) * 1000,
-    };
-    return data.access_token;
-  } catch {
-    return null;
-  }
-}
-
-async function tdxGet<T>(path: string): Promise<T | null> {
-  const token = await getAccessToken();
-  if (!token) return null;
-  try {
-    const res = await fetchWithTimeout(
-      `${API_BASE}${path}`,
-      { headers: { Authorization: `Bearer ${token}` } },
-      FETCH_TIMEOUT_MS,
-    );
-    if (!res || !res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  }
-}
-
 // ── 台鐵車站清單(站名 → StationID) ────────────────────────────────
 export interface TraStation {
   id: string;
@@ -174,7 +93,7 @@ export function normalizeStationName(name: string): string {
 }
 
 async function loadStations(): Promise<TraStation[]> {
-  const data = await tdxGet<RawStation[]>("/Station?$format=JSON");
+  const data = await traGet<RawStation[]>("/Station?$format=JSON");
   if (!data) throw new Error("TDX station list unavailable");
   const stations: TraStation[] = [];
   for (const s of data) {
@@ -221,7 +140,7 @@ interface LiveTrain {
 }
 
 async function loadDelayMap(): Promise<Map<string, number>> {
-  const data = await tdxGet<LiveTrain[]>("/TrainLiveBoard?$format=JSON");
+  const data = await traGet<LiveTrain[]>("/TrainLiveBoard?$format=JSON");
   if (!data) throw new Error("TDX live board unavailable");
   const map = new Map<string, number>();
   for (const t of data) {
@@ -269,7 +188,7 @@ export async function trainReply(intent: TrainIntent): Promise<LineMessage[] | n
   const now = new Date();
   const today = taipeiYmd(now);
   const nowHhmm = taipeiHhmm(now);
-  const trains = await tdxGet<OdTrain[]>(
+  const trains = await traGet<OdTrain[]>(
     `/DailyTimetable/OD/${from.id}/to/${to.id}/${today}?$format=JSON`,
   );
   if (!trains) {

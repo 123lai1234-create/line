@@ -10,6 +10,8 @@ import { getFoodSchedule } from "./food-source";
 import { fetchFamilyStock, familyStockCard } from "./family-stock";
 import { parseCalendarIntent, isCalendarOwner, isCalendarEnabled, calendarReply } from "./calendar";
 import { parseTrainIntent, hasTrainKeyword, isTrainEnabled, trainReply } from "./train";
+import { parseThsrIntent, hasThsrKeyword, thsrReply } from "./thsr";
+import { parseBusIntent, hasBusKeyword, busReply } from "./bus";
 
 const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "🤿 潛水海況", text: "潛水海況" },
@@ -20,6 +22,8 @@ const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "🎭 人偶", text: "人偶" },
   { label: "🛒 惜食特價", text: "惜食特價" },
   { label: "🚆 查火車", text: "查火車" },
+  { label: "🚄 查高鐵", text: "查高鐵" },
+  { label: "🚌 公車到站", text: "公車到站" },
   { label: "ℹ️ 關於我", text: "關於我" },
 ];
 
@@ -448,6 +452,38 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
     return withMenu(await calendarReply(calRange));
   }
 
+  // 查高鐵時刻表:台灣高鐵站間時刻表 + 票價(交通部 TDX),所有人可用。
+  // 一定要在台鐵之前判斷:「高鐵 台北到台中」的「A 到 B」句型會被
+  // parseTrainIntent 解析出台鐵意圖,順序反了高鐵永遠查不到。
+  // TDX 金鑰共用同一組(isTrainEnabled 即 TDX 是否已設定)。
+  const thsrIntent = parseThsrIntent(text);
+  if (thsrIntent || hasThsrKeyword(text)) {
+    if (!isTrainEnabled()) {
+      return withMenu([textMessage("高鐵時刻表還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+    }
+    if (!thsrIntent) {
+      return withMenu([
+        textMessage("想查哪一段高鐵?這樣問我就會查:\n・高鐵 台北到左營\n・高鐵 台中 台北\n(只查高鐵、今天接下來的班次)"),
+      ]);
+    }
+    return withMenu(await thsrReply(thsrIntent));
+  }
+
+  // 查公車即時到站:以站牌名查各路線預估到站(交通部 TDX),所有人可用。
+  // 一樣要在台鐵之前:「公車 台北到台中」這種句子不該被當成火車句型。
+  const busIntent = parseBusIntent(text);
+  if (busIntent || hasBusKeyword(text)) {
+    if (!isTrainEnabled()) {
+      return withMenu([textMessage("公車到站查詢還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+    }
+    if (!busIntent) {
+      return withMenu([
+        textMessage("想查哪個站牌的公車?這樣問我就會查:\n・公車 台北車站\n・公車 捷運劍潭站\n・公車 新北 板橋車站"),
+      ]);
+    }
+    return withMenu(await busReply(busIntent));
+  }
+
   // 查火車時刻表:台鐵站間時刻表 + 即時誤點(交通部 TDX),所有人可用。
   // 帶火車關鍵字 → 一定回覆(查不到站名也回友善說明);只有「A 到 B」句型
   // 且站名對不到台鐵車站時,trainReply 回 null,繼續往下走其他服務。
@@ -539,7 +575,7 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   // Fallback: gentle nudge to the menu
   return [
     textMessage(
-      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」。",
+      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」。",
       MAIN_MENU_ITEMS,
     ),
   ];
