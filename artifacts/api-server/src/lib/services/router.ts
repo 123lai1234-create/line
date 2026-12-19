@@ -15,20 +15,30 @@ import { parseBusIntent, hasBusKeyword, busReply } from "./bus";
 import { parseIntercityIntent, hasIntercityKeyword, intercityReply } from "./intercity";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 
-const MAIN_MENU_ITEMS: QuickItem[] = [
+// 主選單(兩層設計):交通五項(火車/高鐵/公車/客運/問路)收成一顆
+// 「🚆 交通查詢」,點開才展開 TRANSPORT_MENU_ITEMS 子選單。
+// 主選單因此從 13 項(LINE quick reply 上限)降到 9 項,留出擴充空間。
+export const MAIN_MENU_ITEMS: QuickItem[] = [
+  { label: "🚆 交通查詢", text: "交通查詢" },
+  { label: "🛒 惜食特價", text: "惜食特價" },
   { label: "🤿 潛水海況", text: "潛水海況" },
   { label: "📈 股票走勢", text: "股票走勢" },
   { label: "🎧 音樂欣賞", text: "音樂欣賞" },
+  { label: "🎭 人偶", text: "人偶" },
   { label: "🧬 蛋白質設計", text: "蛋白質設計" },
   { label: "🗂 專案介紹", text: "專案介紹" },
-  { label: "🎭 人偶", text: "人偶" },
-  { label: "🛒 惜食特價", text: "惜食特價" },
+  { label: "ℹ️ 關於我", text: "關於我" },
+];
+
+// 交通子選單:五個交通功能 + 回主選單。交通家族的回覆(範例提示與查詢
+// 結果)都附這組 quick reply,讓使用者能在交通功能之間直接切換。
+export const TRANSPORT_MENU_ITEMS: QuickItem[] = [
   { label: "🚆 查火車", text: "查火車" },
   { label: "🚄 查高鐵", text: "查高鐵" },
   { label: "🚌 公車到站", text: "公車到站" },
   { label: "🚍 查客運", text: "查客運" },
   { label: "🧭 問路", text: "問路" },
-  { label: "ℹ️ 關於我", text: "關於我" },
+  { label: "↩️ 回主選單", text: "主選單" },
 ];
 
 interface Service {
@@ -433,12 +443,30 @@ function withMenu(messages: LineMessage[]): LineMessage[] {
   return messages;
 }
 
+// 交通家族專用:回覆附交通子選單,使用者可直接切去查另一種交通。
+function withTransportMenu(messages: LineMessage[]): LineMessage[] {
+  if (messages.length === 0) return messages;
+  const last = messages[messages.length - 1];
+  if (!last.quickReply) last.quickReply = quickReply(TRANSPORT_MENU_ITEMS);
+  return messages;
+}
+
+// 點主選單的「🚆 交通查詢」(或直接打「交通」) → 短訊息 + 交通子選單
+export function transportMenu(): LineMessage[] {
+  return [textMessage("想查哪種交通?點下面選一個,或直接打字問我 🚆", TRANSPORT_MENU_ITEMS)];
+}
+
+function isTransportMenuTrigger(t: string): boolean {
+  return /^(交通|交通查詢)$/.test(t);
+}
+
 export async function routeMessage(raw: string, ctx: RouteContext, userId?: string): Promise<LineMessage[]> {
   const text = raw.trim();
 
   if (isMenuTrigger(text)) return mainMenu(ctx.botName, ctx.websiteUrl);
   const styleCmd = menuStyleByText(text);
   if (styleCmd) return mainMenu(ctx.botName, ctx.websiteUrl, styleCmd);
+  if (isTransportMenuTrigger(text)) return transportMenu();
   if (/關於我|about|作者|你是誰|自我介紹/i.test(text)) {
     return aboutMessage(ctx.introMessage, ctx.websiteUrl);
   }
@@ -463,14 +491,14 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   const intercityIntent = parseIntercityIntent(text);
   if (intercityIntent || hasIntercityKeyword(text)) {
     if (!isTrainEnabled()) {
-      return withMenu([textMessage("客運查詢還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+      return withTransportMenu([textMessage("客運查詢還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
     }
     if (!intercityIntent) {
-      return withMenu([
+      return withTransportMenu([
         textMessage("想查哪條客運?這樣問我就會查:\n・客運 1815\n・客運 9005\n・客運 台北到桃園\n(查公路/國道客運的業者、起訖站與今天接下來的班次)"),
       ]);
     }
-    return withMenu(await intercityReply(intercityIntent));
+    return withTransportMenu(await intercityReply(intercityIntent));
   }
 
   // 導航問路:用使用者傳過的位置當起點,問「去 X 怎麼搭」→ 最近車站 + 班次。
@@ -480,12 +508,12 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   const navIntent = parseNavIntent(text);
   if (navIntent || hasNavKeyword(text)) {
     if (!isTrainEnabled()) {
-      return withMenu([textMessage("問路功能還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+      return withTransportMenu([textMessage("問路功能還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
     }
     if (!navIntent) {
-      return withMenu([textMessage(NAV_GUIDE_TEXT)]);
+      return withTransportMenu([textMessage(NAV_GUIDE_TEXT)]);
     }
-    return withMenu(await navReply(navIntent, userId));
+    return withTransportMenu(await navReply(navIntent, userId));
   }
 
   // 查高鐵時刻表:台灣高鐵站間時刻表 + 票價(交通部 TDX),所有人可用。
@@ -495,14 +523,14 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   const thsrIntent = parseThsrIntent(text);
   if (thsrIntent || hasThsrKeyword(text)) {
     if (!isTrainEnabled()) {
-      return withMenu([textMessage("高鐵時刻表還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+      return withTransportMenu([textMessage("高鐵時刻表還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
     }
     if (!thsrIntent) {
-      return withMenu([
+      return withTransportMenu([
         textMessage("想查哪一段高鐵?這樣問我就會查:\n・高鐵 台北到左營\n・高鐵 台中 台北\n(只查高鐵、今天接下來的班次)"),
       ]);
     }
-    return withMenu(await thsrReply(thsrIntent));
+    return withTransportMenu(await thsrReply(thsrIntent));
   }
 
   // 查公車即時到站:以站牌名查各路線預估到站(交通部 TDX),所有人可用。
@@ -510,14 +538,14 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   const busIntent = parseBusIntent(text);
   if (busIntent || hasBusKeyword(text)) {
     if (!isTrainEnabled()) {
-      return withMenu([textMessage("公車到站查詢還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+      return withTransportMenu([textMessage("公車到站查詢還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
     }
     if (!busIntent) {
-      return withMenu([
+      return withTransportMenu([
         textMessage("想查哪個站牌的公車?這樣問我就會查:\n・公車 台北車站\n・公車 捷運劍潭站\n・公車 新北 板橋車站"),
       ]);
     }
-    return withMenu(await busReply(busIntent));
+    return withTransportMenu(await busReply(busIntent));
   }
 
   // 查火車時刻表:台鐵站間時刻表 + 即時誤點(交通部 TDX),所有人可用。
@@ -528,15 +556,15 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   const trainIntent = parseTrainIntent(text);
   if (trainIntent || hasTrainKeyword(text)) {
     if (!isTrainEnabled()) {
-      return withMenu([textMessage("火車時刻表還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+      return withTransportMenu([textMessage("火車時刻表還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
     }
     if (!trainIntent) {
-      return withMenu([
+      return withTransportMenu([
         textMessage("想查哪一段火車?這樣問我就會查:\n・台北到花蓮\n・查火車 台中 台北\n(v1 只查台鐵、今天接下來的班次)"),
       ]);
     }
     const trainMsgs = await trainReply(trainIntent);
-    if (trainMsgs) return withMenu(trainMsgs);
+    if (trainMsgs) return withTransportMenu(trainMsgs);
   }
 
   // 人偶:六隻 3D 角色輪播(跟網站 3D 頁、右下角浮動人偶同一批)。
