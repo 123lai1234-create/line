@@ -16,6 +16,7 @@ import { parseMetroIntent, hasMetroKeyword, isMetroEnabled, metroReply } from ".
 import { parseBikeIntent, hasBikeKeyword, isBikeEnabled, bikeReply } from "./bike";
 import { parseParkingIntent, hasParkingKeyword, isParkingEnabled, parkingReply } from "./parking";
 import { parseIntercityIntent, hasIntercityKeyword, intercityReply } from "./intercity";
+import { parseFreewayIntent, hasFreewayKeyword, isFreewayEnabled, freewayReply } from "./freeway";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 import { brainFallback } from "./brain";
 
@@ -34,13 +35,14 @@ export const MAIN_MENU_ITEMS: QuickItem[] = [
   { label: "ℹ️ 關於我", text: "關於我" },
 ];
 
-// 交通子選單:八個交通功能 + 回主選單。交通家族的回覆(範例提示與查詢
+// 交通子選單:九個交通功能 + 回主選單。交通家族的回覆(範例提示與查詢
 // 結果)都附這組 quick reply,讓使用者能在交通功能之間直接切換。
 export const TRANSPORT_MENU_ITEMS: QuickItem[] = [
   { label: "🚆 查火車", text: "查火車" },
   { label: "🚇 查捷運", text: "查捷運" },
   { label: "🚲 YouBike", text: "YouBike" },
   { label: "🅿️ 停車場", text: "停車場" },
+  { label: "🛣️ 國道路況", text: "國道路況" },
   { label: "🚄 查高鐵", text: "查高鐵" },
   { label: "🚌 公車到站", text: "公車到站" },
   { label: "🚍 查客運", text: "查客運" },
@@ -506,6 +508,26 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
       ]);
     }
     return withTransportMenu(await intercityReply(intercityIntent));
+  }
+
+  // 查高速公路即時路況:國道壅塞總覽 + 起訖路段速度/預估車程
+  // (交通部 TDX Road/Traffic),所有人可用。一定要排在問路(nav)
+  // 之前:「去花蓮路況」會被 parseNavIntent 當成目的地攔走;反過來
+  // freeway 意圖要求含路況/國道指稱、句中有「怎麼」一律不接
+  // (parseFreewayIntent 回 null),不會搶「去○○怎麼搭」的問路句型。
+  // 客運區塊在更前面:「國道客運」先由客運攔截,不會進來。
+  // TDX 金鑰共用同一組(isFreewayEnabled 即 TDX 是否已設定)。
+  const freewayIntent = parseFreewayIntent(text);
+  if (freewayIntent || hasFreewayKeyword(text)) {
+    if (!isFreewayEnabled()) {
+      return withTransportMenu([textMessage("國道路況還沒完成設定(缺 TDX 金鑰),暫時查不到 🙏")]);
+    }
+    if (!freewayIntent) {
+      return withTransportMenu([
+        textMessage("想查哪條國道?這樣問我就會查:\n・國道一號塞嗎\n・國道 台北到桃園\n・雪隧路況\n(查各國道的即時壅塞路段、速度與預估車程)"),
+      ]);
+    }
+    return withTransportMenu(await freewayReply(freewayIntent));
   }
 
   // 導航問路:用使用者傳過的位置當起點,問「去 X 怎麼搭」→ 最近車站 + 班次。
