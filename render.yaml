@@ -124,3 +124,10 @@ services:
         sync: false
       - key: TOWN_SECRET
         sync: false
+      # 網站看板「今日行程」共用密鑰:行程含標題/時間/地點,是隱私
+      # 資料。設定後 /api/boards/today 只認帶 X-Boards-Secret 的請求
+      # (網站 Pages Function 驗完站台登入才帶密鑰轉打),未設定時端點
+      # 維持開放(本機/測試)。值須與 Cloudflare Pages 的 BOARDS_SECRET
+      # 相同。既有服務同樣要到 Render Dashboard → Environment 手動新增。
+      - key: BOARDS_SECRET
+        sync: false
