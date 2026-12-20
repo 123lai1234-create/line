@@ -247,6 +247,43 @@ function formatEvent(ev: CalEvent, withDate: boolean): string {
   return `・${datePrefix}${time} ${title}${loc}`;
 }
 
+// ── 網站看板:今日行程(JSON) ─────────────────────────────────────
+export interface BoardEvent {
+  title: string;
+  location: string | null;
+  allDay: boolean;
+  /** 有時間的事件是 ISO dateTime;全天事件是 YYYY-MM-DD(結束日可能為 null) */
+  start: string | null;
+  end: string | null;
+}
+
+export interface TodaySchedule {
+  /** YYYY-MM-DD(Asia/Taipei) */
+  date: string;
+  events: BoardEvent[];
+}
+
+/**
+ * 網站 /boards/「今日行程」看板用:只回今天(Asia/Taipei)的結構化清單。
+ * 功能未啟用或上游失敗 → 空清單(不丟例外,看板顯示「今天沒有行程」)。
+ */
+export async function getTodaySchedule(): Promise<TodaySchedule> {
+  const today = taipeiYmd(new Date());
+  if (!isCalendarEnabled()) return { date: today, events: [] };
+  const events = await fetchEvents(rangeWindow("today"));
+  if (!events) return { date: today, events: [] };
+  return {
+    date: today,
+    events: events.map((ev) => ({
+      title: ev.summary?.trim() || "(無標題)",
+      location: ev.location?.trim() || null,
+      allDay: Boolean(ev.start?.date && !ev.start.dateTime),
+      start: ev.start?.dateTime ?? ev.start?.date ?? null,
+      end: ev.end?.dateTime ?? ev.end?.date ?? null,
+    })),
+  };
+}
+
 /** 組出查行事曆的回覆訊息(呼叫前已確認是版主且功能啟用)。 */
 export async function calendarReply(range: CalendarRange): Promise<LineMessage[]> {
   const win = rangeWindow(range);

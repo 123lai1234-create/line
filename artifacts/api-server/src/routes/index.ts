@@ -10,6 +10,7 @@ import richMenuRouter from "./rich-menu";
 import debugRouter from "./debug";
 import lifeRouter from "./life";
 import townRouter from "./town";
+import boardsRouter from "./boards";
 
 const router: IRouter = Router();
 
@@ -24,5 +25,6 @@ router.use(richMenuRouter);
 router.use(debugRouter);
 router.use(lifeRouter);
 router.use(townRouter);
+router.use(boardsRouter);
 
 export default router;
