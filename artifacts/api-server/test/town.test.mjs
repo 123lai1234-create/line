@@ -100,6 +100,16 @@ globalThis.fetch = async (url, init = {}) => {
     if (!lastCall.body?.text) return new Response('{"error":"empty text"}', { status: 400 });
     return new Response(JSON.stringify({ ok: true, queued: true, tick_now: 52 }), { status: 200 });
   }
+  if (u === "https://town.example.test/town/resident") {
+    if (lastCall.secret !== "test-town-secret") return new Response('{"error":"unauthorized"}', { status: 401 });
+    if (!lastCall.body?.name) {
+      return new Response(JSON.stringify({ error: "名字要 1 到 12 個字" }), { status: 400 });
+    }
+    if (lastCall.body.name === "撞名") {
+      return new Response(JSON.stringify({ error: "小鎮已經有居民叫「撞名」了，換個名字吧" }), { status: 400 });
+    }
+    return new Response(JSON.stringify({ ok: true, resident_id: "custom1", resident: { id: "custom1" } }), { status: 200 });
+  }
   return new Response("", { status: 404 });
 };
 
@@ -153,6 +163,46 @@ test("上游回壞 JSON:state 回 null 不崩", async () => {
   }
 });
 
+test("resident:轉發成功,規格原樣帶密鑰打上游,回 resident_id", async () => {
+  const spec = {
+    name: "阿哲", job: "愛釣魚的退休船長",
+    traits: { extraversion: 95, friendliness: 80, ambition: 85, thrift: 90 },
+    tags: ["ENTP"], money: 1200,
+    relations: [{ resident_id: "courier", value: 60, note: "老交情" }],
+  };
+  const r = await svc.postTownResident(spec);
+  assert.deepEqual(r, { ok: true, residentId: "custom1" });
+  assert.equal(lastCall.url, "https://town.example.test/town/resident");
+  assert.equal(lastCall.method, "POST");
+  assert.equal(lastCall.secret, "test-town-secret");
+  assert.deepEqual(lastCall.body, spec);
+});
+
+test("resident:上游 400 的白話訊息原樣帶回(reason=invalid)", async () => {
+  const r = await svc.postTownResident({ name: "撞名", job: "x" });
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "invalid");
+  assert.equal(r.message, "小鎮已經有居民叫「撞名」了，換個名字吧");
+});
+
+test("resident:body 形狀壞掉直接擋下,不打上游", async () => {
+  const before = fetchCount;
+  const r = await svc.postTownResident("不是物件");
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "invalid");
+  assert.equal(fetchCount, before);
+});
+
+test("resident:上游失敗回 failed 不崩", async () => {
+  upstreamMode = "fail500";
+  try {
+    const r = await svc.postTownResident({ name: "阿哲", job: "x" });
+    assert.deepEqual(r, { ok: false, reason: "failed" });
+  } finally {
+    upstreamMode = "ok";
+  }
+});
+
 test("未設定 env:功能停用,state 回 null、announce 回 disabled,都不打上游", async () => {
   const savedUrl = process.env.TOWN_API_URL;
   const savedSecret = process.env.TOWN_SECRET;
@@ -163,6 +213,7 @@ test("未設定 env:功能停用,state 回 null、announce 回 disabled,都不�
     const before = fetchCount;
     assert.equal(await svc.fetchTownState(), null);
     assert.deepEqual(await svc.postTownAnnounce("測試公告"), { ok: false, reason: "disabled" });
+    assert.deepEqual(await svc.postTownResident({ name: "阿哲" }), { ok: false, reason: "disabled" });
     assert.equal(fetchCount, before);
   } finally {
     process.env.TOWN_API_URL = savedUrl;

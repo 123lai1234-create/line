@@ -1,10 +1,11 @@
 import { Router, type IRouter } from "express";
 import cors from "cors";
-import { isTownEnabled, fetchTownState, postTownAnnounce } from "../lib/services/town";
+import { isTownEnabled, fetchTownState, postTownAnnounce, postTownResident } from "../lib/services/town";
 
 // 網站 little-town 頁「AI 居民」模式跨域使用:
 //   GET  /api/town/state    讀小鎮目前狀態(經後端代理,密鑰不外露)
 //   POST /api/town/announce 貼公告到廣場公告板(居民下一個 tick 反應)
+//   POST /api/town/resident 新增自訂居民(捏臉/性格滑桿/初始關係,桌機引擎驗證)
 // CORS 只開給本站與本機開發,不要用全開 origin(比照 /api/life)。
 // POST 帶 Content-Type: application/json 會觸發 preflight,
 // cors middleware 掛在 route 上會自動回應 OPTIONS。
@@ -16,6 +17,7 @@ const router: IRouter = Router();
 
 router.options("/town/state", townCors);
 router.options("/town/announce", townCors);
+router.options("/town/resident", townCors);
 
 router.get("/town/state", townCors, async (_req, res) => {
   if (!isTownEnabled()) {
@@ -42,6 +44,23 @@ router.post("/town/announce", townCors, async (req, res) => {
   }
   if (result.reason === "empty") {
     res.status(400).json({ ok: false, error: "empty", message: "公告內容是空的，先打幾個字吧" });
+    return;
+  }
+  res.status(502).json({ ok: false, error: "upstream", message: "小鎮服務暫時連不上，請稍後再試" });
+});
+
+router.post("/town/resident", townCors, async (req, res) => {
+  const result = await postTownResident(req.body);
+  if (result.ok) {
+    res.json({ ok: true, resident_id: result.residentId });
+    return;
+  }
+  if (result.reason === "disabled") {
+    res.status(503).json({ ok: false, error: "disabled", message: "AI 居民功能尚未啟用" });
+    return;
+  }
+  if (result.reason === "invalid") {
+    res.status(400).json({ ok: false, error: "invalid", message: result.message || "居民資料不合規定" });
     return;
   }
   res.status(502).json({ ok: false, error: "upstream", message: "小鎮服務暫時連不上，請稍後再試" });
