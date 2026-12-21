@@ -25,6 +25,8 @@ import { parseLotteryIntent, hasLotteryKeyword, lotteryReply, LOTTERY_GUIDE_TEXT
 import { parseCwaIntent, hasCwaKeyword, isCwaEnabled, cwaReply, CWA_GUIDE_TEXT } from "./cwa";
 import { parseAqiIntent, hasAqiKeyword, isAqiEnabled, aqiReply, AQI_GUIDE_TEXT } from "./aqi";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
+import { parseDrawIntent, hasDrawKeyword, drawReply, DRAW_GUIDE_TEXT } from "./draw";
+import { parseVideoIntent, hasVideoKeyword, videoReply, VIDEO_GUIDE_TEXT } from "./video";
 import { brainFallback } from "./brain";
 
 // 主選單(兩層設計):交通各項(火車/捷運/YouBike/停車場/國道/航班/高鐵/公車/客運/問路)
@@ -799,6 +801,29 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
       return withLifeMenu([textMessage(AQI_GUIDE_TEXT)]);
     }
     return withLifeMenu(await aqiReply(aqiIntent));
+  }
+
+  // 做影片:桌機圖生影片(Wan2.2)的下單式功能,先回接單、成品 push。
+  // 一定要在音樂欣賞之前:音樂的關鍵字含「影片」,「做影片 X」若先被
+  // 音樂攔走就永遠做不了;反過來本功能只認「動詞+影片」句型
+  // (parseVideoIntent),純「影片」/「看影片」不接,仍歸音樂 MV。
+  const videoIntent = parseVideoIntent(text);
+  if (videoIntent || hasVideoKeyword(text)) {
+    if (!videoIntent) {
+      return withMenu([textMessage(VIDEO_GUIDE_TEXT)]);
+    }
+    return withMenu(await videoReply(videoIntent, userId));
+  }
+
+  // 畫圖:桌機 ComfyUI 本地生圖,先回「正在畫」、成品 push。
+  // 觸發句型以句首動詞與量詞句型為主(draw.ts),「計畫/畫面」等
+  // 複合詞不接,不會搶其他功能的話。
+  const drawIntent = parseDrawIntent(text);
+  if (drawIntent || hasDrawKeyword(text)) {
+    if (!drawIntent) {
+      return withMenu([textMessage(DRAW_GUIDE_TEXT)]);
+    }
+    return withMenu(await drawReply(drawIntent, userId));
   }
 
   // 人偶:六隻 3D 角色輪播(跟網站 3D 頁、右下角浮動人偶同一批)。

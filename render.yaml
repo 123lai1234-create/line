@@ -106,6 +106,15 @@ services:
         sync: false
       - key: BRAIN_SECRET
         sync: false
+      # 畫圖/做影片(桌機 ComfyUI 本地生成):URL 填基底網址
+      # (含 /gen 路徑),SECRET 是與桌機服務約定的共用密鑰。兩個都填了
+      # 功能才啟用,缺任一自動停用、不影響其他功能。既有服務同樣要到
+      # Render Dashboard → Environment 手動新增。設定步驟見
+      # artifacts/api-server/OPERATIONS.md「畫圖與做影片功能」。
+      - key: GEN_API_URL
+        sync: false
+      - key: GEN_SECRET
+        sync: false
       # 中央氣象署開放資料金鑰(opendata.cwa.gov.tw 免費註冊取得):
       # 天氣預報/警特報/地震查詢 + 地震與警特報主動推播給版主。
       # 缺此金鑰時天氣/地震功能自動停用(天氣泛問退回潛水海況)。

@@ -1,9 +1,10 @@
 import { Router, type IRouter } from "express";
 import cors from "cors";
-import { isTownEnabled, fetchTownState, postTownAnnounce, postTownResident } from "../lib/services/town";
+import { isTownEnabled, fetchTownState, fetchTownReplay, postTownAnnounce, postTownResident } from "../lib/services/town";
 
 // 網站 little-town 頁「AI 居民」模式跨域使用:
 //   GET  /api/town/state    讀小鎮目前狀態(經後端代理,密鑰不外露)
+//   GET  /api/town/replay   讀今日回放逐 tick 格(頁面回放模式用)
 //   POST /api/town/announce 貼公告到廣場公告板(居民下一個 tick 反應)
 //   POST /api/town/resident 新增自訂居民(捏臉/性格滑桿/初始關係,桌機引擎驗證)
 // CORS 只開給本站與本機開發,不要用全開 origin(比照 /api/life)。
@@ -16,6 +17,7 @@ const townCors = cors({
 const router: IRouter = Router();
 
 router.options("/town/state", townCors);
+router.options("/town/replay", townCors);
 router.options("/town/announce", townCors);
 router.options("/town/resident", townCors);
 
@@ -29,6 +31,17 @@ router.get("/town/state", townCors, async (_req, res) => {
   // 狀態每 tick(4 分鐘)才變,但前端 60 秒輪詢;短快取擋一下重複打桌機。
   res.setHeader("Cache-Control", "public, max-age=30");
   res.json({ enabled: true, state });
+});
+
+router.get("/town/replay", townCors, async (_req, res) => {
+  if (!isTownEnabled()) {
+    res.json({ enabled: false, replay: null });
+    return;
+  }
+  const replay = await fetchTownReplay();
+  // 回放一 tick 才多一格;短快取與 state 一致,擋重複打桌機。
+  res.setHeader("Cache-Control", "public, max-age=30");
+  res.json({ enabled: true, replay });
 });
 
 router.post("/town/announce", townCors, async (req, res) => {

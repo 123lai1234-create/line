@@ -318,6 +318,35 @@ TDX 金鑰,沒多餘設定。範圍只做活動:景點/餐廳/旅館使用者已
   （桌機沒開），請先用打字查詢」;連上了但轉失敗/逾時/回空字串、
   或音檔下載失敗,回「我聽不清楚，請再說一次，或用打字給我」。
 
+## 畫圖與做影片功能
+
+使用者傳「畫 …」→ 桌機 ComfyUI(Animagine XL)生圖;傳「做影片 …」
+→ 桌機先畫一張圖、再用 Wan2.2 圖生影片讓它動起來。兩者都是慢工
+(圖約 1~2 分鐘;影片全尺寸在 GPU 與本地腦 Strata 共用時實測
+非常慢,可能 30 分鐘以上,GPU 空著時約 3 分鐘),所以先 reply
+「生成中/接單了」,完成後由背景工作 push 成品(圖片/影片訊息,
+originalContentUrl 指向桌機服務的公開檔案網址)。實作在
+`src/lib/services/draw.ts`、`video.ts`,共用底層 `gen.ts`,
+router 順序在一般功能區、音樂欣賞之前(「做影片」不能被音樂的
+「影片」關鍵字搶走;純「影片」仍歸音樂 MV)。
+
+- 生成服務跑在使用者桌機(`C:\Tools\line-gen\server.py`,schtasks
+  `LineGen` 常駐 + `LineGenWatchdog` 每 5 分鐘健檢),經 Tailscale
+  Funnel 443 的 `/gen` 路徑對外(Funnel 只剩路徑可用,三個埠都佔滿)。
+  bot 端只需兩個環境變數:`GEN_API_URL`(基底網址,含 /gen 路徑)、
+  `GEN_SECRET`(與桌機服務約定的共用密鑰,放在 `X-Gen-Secret`
+  標頭;值只存桌機 `C:\Tools\line-gen\secret.txt` 與 Render 環境
+  變數)。缺任一 → 兩功能停用並明說還沒設定好;其他功能不受影響。
+- 呼叫規格:POST `{GEN_API_URL}/jobs` JSON
+  `{"kind": "image"|"video", "text": "中文題材"}` → `{"job_id"}`;
+  GET `{GEN_API_URL}/jobs/{id}` 查狀態;成品在
+  `{GEN_API_URL}/files/{檔名}`(檔名為 uuid,免密鑰,LINE 伺服器
+  直接抓)。中文題材由桌機服務用本地腦 Strata 翻成英文 prompt。
+- 前置條件:桌機 ComfyUI 要開著(8188);沒開時 job 會以
+  `comfy_down` 失敗,bot 回「服務休息中」。
+- 錯誤文案:服務連不上(桌機關機/Funnel 502)→「…服務休息中
+  （桌機沒開…）」;生成失敗/逾時 →「…失敗了,換個題材再試」。
+
 ## 本地腦功能
 
 固定功能都比對不到的訊息,bot 送去「腦代理」服務自由回答,不再只會

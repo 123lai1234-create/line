@@ -77,6 +77,33 @@ const TOWN_STATE = {
   service: { tick_seconds: 240, port: 8893, resumed_from: "latest.json" },
 };
 
+// 照桌機引擎第九階段回放格的真形狀造的假回放(欄位/型別一致,內容縮減)
+const TOWN_REPLAY = {
+  day: 3,
+  tick: 52,
+  time: "第3天 12:00",
+  frames: [
+    {
+      tick: 51, day: 3, hour: 11, time: "第3天 11:00",
+      pos: { boss: [74, 71, "河邊", "午休"] },
+      events: [{ kind: "chat", text: "黑社會老大 與 郵差 在河邊聊天", who: null }],
+      dialogue: {
+        a: "boss", b: "courier", a_name: "黑社會老大", b_name: "郵差",
+        place: "河邊", topic: "茶會登記",
+        lines: ["黑社會老大：茶會你去不去？", "郵差：去，我幫大家送信順便登記。"],
+      },
+      announce: [],
+    },
+    {
+      tick: 52, day: 3, hour: 12, time: "第3天 12:00",
+      pos: { boss: [50, 46, "廣場", "散步"] },
+      events: [{ kind: "announce", text: "📢 公告板新公告：「河邊新涼亭落成」", who: null }],
+      dialogue: null,
+      announce: ["河邊新涼亭落成,命名為『望月亭』。"],
+    },
+  ],
+};
+
 let upstreamMode = "ok"; // ok | fail500 | badjson
 let lastCall = null; // { url, method, secret, body }
 let fetchCount = 0;
@@ -94,6 +121,11 @@ globalThis.fetch = async (url, init = {}) => {
     if (lastCall.secret !== "test-town-secret") return new Response('{"error":"unauthorized"}', { status: 401 });
     if (upstreamMode === "badjson") return new Response("not json", { status: 200 });
     return new Response(JSON.stringify(TOWN_STATE), { status: 200 });
+  }
+  if (u === "https://town.example.test/town/replay") {
+    if (lastCall.secret !== "test-town-secret") return new Response('{"error":"unauthorized"}', { status: 401 });
+    if (upstreamMode === "badjson") return new Response("not json", { status: 200 });
+    return new Response(JSON.stringify(TOWN_REPLAY), { status: 200 });
   }
   if (u === "https://town.example.test/town/announce") {
     if (lastCall.secret !== "test-town-secret") return new Response('{"error":"unauthorized"}', { status: 401 });
@@ -203,6 +235,33 @@ test("resident:上游失敗回 failed 不崩", async () => {
   }
 });
 
+test("replay:轉發成功,帶密鑰打上游 /replay,格原樣回來", async () => {
+  const replay = await svc.fetchTownReplay();
+  assert.equal(lastCall.url, "https://town.example.test/town/replay");
+  assert.equal(lastCall.method, "GET");
+  assert.equal(lastCall.secret, "test-town-secret");
+  assert.equal(replay.day, 3);
+  assert.equal(replay.frames.length, 2);
+  assert.equal(replay.frames[0].pos.boss[2], "河邊");
+  assert.equal(replay.frames[0].dialogue.lines.length, 2);
+  assert.equal(replay.frames[1].announce[0].includes("望月亭"), true);
+});
+
+test("replay:上游失敗/壞 JSON 回 null 不崩", async () => {
+  upstreamMode = "fail500";
+  try {
+    assert.equal(await svc.fetchTownReplay(), null);
+  } finally {
+    upstreamMode = "ok";
+  }
+  upstreamMode = "badjson";
+  try {
+    assert.equal(await svc.fetchTownReplay(), null);
+  } finally {
+    upstreamMode = "ok";
+  }
+});
+
 test("未設定 env:功能停用,state 回 null、announce 回 disabled,都不打上游", async () => {
   const savedUrl = process.env.TOWN_API_URL;
   const savedSecret = process.env.TOWN_SECRET;
@@ -212,6 +271,7 @@ test("未設定 env:功能停用,state 回 null、announce 回 disabled,都不�
     assert.equal(svc.isTownEnabled(), false);
     const before = fetchCount;
     assert.equal(await svc.fetchTownState(), null);
+    assert.equal(await svc.fetchTownReplay(), null);
     assert.deepEqual(await svc.postTownAnnounce("測試公告"), { ok: false, reason: "disabled" });
     assert.deepEqual(await svc.postTownResident({ name: "阿哲" }), { ok: false, reason: "disabled" });
     assert.equal(fetchCount, before);

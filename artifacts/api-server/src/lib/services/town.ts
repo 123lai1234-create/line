@@ -14,6 +14,8 @@ import { fetchWithTimeout } from "./flex";
 //
 // 上游契約(桌機 service.py):
 //   GET  {TOWN_API_URL}/state     → 小鎮狀態 JSON(web/state.json 形狀)
+//   GET  {TOWN_API_URL}/replay    → 今日回放 {day, tick, time, frames[]}
+//                                 (逐 tick 格:位置/對話/事件/公告;第九階段)
 //   POST {TOWN_API_URL}/announce  body {"text": "..."}(上限 200 字)
 //                                 → { ok: true, queued: true, tick_now }
 //   POST {TOWN_API_URL}/resident  body 玩家自訂居民規格 {name, job,
@@ -47,6 +49,23 @@ export async function fetchTownState(): Promise<unknown | null> {
   try {
     const res = await fetchWithTimeout(
       `${target.base}/state`,
+      { headers: { "X-Town-Secret": target.secret } },
+      TOWN_TIMEOUT_MS,
+    );
+    if (!res.ok) return null;
+    return (await res.json()) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/** 抓今日回放(逐 tick 格);未設定/上游失敗/回應壞掉一律回 null,不丟例外。 */
+export async function fetchTownReplay(): Promise<unknown | null> {
+  const target = townTarget();
+  if (!target) return null;
+  try {
+    const res = await fetchWithTimeout(
+      `${target.base}/replay`,
       { headers: { "X-Town-Secret": target.secret } },
       TOWN_TIMEOUT_MS,
     );
