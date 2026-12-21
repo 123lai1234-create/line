@@ -2,6 +2,7 @@ import { Router, type IRouter, type Request } from "express";
 import cors from "cors";
 import { timingSafeEqual } from "node:crypto";
 import { getTraLiveboard } from "../lib/services/train";
+import { getMetroRawAll } from "../lib/services/metro-bridge";
 
 // 網站鐵道地圖借機器人這組 TDX app 拿台鐵即時誤點(網站那組 app 對
 // TrainLiveBoard 被 TDX 限流)。把關方式比照 /boards:env BOARDS_SECRET
@@ -24,6 +25,23 @@ function railAuthorized(req: Request): boolean {
 const router: IRouter = Router();
 
 router.options("/rail/liveboard", railCors);
+router.options("/rail/metro-raw", railCors);
+
+// 捷運原始列橋接:網站那組 TDX app 的捷運資料集被限流時,改跟機器人要
+// 五家營運者的 Station/StationOfLine/Line/LiveBoard 原始列,網站端自己組裝。
+router.get("/rail/metro-raw", railCors, async (req, res) => {
+  if (!railAuthorized(req)) {
+    res.status(401).json({ error: "unauthorized" });
+    return;
+  }
+  try {
+    const data = await getMetroRawAll();
+    res.setHeader("Cache-Control", "public, max-age=30");
+    res.json({ ok: true, ...data });
+  } catch {
+    res.status(502).json({ ok: false, error: "upstream" });
+  }
+});
 
 router.get("/rail/liveboard", railCors, async (req, res) => {
   if (!railAuthorized(req)) {
