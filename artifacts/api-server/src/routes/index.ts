@@ -11,6 +11,7 @@ import debugRouter from "./debug";
 import lifeRouter from "./life";
 import townRouter from "./town";
 import boardsRouter from "./boards";
+import railRouter from "./rail";
 
 const router: IRouter = Router();
 
@@ -26,5 +27,6 @@ router.use(debugRouter);
 router.use(lifeRouter);
 router.use(townRouter);
 router.use(boardsRouter);
+router.use(railRouter);
 
 export default router;

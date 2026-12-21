@@ -133,6 +133,19 @@ async function getDelayMap(): Promise<Map<string, number>> {
   }
 }
 
+/** 網站橋接用:誤點表給 donttalk.pages.dev 的鐵道地圖(它那組 TDX app 對
+    TrainLiveBoard 被限流死)。跟 getDelayMap 分開:這支失敗要 throw,
+    讓網站端知道上游壞了、不要把空表當新資料。快取獨立一份 40 秒。 */
+export async function getTraLiveboard(): Promise<{
+  at: string;
+  delays: Record<string, { delay: number; stationName: string }>;
+}> {
+  const map = await cached("tra:liveboard-bridge", 40 * 1000, loadDelayMap);
+  const delays: Record<string, { delay: number; stationName: string }> = {};
+  for (const [no, delay] of map) delays[no] = { delay, stationName: "" };
+  return { at: new Date().toISOString(), delays };
+}
+
 const EXAMPLE_HINT =
   "這樣問我就會查:\n・台北到花蓮\n・查火車 台中 台北\n(v1 只查台鐵、今天接下來的班次)";
 
