@@ -24,6 +24,7 @@ import { parseCryptoIntent, hasCryptoKeyword, cryptoReply, CRYPTO_GUIDE_TEXT } f
 import { parseLotteryIntent, hasLotteryKeyword, lotteryReply, LOTTERY_GUIDE_TEXT } from "./lottery";
 import { parseCwaIntent, hasCwaKeyword, isCwaEnabled, cwaReply, CWA_GUIDE_TEXT } from "./cwa";
 import { parseAqiIntent, hasAqiKeyword, isAqiEnabled, aqiReply, AQI_GUIDE_TEXT } from "./aqi";
+import { hasGarbageKeyword, garbageReply } from "./garbage";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 import { parseDrawIntent, hasDrawKeyword, drawReply, DRAW_GUIDE_TEXT } from "./draw";
 import { parseVideoIntent, hasVideoKeyword, videoReply, VIDEO_GUIDE_TEXT } from "./video";
@@ -56,6 +57,7 @@ export const LIFE_MENU_ITEMS: QuickItem[] = [
   { label: "🌦️ 天氣", text: "天氣" },
   { label: "😱 地震", text: "地震" },
   { label: "🌫️ 空氣品質", text: "空氣品質" },
+  { label: "🗑️ 垃圾車", text: "垃圾車" },
   { label: "↩️ 回主選單", text: "主選單" },
 ];
 
@@ -803,6 +805,13 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
     return withLifeMenu(await aqiReply(aqiIntent));
   }
 
+  // 垃圾車:用存過的位置查最近清運點+下一班(網站後端 /api/garbage,
+  // 雙北開放資料已進該站 DB 快照)。關鍵字「垃圾車/清運」獨特不搶句;
+  // 沒存過位置時 garbageReply 會教怎麼傳位置(比照 YouBike 模式)。
+  if (hasGarbageKeyword(text)) {
+    return withLifeMenu(await garbageReply(userId));
+  }
+
   // 做影片:桌機圖生影片(Wan2.2)的下單式功能,先回接單、成品 push。
   // 一定要在音樂欣賞之前:音樂的關鍵字含「影片」,「做影片 X」若先被
   // 音樂攔走就永遠做不了;反過來本功能只認「動詞+影片」句型
@@ -902,7 +911,7 @@ export async function routeMessage(raw: string, ctx: RouteContext, userId?: stri
   if (brainMsgs) return brainMsgs;
   return [
     textMessage(
-      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查捷運打「捷運 台北車站到西門」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」,查客運打「客運 1815」或「客運 台北到桃園」,問路打「去花蓮怎麼搭」(要先傳一次位置給我),查 YouBike 打「YouBike 西門站」或傳位置後打「YouBike」,查活動打「最近有什麼活動」或「台北有什麼活動」,查國內航班打「航班 松山到金門」或「飛澎湖」。",
+      "我還不太懂這個問題 🤔 你可以點下面的按鈕,或試著打「潛水海況」「股票走勢」「音樂欣賞」「蛋白質設計」「人偶」,查火車可以打「台北到花蓮」,查捷運打「捷運 台北車站到西門」,查高鐵打「高鐵 台北到左營」,查公車打「公車 台北車站」,查客運打「客運 1815」或「客運 台北到桃園」,問路打「去花蓮怎麼搭」(要先傳一次位置給我),查 YouBike 打「YouBike 西門站」或傳位置後打「YouBike」,查活動打「最近有什麼活動」或「台北有什麼活動」,查國內航班打「航班 松山到金門」或「飛澎湖」,查垃圾車打「垃圾車」(要先傳過一次位置給我)。",
       MAIN_MENU_ITEMS,
     ),
   ];
