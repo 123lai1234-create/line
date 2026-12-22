@@ -31,9 +31,10 @@ export interface MetroRawPer {
   liveBoard: unknown[] | null;
 }
 
-const STATIC_TTL_MS = 60 * 60 * 1000; // 路網類:1 小時
+const STATIC_TTL_MS = 6 * 60 * 60 * 1000; // 路網類:6 小時(變動極少,省 TDX 額度)
 const BOARD_TTL_MS = 25 * 1000; // 看板:25 秒
-const NULL_TTL_MS = 60 * 1000; // 失敗/無資料集:1 分鐘內不重打,避免狂敲 400 端點
+const NULL_TTL_MS = 60 * 1000; // 看板失敗/無資料集:1 分鐘內不重打,避免狂敲 400 端點
+const STATIC_NULL_TTL_MS = 5 * 60 * 1000; // 路網類失敗:5 分鐘內不重打(額度恢復窗口)
 
 interface CacheEntry {
   at: number;
@@ -50,7 +51,12 @@ async function fetchRaw(
     kind === "liveBoard" ? BOARD_TTL_MS : STATIC_TTL_MS;
   const hit = cache.get(key);
   if (hit) {
-    const limit = hit.data === null ? NULL_TTL_MS : ttl;
+    const limit =
+      hit.data === null
+        ? kind === "liveBoard"
+          ? NULL_TTL_MS
+          : STATIC_NULL_TTL_MS
+        : ttl;
     if (Date.now() - hit.at < limit) return hit.data;
   }
   const path =
@@ -62,28 +68,57 @@ async function fetchRaw(
           ? `/Line/${op}?$format=JSON`
           : `/LiveBoard/${op}?$format=JSON`;
   let data: unknown[] | null = null;
-  try {
-    const rows = await tdxGet<unknown[]>(`${API_BASE}${path}`);
-    data = Array.isArray(rows) ? rows : null;
-  } catch {
-    data = null;
+  // 路網類失敗多半是 TDX 429 限流:隔 1.5 秒重試一次;看板不重試,省額度。
+  const attempts = kind === "liveBoard" ? 1 : 2;
+  for (let i = 0; i < attempts && data === null; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 1500));
+    try {
+      const rows = await tdxGet<unknown[]>(`${API_BASE}${path}`);
+      data = Array.isArray(rows) ? rows : null;
+    } catch {
+      data = null;
+    }
   }
   cache.set(key, { at: Date.now(), data });
   return data;
 }
 
-/** 八家營運者的原始列;循序抓(不要同時併發打 TDX,會被限流)。 */
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** 八家營運者的原始列;循序抓(不要同時併發打 TDX,會被限流)。
+ *  2026-12-23 改兩段式:先抓全部路網靜態資料、看板最後才抓;且常被
+ *  限流餓死的營運者(NTALRT/KRTC/KLRT/TMRT)排在前面優先抓——舊版
+ *  逐家「靜態+看板」混著抓,額度常在抓到第 5 家前就燒完,後面四家
+ *  恆常 null,網站端組不出全台路網(實測 build incomplete 164 站)。
+ *  靜態資料大多有 6 小時快取,暖機後每輪實際打 TDX 的次數很少。 */
 export async function getMetroRawAll(): Promise<{
   per: Record<string, MetroRawPer>;
 }> {
   if (!isTdxEnabled()) throw new Error("TDX not configured");
   const per: Record<string, MetroRawPer> = {};
   for (const op of METRO_BRIDGE_OPS) {
-    const stations = await fetchRaw("stations", op);
-    const stationOfLine = await fetchRaw("stationOfLine", op);
-    const lines = await fetchRaw("lines", op);
-    const liveBoard = await fetchRaw("liveBoard", op);
-    per[op] = { stations, stationOfLine, lines, liveBoard };
+    per[op] = { stations: null, stationOfLine: null, lines: null, liveBoard: null };
+  }
+  const priority = [
+    "NTALRT",
+    "KRTC",
+    "KLRT",
+    "TMRT",
+    "TRTC",
+    "TYMC",
+    "NTMC",
+    "NTDLRT",
+  ] as const;
+  for (const op of priority) {
+    per[op].stations = await fetchRaw("stations", op);
+    await sleep(120);
+    per[op].stationOfLine = await fetchRaw("stationOfLine", op);
+    await sleep(120);
+    per[op].lines = await fetchRaw("lines", op);
+    await sleep(120);
+  }
+  for (const op of METRO_BRIDGE_OPS) {
+    per[op].liveBoard = await fetchRaw("liveBoard", op);
   }
   return { per };
 }
