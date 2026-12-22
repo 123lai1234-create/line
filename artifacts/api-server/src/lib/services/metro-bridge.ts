@@ -2,8 +2,10 @@
 // 背景:網站那組 TDX app 的捷運資料集 2026-12-21 被 TDX 限流(Station /
 // StationOfLine / LiveBoard 幾乎全 429),網站改跟機器人要原始列、自己組裝
 // 路網與看板(組裝邏輯留在網站端,這裡只負責用機器人的額度把資料抓回來)。
-// 營運者代碼照 TDX 實際目錄探測:TRTC 北捷、TYMC 桃捷、NTMC 新北捷運
-// (環狀線)、NTDLRT 淡海輕軌、NTALRT 安坑輕軌;哪家在 TDX 查無此代碼,
+// 營運者代碼照 TDX 目錄:TRTC 北捷、TYMC 桃捷、NTMC 新北捷運
+// (環狀線)、NTDLRT 淡海輕軌、NTALRT 安坑輕軌、KRTC 高雄捷運、
+// KLRT 高雄輕軌、TMRT 台中捷運(2026-12-22 全台擴張同步補上,
+// 網站端組裝已用營運者命名空間區分跨家重複的站碼/線碼);哪家查無此代碼,
 // 該家就回 null,呼叫端照 per 裡的狀態呈現,不假裝有資料。
 // LiveBoard 對 NTDLRT/NTALRT 會回 400(無此資料集)→ liveBoard 恆 null,
 // 那兩家只有路網、沒有即時車,屬正常。
@@ -17,6 +19,9 @@ export const METRO_BRIDGE_OPS = [
   "NTMC",
   "NTDLRT",
   "NTALRT",
+  "KRTC",
+  "KLRT",
+  "TMRT",
 ] as const;
 
 export interface MetroRawPer {
@@ -67,7 +72,7 @@ async function fetchRaw(
   return data;
 }
 
-/** 五家營運者的原始列;循序抓(不要同時併發打 TDX,會被限流)。 */
+/** 八家營運者的原始列;循序抓(不要同時併發打 TDX,會被限流)。 */
 export async function getMetroRawAll(): Promise<{
   per: Record<string, MetroRawPer>;
 }> {
