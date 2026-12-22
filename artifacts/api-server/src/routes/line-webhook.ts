@@ -1,6 +1,6 @@
 import { Router, type IRouter, type Request } from "express";
 import type { Logger } from "pino";
-import { verifyLineSignature, replyMessages, pushMessages } from "../lib/line";
+import { verifyLineSignature, replyMessages, pushMessages, startChatLoading, webhookEventDeduper } from "../lib/line";
 import { routeMessage, routePostback, routeLocation, mainMenu } from "../lib/services/router";
 import { handleVoiceMessage } from "../lib/services/voice";
 import { charactersWelcome } from "../lib/services/characters";
@@ -13,6 +13,8 @@ const router: IRouter = Router();
 interface LineWebhookEvent {
   type: string;
   replyToken?: string;
+  webhookEventId?: string;
+  deliveryContext?: { isRedelivery?: boolean };
   source?: { type?: string; userId?: string };
   message?: { type: string; id?: string; text?: string; latitude?: number; longitude?: number; address?: string };
   postback?: { data?: string };
@@ -61,8 +63,25 @@ async function deliver(
   log.info({ pushed }, "reply failed, push fallback attempted");
 }
 
+// 哪些事件會觸發回覆(值得先亮「回覆中」動畫):文字/語音/位置訊息
+// 與 postback。貼圖等不會回覆的事件亮了動畫只會空轉,不列入。
+function triggersReply(event: LineWebhookEvent): boolean {
+  if (event.type === "postback") return Boolean(event.postback?.data);
+  if (event.type !== "message" || !event.message) return false;
+  return event.message.type === "text" || event.message.type === "audio" || event.message.type === "location";
+}
+
 async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger): Promise<void> {
   if (!event.replyToken) return;
+  // LINE 重送的同一個事件(webhookEventId 相同)直接跳過,不然使用者
+  // 會收到兩則一模一樣的回覆(見 line.ts createEventDeduper 的說明)。
+  if (webhookEventDeduper.isDuplicate(event.webhookEventId)) {
+    log.info(
+      { webhookEventId: event.webhookEventId, redelivery: event.deliveryContext?.isRedelivery },
+      "duplicate webhook event skipped",
+    );
+    return;
+  }
   const replyToken = event.replyToken;
   const userId = event.source?.userId;
   try {
@@ -85,6 +104,13 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
         }
       }
       return;
+    }
+    // 先亮「回覆中」動畫(fire-and-forget,不 await、不擋主流程):
+    // 慢查詢與本地腦要等幾秒才有回覆,沒動靜使用者會以為帳號掛掉。
+    // 僅 1:1 聊天(source.type === "user");群組不支援,跳過。
+    // follow 歡迎訊息是秒回,已在上面處理完,不需要動畫。
+    if (userId && event.source?.type === "user" && triggersReply(event)) {
+      void startChatLoading(userId);
     }
     let messages: unknown[] | null | undefined;
     if (event.type === "message" && event.message?.type === "text") {

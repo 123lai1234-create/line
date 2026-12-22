@@ -75,6 +75,61 @@ export async function pushMessages(to: string, messages: unknown[]): Promise<boo
   return true;
 }
 
+// ── Chat loading animation(「回覆中」提示) ─────────────────────
+// 使用者傳訊後、機器人還在查資料/等本地腦的幾秒間,先在聊天室顯示
+// loading 動畫,免得使用者以為官方帳號掛掉(2026-12-22 實機回報)。
+// 官方規格:POST /v2/bot/chat/loading/start,body { chatId,
+// loadingSeconds };loadingSeconds 為 5 的倍數、5~60 秒,僅 1:1 聊天
+// (chatId = userId);機器人送出訊息或秒數到,動畫自動停。
+// 純提示性質:失敗一律吞掉只記 log,不能影響真正的回覆流程。
+export async function startChatLoading(chatId: string, loadingSeconds = 20): Promise<void> {
+  try {
+    const res = await fetch(`${LINE_API_BASE}/chat/loading/start`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${getChannelAccessToken()}`,
+      },
+      body: JSON.stringify({ chatId, loadingSeconds }),
+    });
+    if (!res.ok) {
+      logger.warn({ status: res.status }, "LINE chat loading start rejected (ignored)");
+    }
+  } catch (err) {
+    logger.warn({ err }, "LINE chat loading start failed (ignored)");
+  }
+}
+
+// ── Webhook 事件去重 ────────────────────────────────────────────
+// LINE 在投遞失敗/逾時時會重送同一個 webhook 事件(最常見:Render
+// 免費層冷啟動太久,LINE 端先 timeout 就重投):重送的事件
+// webhookEventId 相同、replyToken 換新。不擋下來,同一個事件會被
+// 處理兩次,使用者收到兩則一模一樣的回覆(2026-12-22 實機截圖
+// 實證:fallback 導引連送兩顆氣泡)。記憶體 Map + TTL 即可:
+// 重送都發生在短時間內,程序重啟後 Map 清空也無妨。
+const EVENT_DEDUP_TTL_MS = 10 * 60_000;
+
+export function createEventDeduper(ttlMs: number = EVENT_DEDUP_TTL_MS) {
+  const seen = new Map<string, number>();
+  return {
+    /** 回傳 true = 這個事件最近處理過,呼叫端應直接跳過。 */
+    isDuplicate(eventId: string | undefined, now: number = Date.now()): boolean {
+      if (!eventId) return false;
+      if (seen.size > 1000) {
+        for (const [id, t] of seen) {
+          if (now - t > ttlMs) seen.delete(id);
+        }
+      }
+      const t = seen.get(eventId);
+      if (t !== undefined && now - t <= ttlMs) return true;
+      seen.set(eventId, now);
+      return false;
+    },
+  };
+}
+
+export const webhookEventDeduper = createEventDeduper();
+
 export async function broadcastMessages(messages: unknown[]): Promise<void> {
   const res = await fetch(`${LINE_API_BASE}/message/broadcast`, {
     method: "POST",
