@@ -1,0 +1,91 @@
+// 隨機角色 loading 卡(services/loading-card.ts)的 stub 測試:
+//   node --test test/loading-card.test.mjs
+// 比照 fx.test.mjs:esbuild 把 service 包成暫存 .mjs 再 import,不打真 API。
+// 只驗純函式行為:名單完整性、Flex 形狀、rng 邊界與圖片網址格式。
+import test from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import os from "node:os";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+
+const artifactDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const bundlePath = path.join(os.tmpdir(), `loading-card-test-${process.pid}.mjs`);
+await build({
+  stdin: {
+    contents: 'export * from "./src/lib/services/loading-card.ts";',
+    resolveDir: artifactDir,
+    loader: "ts",
+  },
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  outfile: bundlePath,
+  logLevel: "silent",
+});
+const { CHARACTERS_51, randomLoadingCard } = await import(pathToFileURL(bundlePath).href);
+
+const SITE = "https://example.com";
+
+test("名單:每筆都有 id 與中文名、id 不重複", () => {
+  assert.ok(CHARACTERS_51.length >= 51);
+  const ids = new Set();
+  for (const c of CHARACTERS_51) {
+    assert.equal(typeof c.id, "string");
+    assert.ok(c.id.length > 0);
+    assert.equal(typeof c.name, "string");
+    assert.ok(c.name.length > 0);
+    assert.ok(!ids.has(c.id), `duplicate id: ${c.id}`);
+    ids.add(c.id);
+  }
+});
+
+test("rng=0 抽到第一隻,Flex 形狀與文案正確", () => {
+  const msgs = randomLoadingCard(SITE, () => 0);
+  assert.equal(msgs.length, 1);
+  const msg = msgs[0];
+  const first = CHARACTERS_51[0];
+  assert.equal(msg.type, "flex");
+  assert.equal(msg.altText, `${first.name} 正在努力處理中…`);
+  const bubble = msg.contents;
+  assert.equal(bubble.type, "bubble");
+  assert.equal(bubble.hero.type, "image");
+  assert.equal(bubble.hero.url, `${SITE}/images/loading51/${first.id}.png`);
+  assert.equal(bubble.hero.size, "full");
+  assert.equal(bubble.hero.aspectRatio, "1:1");
+  assert.equal(bubble.hero.aspectMode, "cover");
+  const [title, sub] = bubble.body.contents;
+  assert.equal(title.text, `${first.name} 正在努力處理中…`);
+  assert.equal(title.weight, "bold");
+  assert.equal(sub.text, "馬上就好，請稍等一下");
+  assert.equal(sub.color, "#64748B");
+});
+
+test("rng 接近 1 抽到最後一隻;rng=1 不爆界", () => {
+  const last = CHARACTERS_51[CHARACTERS_51.length - 1];
+  const a = randomLoadingCard(SITE, () => 0.9999999);
+  assert.equal(a[0].contents.hero.url, `${SITE}/images/loading51/${last.id}.png`);
+  assert.equal(a[0].altText, `${last.name} 正在努力處理中…`);
+  const b = randomLoadingCard(SITE, () => 1);
+  assert.equal(b[0].contents.hero.url, `${SITE}/images/loading51/${last.id}.png`);
+});
+
+test("名單每一隻都抽得到", () => {
+  const n = CHARACTERS_51.length;
+  const seen = new Set();
+  for (let i = 0; i < n; i++) {
+    const msgs = randomLoadingCard(SITE, () => (i + 0.5) / n);
+    const url = msgs[0].contents.hero.url;
+    const id = url.split("/").pop().replace(".png", "");
+    seen.add(id);
+  }
+  assert.equal(seen.size, n);
+  for (const c of CHARACTERS_51) assert.ok(seen.has(c.id), `never picked: ${c.id}`);
+});
+
+test("websiteUrl 帶尾斜線不會產生雙斜線;空字串退回預設網域", () => {
+  const a = randomLoadingCard("https://example.com/", () => 0);
+  assert.ok(!a[0].contents.hero.url.includes("//images"), a[0].contents.hero.url);
+  const b = randomLoadingCard("", () => 0);
+  assert.ok(b[0].contents.hero.url.startsWith("https://donttalk.vercel.app/images/loading51/"));
+});

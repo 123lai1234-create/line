@@ -4,6 +4,7 @@ import { verifyLineSignature, replyMessages, pushMessages, startChatLoading, web
 import { routeMessage, routePostback, routeLocation, mainMenu } from "../lib/services/router";
 import { handleVoiceMessage } from "../lib/services/voice";
 import { charactersWelcome } from "../lib/services/characters";
+import { randomLoadingCard } from "../lib/services/loading-card";
 import { stockUpdate } from "../lib/services/stock";
 import { ensureProfile, DEFAULT_PROFILE } from "./profile";
 import { recordLineUser } from "../lib/services/user-registry";
@@ -27,6 +28,11 @@ const EVENT_TIMEOUT_MS = 50_000;
 // 預算給寬一點;真的拖過 reply token 壽命,deliver 會自動改走 push 補送。
 const VOICE_TIMEOUT_MS = 100_000;
 const FALLBACK_TEXT = "查詢逾時或服務暫時異常,請再試一次 🙏";
+// 隨機角色 loading 卡的觸發門檻:routing 超過 2.5 秒還沒回來,先用
+// replyToken 送一張角色卡(見 services/loading-card.ts),答案改走 push。
+// 快的請求不送卡、不花 push 額度;2.5 秒遠低於 reply token 約 1 分鐘的
+// 壽命,卡片本身不會遇到 token 過期。
+const LOADING_CARD_DELAY_MS = 2_500;
 
 // 上次成功抓到的 profile:DB 短暫故障時用舊值繼續跑,
 // 連一次都沒成功過才退回程式內建預設值,不要因為 profile 抓不到就整批丟掉。
@@ -84,6 +90,11 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
   }
   const replyToken = event.replyToken;
   const userId = event.source?.userId;
+  // loading 卡的競態旗標:計時器一觸發就視為 replyToken 已被卡片用掉
+  // (tokenConsumed = true),之後的答案一律改走 push,不再碰 token。
+  // 宣告在 try 外,讓 catch 的備援回覆也能讀到同一個狀態。
+  let tokenConsumed = false;
+  let cardTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     if (event.type === "follow") {
       // 加好友 → 人偶開場大圖 + bento 主選單先用 reply 秒送。
@@ -111,6 +122,19 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
     // follow 歡迎訊息是秒回,已在上面處理完,不需要動畫。
     if (userId && event.source?.type === "user" && triggersReply(event)) {
       void startChatLoading(userId);
+    }
+    // 隨機角色 loading 卡:跟 routing 同時起跑 2.5 秒計時器,routing
+    // 先完成就 clearTimeout、什麼都不送;計時器先到就用 replyToken
+    // 秒送角色卡(fire-and-forget,失敗吞掉只記 log,不擋真正的答案),
+    // 並把 tokenConsumed 立起來。僅 1:1 且會回覆的事件適用(與原生
+    // loading 動畫同一組條件);follow 秒回已在上面 return,不經過這裡。
+    if (userId && event.source?.type === "user" && triggersReply(event)) {
+      cardTimer = setTimeout(() => {
+        tokenConsumed = true;
+        replyMessages(replyToken, randomLoadingCard(ctx.websiteUrl))
+          .then((ok) => log.info({ ok }, "loading card sent for slow request"))
+          .catch((err: unknown) => log.warn({ err }, "loading card failed (ignored)"));
+      }, LOADING_CARD_DELAY_MS);
     }
     let messages: unknown[] | null | undefined;
     if (event.type === "message" && event.message?.type === "text") {
@@ -140,21 +164,42 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
     } else if (event.type === "postback" && event.postback?.data) {
       messages = await withTimeout(routePostback(event.postback.data, ctx), EVENT_TIMEOUT_MS);
     } else {
+      // 不回覆的事件:計時器若還掛著先清掉,不要讓卡片憑空冒出來。
+      if (cardTimer) clearTimeout(cardTimer);
       return;
     }
+    // routing 結束:先停計時器,避免答案都送出了卡片才冒出來。
+    if (cardTimer) clearTimeout(cardTimer);
+
+    // 最終送出:卡片已用掉 replyToken 時改走 push;否則照舊 deliver
+    // (reply 失敗時 deliver 會自動改走 push 補送)。
+    const sendFinal = async (msgs: unknown[]): Promise<void> => {
+      if (tokenConsumed && userId) {
+        const pushed = await pushMessages(userId, msgs);
+        log.info({ pushed }, "loading card already sent, answer pushed");
+        return;
+      }
+      await deliver(replyToken, userId, msgs, log);
+    };
 
     if (!messages) {
       // 逾時:至少回一句話,不要靜悄悄沒反應。
-      await deliver(replyToken, userId, [{ type: "text", text: FALLBACK_TEXT }], log);
+      await sendFinal([{ type: "text", text: FALLBACK_TEXT }]);
       return;
     }
-    await deliver(replyToken, userId, messages, log);
+    await sendFinal(messages);
   } catch (err) {
     // 一個 event 失敗不能影響其他 events;失敗時也盡量回一句話。
     // reply token 過期時 deliver 會自動改走 push 補送。
+    if (cardTimer) clearTimeout(cardTimer);
     log.error({ err, type: event.type }, "event handler failed");
     try {
-      await deliver(replyToken, userId, [{ type: "text", text: FALLBACK_TEXT }], log);
+      if (tokenConsumed && userId) {
+        // 卡片已用掉 token:備援句改走 push,不要再拿同一個 token 撞牆。
+        await pushMessages(userId, [{ type: "text", text: FALLBACK_TEXT }]);
+      } else {
+        await deliver(replyToken, userId, [{ type: "text", text: FALLBACK_TEXT }], log);
+      }
     } catch {
       // 備援回覆也失敗就真的沒辦法了,log 已經記了。
     }

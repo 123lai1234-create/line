@@ -1,0 +1,117 @@
+// loading-card.ts — LINE 隨機角色 loading 卡(51 隻像素角色)。
+//
+// 背景:LINE 官方 chat loading 動畫(startChatLoading)不能自訂圖,
+// 使用者希望等待時看到的是自己的角色。改法:請求處理超過 2.5 秒
+// (line-webhook.ts 的 LOADING_CARD_DELAY_MS)時,先用 replyToken 秒送
+// 這張卡告訴使用者「有人在處理了」,真正的答案完成後改走 push 送出。
+// 處理快的請求不送卡、照舊 reply,不多花 push 額度。
+//
+// 名單照 ddd repo frontend/scripts/chatbot-main.js 的 PIXEL_GUESTS
+// (id → 中文名);該名單實際有 52 筆(系列名叫「51 隻」,名單含
+// boy 可愛男孩共 52 隻),這裡全數收錄,與名單逐筆一致。
+//
+// 圖片是網站上的公開圖(正面站立像素圖,奶油色底 320×320):
+//   https://donttalk.vercel.app/images/loading51/<id>.png
+// 素材放 ddd repo 的 astro/public/images/loading51/,由網站部署提供公開連結。
+import { type LineMessage } from "./flex";
+
+export interface LoadingCharacter {
+  id: string;
+  name: string;
+}
+
+export const CHARACTERS_51: LoadingCharacter[] = [
+  { id: "arsonist", name: "縱火犯" },
+  { id: "ashen", name: "阿燼" },
+  { id: "assassin", name: "刺客" },
+  { id: "bartender", name: "飲品師" },
+  { id: "berserker", name: "狂戰士" },
+  { id: "bodyguard", name: "保鑣" },
+  { id: "bomb", name: "橡膠人" },
+  { id: "boss", name: "黑社會老大" },
+  { id: "butcher", name: "屠夫" },
+  { id: "chef", name: "廚師" },
+  { id: "chemist", name: "化學家" },
+  { id: "climber", name: "攀岩者" },
+  { id: "courier", name: "郵差" },
+  { id: "detective", name: "私家偵探" },
+  { id: "diver", name: "潛水員" },
+  { id: "exorcist", name: "還魂師" },
+  { id: "fatty", name: "肥宅" },
+  { id: "fatty2", name: "肥宅二號" },
+  { id: "gambler", name: "賭徒" },
+  { id: "geneFreak", name: "基因怪人" },
+  { id: "gourmet", name: "老饕" },
+  { id: "hacker", name: "黑客" },
+  { id: "herbalist", name: "草藥師" },
+  { id: "hunter", name: "獵人" },
+  { id: "janitor", name: "清潔工" },
+  { id: "leader", name: "團長" },
+  { id: "lucky", name: "幸運兒" },
+  { id: "medic", name: "醫官" },
+  { id: "merc", name: "雇傭兵" },
+  { id: "miner", name: "礦工" },
+  { id: "paramedic", name: "急救員" },
+  { id: "qing", name: "晴" },
+  { id: "runner", name: "馬拉松跑者" },
+  { id: "scavenger", name: "拾荒者" },
+  { id: "sentinel", name: "哨兵" },
+  { id: "shade", name: "暗影使者" },
+  { id: "sniper", name: "狙擊手" },
+  { id: "survivor", name: "求生教官" },
+  { id: "tamer", name: "馴獸師" },
+  { id: "trucker", name: "貨車司機" },
+  { id: "tycoon", name: "富豪" },
+  { id: "vampire", name: "吸血鬼" },
+  { id: "veteran", name: "鐵血老兵" },
+  { id: "witch", name: "女巫" },
+  { id: "mediocre", name: "庸才" },
+  { id: "chair", name: "斷腿椅子" },
+  { id: "locker", name: "空的鐵櫃" },
+  { id: "quilt", name: "發霉棉被" },
+  { id: "sock", name: "一雙襪子" },
+  { id: "tin", name: "過期罐頭" },
+  { id: "torch", name: "壞掉的手電筒" },
+  { id: "boy", name: "可愛男孩" },
+];
+
+function loadingImageUrl(websiteUrl: string, id: string): string {
+  const base = (websiteUrl || "https://donttalk.vercel.app").replace(/\/$/, "");
+  return `${base}/images/loading51/${id}.png`;
+}
+
+// 隨機挑一隻角色,組一張「處理中」Flex 卡。
+// rng 可注入(測試用),預設 Math.random;回傳值 clamp 在名單範圍內,
+// rng() === 1 這種邊界也不會抽出 undefined。
+export function randomLoadingCard(websiteUrl: string, rng: () => number = Math.random): LineMessage[] {
+  const idx = Math.min(Math.floor(rng() * CHARACTERS_51.length), CHARACTERS_51.length - 1);
+  const c = CHARACTERS_51[Math.max(idx, 0)];
+  const title = `${c.name} 正在努力處理中…`;
+  return [
+    {
+      type: "flex",
+      altText: title,
+      contents: {
+        type: "bubble",
+        size: "kilo",
+        hero: {
+          type: "image",
+          url: loadingImageUrl(websiteUrl, c.id),
+          size: "full",
+          aspectRatio: "1:1",
+          aspectMode: "cover",
+        },
+        body: {
+          type: "box",
+          layout: "vertical",
+          paddingAll: "18px",
+          spacing: "none",
+          contents: [
+            { type: "text", text: title, size: "lg", weight: "bold", color: "#0F172A", wrap: true },
+            { type: "text", text: "馬上就好，請稍等一下", size: "xs", color: "#64748B", wrap: true, margin: "sm" },
+          ],
+        },
+      },
+    },
+  ];
+}
