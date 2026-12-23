@@ -10,6 +10,7 @@
 // LiveBoard 對 NTDLRT/NTALRT 會回 400(無此資料集)→ liveBoard 恆 null,
 // 那兩家只有路網、沒有即時車,屬正常。
 import { isTdxEnabled, tdxGet } from "./tdx";
+import { METRO_STATIC_FALLBACK } from "./metro-static-fallback";
 
 const API_BASE = "https://tdx.transportdata.tw/api/basic/v2/Rail/Metro";
 
@@ -116,6 +117,22 @@ export async function getMetroRawAll(): Promise<{
     await sleep(120);
     per[op].lines = await fetchRaw("lines", op);
     await sleep(120);
+  }
+  // Static fallback (TMRT/KLRT): TDX's shared quota starves these operators
+  // almost every round. If either core dataset is missing, substitute the
+  // bundled official open-data snapshot wholesale so ids stay consistent.
+  // TDX data always wins when it arrives; liveBoard is never synthesized.
+  for (const op of METRO_BRIDGE_OPS) {
+    const fb = METRO_STATIC_FALLBACK[op];
+    if (
+      fb &&
+      (!Array.isArray(per[op].stations) ||
+        !Array.isArray(per[op].stationOfLine))
+    ) {
+      per[op].stations = fb.stations;
+      per[op].stationOfLine = fb.stationOfLine;
+      per[op].lines = fb.lines;
+    }
   }
   for (const op of METRO_BRIDGE_OPS) {
     per[op].liveBoard = await fetchRaw("liveBoard", op);
