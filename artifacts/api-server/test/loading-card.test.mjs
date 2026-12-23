@@ -50,7 +50,7 @@ test("rng=0 抽到第一隻,Flex 形狀與文案正確", () => {
   const bubble = msg.contents;
   assert.equal(bubble.type, "bubble");
   assert.equal(bubble.hero.type, "image");
-  assert.equal(bubble.hero.url, `${SITE}/images/loading51/${first.id}.png`);
+  assert.equal(bubble.hero.url, `${SITE}/loading51/${first.id}.png`);
   assert.equal(bubble.hero.size, "full");
   assert.equal(bubble.hero.aspectRatio, "1:1");
   assert.equal(bubble.hero.aspectMode, "cover");
@@ -64,10 +64,10 @@ test("rng=0 抽到第一隻,Flex 形狀與文案正確", () => {
 test("rng 接近 1 抽到最後一隻;rng=1 不爆界", () => {
   const last = CHARACTERS_51[CHARACTERS_51.length - 1];
   const a = randomLoadingCard(SITE, () => 0.9999999);
-  assert.equal(a[0].contents.hero.url, `${SITE}/images/loading51/${last.id}.png`);
+  assert.equal(a[0].contents.hero.url, `${SITE}/loading51/${last.id}.png`);
   assert.equal(a[0].altText, `${last.name} 正在努力處理中…`);
   const b = randomLoadingCard(SITE, () => 1);
-  assert.equal(b[0].contents.hero.url, `${SITE}/images/loading51/${last.id}.png`);
+  assert.equal(b[0].contents.hero.url, `${SITE}/loading51/${last.id}.png`);
 });
 
 test("名單每一隻都抽得到", () => {
@@ -87,5 +87,5 @@ test("websiteUrl 帶尾斜線不會產生雙斜線;空字串退回預設網域",
   const a = randomLoadingCard("https://example.com/", () => 0);
   assert.ok(!a[0].contents.hero.url.includes("//images"), a[0].contents.hero.url);
   const b = randomLoadingCard("", () => 0);
-  assert.ok(b[0].contents.hero.url.startsWith("https://donttalk.vercel.app/images/loading51/"));
+  assert.ok(b[0].contents.hero.url.startsWith("https://line-bot-api.onrender.com/loading51/"));
 });

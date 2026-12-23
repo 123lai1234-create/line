@@ -10,9 +10,13 @@
 // (id → 中文名);該名單實際有 52 筆(系列名叫「51 隻」,名單含
 // boy 可愛男孩共 52 隻),這裡全數收錄,與名單逐筆一致。
 //
-// 圖片是網站上的公開圖(正面站立像素圖,奶油色底 320×320):
-//   https://donttalk.vercel.app/images/loading51/<id>.png
-// 素材放 ddd repo 的 astro/public/images/loading51/,由網站部署提供公開連結。
+// 圖片由機器人自己托管(正面站立像素圖,奶油色底 320×320):
+//   <PUBLIC_URL>/loading51/<id>.png
+// 素材放 artifacts/api-server/data/loading51/(Docker 會把 data/ 整包
+// 帶進 runtime image),app.ts 以 express.static 對外。
+// ⚠️ 不要改放主站:主站全站(含圖片)被 Google 登入閘門擋住,
+// 未登入請求一律 302 到 /login/,LINE 伺服器抓不到圖、卡片會破圖;
+// vercel.app 對未登入請求則是 404(2026-12-23 實測兩邊都不通)。
 import { type LineMessage } from "./flex";
 
 export interface LoadingCharacter {
@@ -75,15 +79,16 @@ export const CHARACTERS_51: LoadingCharacter[] = [
   { id: "boy", name: "可愛男孩" },
 ];
 
-function loadingImageUrl(websiteUrl: string, id: string): string {
-  const base = (websiteUrl || "https://donttalk.vercel.app").replace(/\/$/, "");
-  return `${base}/images/loading51/${id}.png`;
+function loadingImageUrl(baseUrl: string, id: string): string {
+  const base = (baseUrl || "https://line-bot-api.onrender.com").replace(/\/$/, "");
+  return `${base}/loading51/${id}.png`;
 }
 
 // 隨機挑一隻角色,組一張「處理中」Flex 卡。
+// baseUrl 是機器人自己的公開網址(PUBLIC_URL),圖片由機器人托管。
 // rng 可注入(測試用),預設 Math.random;回傳值 clamp 在名單範圍內,
 // rng() === 1 這種邊界也不會抽出 undefined。
-export function randomLoadingCard(websiteUrl: string, rng: () => number = Math.random): LineMessage[] {
+export function randomLoadingCard(baseUrl: string, rng: () => number = Math.random): LineMessage[] {
   const idx = Math.min(Math.floor(rng() * CHARACTERS_51.length), CHARACTERS_51.length - 1);
   const c = CHARACTERS_51[Math.max(idx, 0)];
   const title = `${c.name} 正在努力處理中…`;
@@ -96,7 +101,7 @@ export function randomLoadingCard(websiteUrl: string, rng: () => number = Math.r
         size: "kilo",
         hero: {
           type: "image",
-          url: loadingImageUrl(websiteUrl, c.id),
+          url: loadingImageUrl(baseUrl, c.id),
           size: "full",
           aspectRatio: "1:1",
           aspectMode: "cover",

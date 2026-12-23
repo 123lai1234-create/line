@@ -87,6 +87,23 @@ const ADMIN_DIR_CANDIDATES = [
   path.resolve(__dirname, "../../admin-public"),
 ].filter((p): p is string => Boolean(p));
 const adminDir = ADMIN_DIR_CANDIDATES.find((p) => fs.existsSync(path.join(p, "index.html")));
+// loading 卡角色圖（data/loading51/，52 張）：給 LINE 伺服器匿名抓圖，
+// 必須公開無閘門，所以由機器人自己托管，不放全站登入閘門後的主站。
+// 位置同 rich-menu.jpg 模式：打包後 /app/data、本機 dev 在 src 的 ../data。
+// 要在管理面板的 SPA fallback 之前掛，fallback 才不會把圖檔請求吃成
+// index.html。
+const LOADING51_DIR_CANDIDATES = [
+  path.resolve(__dirname, "../data/loading51"),
+  path.resolve(__dirname, "../../data/loading51"),
+];
+const loading51Dir = LOADING51_DIR_CANDIDATES.find((p) => fs.existsSync(p));
+if (loading51Dir) {
+  app.use(
+    "/loading51",
+    express.static(loading51Dir, { maxAge: "30d", immutable: true }),
+  );
+  logger.info({ loading51Dir }, "Loading-card character images mounted");
+}
 if (adminDir) {
   app.use(express.static(adminDir));
   // SPA fallback：非 /api 的 GET 回 index.html，交給前端路由處理。
