@@ -87,5 +87,5 @@ test("websiteUrl 帶尾斜線不會產生雙斜線;空字串退回預設網域",
   const a = randomLoadingCard("https://example.com/", () => 0);
   assert.ok(!a[0].contents.hero.url.includes("//images"), a[0].contents.hero.url);
   const b = randomLoadingCard("", () => 0);
-  assert.ok(b[0].contents.hero.url.startsWith("https://line-bot-api.onrender.com/loading51/"));
+  assert.ok(b[0].contents.hero.url.startsWith("https://line-bot-api-sxhz.onrender.com/loading51/"));
 });

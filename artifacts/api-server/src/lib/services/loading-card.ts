@@ -80,7 +80,7 @@ export const CHARACTERS_51: LoadingCharacter[] = [
 ];
 
 function loadingImageUrl(baseUrl: string, id: string): string {
-  const base = (baseUrl || "https://line-bot-api.onrender.com").replace(/\/$/, "");
+  const base = (baseUrl || "https://line-bot-api-sxhz.onrender.com").replace(/\/$/, "");
   return `${base}/loading51/${id}.png`;
 }
 

@@ -131,7 +131,7 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
     if (userId && event.source?.type === "user" && triggersReply(event)) {
       cardTimer = setTimeout(() => {
         tokenConsumed = true;
-        replyMessages(replyToken, randomLoadingCard(process.env.PUBLIC_URL || ctx.websiteUrl))
+        replyMessages(replyToken, randomLoadingCard(process.env.PUBLIC_URL || "https://line-bot-api-sxhz.onrender.com"))
           .then((ok) => log.info({ ok }, "loading card sent for slow request"))
           .catch((err: unknown) => log.warn({ err }, "loading card failed (ignored)"));
       }, LOADING_CARD_DELAY_MS);
