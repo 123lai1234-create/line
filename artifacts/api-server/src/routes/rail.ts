@@ -28,7 +28,8 @@ router.options("/rail/liveboard", railCors);
 router.options("/rail/metro-raw", railCors);
 
 // 捷運原始列橋接:網站那組 TDX app 的捷運資料集被限流時,改跟機器人要
-// 五家營運者的 Station/StationOfLine/Line/LiveBoard 原始列,網站端自己組裝。
+// 八家營運者的 Station/StationOfLine/Line/LiveBoard/FirstLastTimetable
+// 原始列,網站端自己組裝。
 router.get("/rail/metro-raw", railCors, async (req, res) => {
   if (!railAuthorized(req)) {
     res.status(401).json({ error: "unauthorized" });

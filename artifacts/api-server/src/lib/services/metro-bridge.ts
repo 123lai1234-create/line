@@ -30,6 +30,7 @@ export interface MetroRawPer {
   stationOfLine: unknown[] | null;
   lines: unknown[] | null;
   liveBoard: unknown[] | null;
+  firstLast: unknown[] | null;
 }
 
 const STATIC_TTL_MS = 6 * 60 * 60 * 1000; // 路網類:6 小時(變動極少,省 TDX 額度)
@@ -44,7 +45,7 @@ interface CacheEntry {
 const cache = new Map<string, CacheEntry>();
 
 async function fetchRaw(
-  kind: "stations" | "stationOfLine" | "lines" | "liveBoard",
+  kind: "stations" | "stationOfLine" | "lines" | "liveBoard" | "firstLast",
   op: string,
 ): Promise<unknown[] | null> {
   const key = kind + ":" + op;
@@ -67,7 +68,9 @@ async function fetchRaw(
         ? `/StationOfLine/${op}?$format=JSON`
         : kind === "lines"
           ? `/Line/${op}?$format=JSON`
-          : `/LiveBoard/${op}?$format=JSON`;
+          : kind === "firstLast"
+            ? `/FirstLastTimetable/${op}?$format=JSON`
+            : `/LiveBoard/${op}?$format=JSON`;
   let data: unknown[] | null = null;
   // 路網類失敗多半是 TDX 429 限流:隔 1.5 秒重試一次;看板不重試,省額度。
   const attempts = kind === "liveBoard" ? 1 : 2;
@@ -98,7 +101,7 @@ export async function getMetroRawAll(): Promise<{
   if (!isTdxEnabled()) throw new Error("TDX not configured");
   const per: Record<string, MetroRawPer> = {};
   for (const op of METRO_BRIDGE_OPS) {
-    per[op] = { stations: null, stationOfLine: null, lines: null, liveBoard: null };
+    per[op] = { stations: null, stationOfLine: null, lines: null, liveBoard: null, firstLast: null };
   }
   const priority = [
     "NTALRT",
@@ -116,6 +119,11 @@ export async function getMetroRawAll(): Promise<{
     per[op].stationOfLine = await fetchRaw("stationOfLine", op);
     await sleep(120);
     per[op].lines = await fetchRaw("lines", op);
+    await sleep(120);
+    // 首末班（2026-12-24 補）：網站端 metro/station 查無即時班次時要退
+    // 首末班，舊版只有網站自己直打 TDX 那條路、被限流就整支 502；
+    // 橋接一併帶回來（近靜態、走 6 小時快取），網站改走橋接主路徑。
+    per[op].firstLast = await fetchRaw("firstLast", op);
     await sleep(120);
   }
   // Static fallback (TMRT/KLRT): TDX's shared quota starves these operators
