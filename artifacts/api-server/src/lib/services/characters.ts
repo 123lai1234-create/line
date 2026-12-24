@@ -5,10 +5,14 @@
 //         點圖或按鈕都進六隻輪播;跟在主選單、即時快報之前送出。
 // 第 3 項:Rich menu 人偶頁(bot-dolls)——六隻人偶 3×2,點一隻進介紹(s=char&id=<id>)。
 //
-// 圖片是網站上公開的渲染圖(跟 3D 頁、右下角浮動人偶同一批角色):
-//   https://donttalk.vercel.app/images/characters/<id>.png
-// 四隻新角色用建模驗證時的 Blender 同棚渲染(800x800);柯基用同一棚重渲的 v4 完整版。
-// 圖片放 ddd repo 的 astro/public/images/characters/,由網站部署提供公開連結。
+// 圖片是網站的角色渲染圖(跟 3D 頁、右下角浮動人偶同一批角色,800x800)。
+// ⚠️ 圖片網址必須是機器人自己托管的 <PUBLIC_URL>/characters/<id>.png:
+// 原圖在主站 astro/public/images/characters/,但主站全站被 Google 登入
+// 閘門擋住(未登入 302 到 /login),vercel.app 又回 404,LINE 伺服器兩邊
+// 都抓不到圖、人偶卡長期破圖(2026-12-24 查實)。修法照 loading51 模式:
+// 六張圖複製進 artifacts/api-server/data/characters/ 隨 Docker 帶上線,
+// app.ts 掛 /characters 靜態路由公開給 LINE 匿名抓圖。
+// 「去網站看 3D」按鈕是給人點的連結,不受影響,維持原網站網址。
 import { type LineMessage } from "./flex";
 
 export interface Character {
@@ -71,9 +75,12 @@ const CHARACTERS: Character[] = [
   },
 ];
 
-function charImageUrl(websiteUrl: string, id: string): string {
-  const base = (websiteUrl || "https://donttalk.vercel.app").replace(/\/$/, "");
-  return `${base}/images/characters/${id}.png`;
+// 圖片 base 一律用機器人自己的公開網址(PUBLIC_URL,render.yaml 已設定);
+// websiteUrl 參數是主站網址,只剩簽名相容用途,圖片不能再指回主站
+// (理由見檔頭)。PUBLIC_URL 沒設定時退回正式服務網址,不退回主站。
+export function charImageUrl(_websiteUrl: string, id: string): string {
+  const base = (process.env.PUBLIC_URL || "https://line-bot-api-sxhz.onrender.com").replace(/\/$/, "");
+  return `${base}/characters/${id}.png`;
 }
 
 // 單隻輪播卡:大圖 hero + 名字 + 一句話,點圖或按鈕都進介紹。

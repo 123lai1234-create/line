@@ -1,5 +1,11 @@
 import { fetchWithTimeout } from "./flex";
 
+// 注意:services 層不 import pino logger(測試用 esbuild 純打包會壞),
+// 失敗紀錄走 console.warn 寫 JSON 一行,Render log 一樣看得到。
+function logTdxWarn(fields: Record<string, unknown>, msg: string): void {
+  console.warn(JSON.stringify({ level: "warn", ...fields, msg }));
+}
+
 // ════════════════════════════════════════════════════════════════════════
 // 交通部 TDX 共用客戶端 — train.ts(台鐵)/ thsr.ts(高鐵)/ bus.ts(公車)共用
 // ────────────────────────────────────────────────────────────────────────
@@ -72,7 +78,11 @@ export async function getAccessToken(): Promise<string | null> {
       },
       FETCH_TIMEOUT_MS,
     );
-    if (!res || !res.ok) return null;
+    if (!res || !res.ok) {
+      // 認證失敗要留 status,不然上游全斷時 log 只看到功能回 null、無法歸因。
+      logTdxWarn({ status: res?.status ?? null }, "TDX token request failed");
+      return null;
+    }
     const data = (await res.json()) as { access_token?: string; expires_in?: number };
     if (!data.access_token) return null;
     tokenCache = {
@@ -80,24 +90,43 @@ export async function getAccessToken(): Promise<string | null> {
       expiresAt: now + (data.expires_in ?? 3600) * 1000,
     };
     return data.access_token;
-  } catch {
+  } catch (err) {
+    logTdxWarn({ err: err instanceof Error ? err.message : String(err) }, "TDX token request error");
     return null;
   }
 }
 
-/** 帶 Bearer token 打 TDX v2 API(傳完整 URL);失敗一律回 null,不丟例外。 */
+/** 帶 Bearer token 打 TDX v2 API(傳完整 URL);失敗一律回 null,不丟例外。
+    失敗原因(沒 token / HTTP status / 例外)一律記 log:2026-12-24 診斷
+    liveboard 反覆 502 時發現舊版全吞掉,分不出是 429 限流、認證失敗
+    還是逾時。log 只記 URL 的 path(不含 query 與 token)。 */
 export async function tdxGet<T>(url: string): Promise<T | null> {
   const token = await getAccessToken();
-  if (!token) return null;
+  if (!token) {
+    logTdxWarn({ path: safePath(url) }, "TDX request skipped: no access token");
+    return null;
+  }
   try {
     const res = await fetchWithTimeout(
       url,
       { headers: { Authorization: `Bearer ${token}` } },
       FETCH_TIMEOUT_MS,
     );
-    if (!res || !res.ok) return null;
+    if (!res || !res.ok) {
+      logTdxWarn({ path: safePath(url), status: res?.status ?? null }, "TDX request failed");
+      return null;
+    }
     return (await res.json()) as T;
-  } catch {
+  } catch (err) {
+    logTdxWarn({ path: safePath(url), err: err instanceof Error ? err.message : String(err) }, "TDX request error");
     return null;
+  }
+}
+
+function safePath(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return "(bad url)";
   }
 }

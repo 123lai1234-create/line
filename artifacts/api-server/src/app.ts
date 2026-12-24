@@ -104,6 +104,20 @@ if (loading51Dir) {
   );
   logger.info({ loading51Dir }, "Loading-card character images mounted");
 }
+// 人偶卡六隻角色圖（data/characters/）：同 loading51 理由，給 LINE 伺服器
+// 匿名抓圖，必須由機器人自己托管（主站圖片在登入閘門後面，LINE 抓不到）。
+const CHARACTERS_DIR_CANDIDATES = [
+  path.resolve(__dirname, "../data/characters"),
+  path.resolve(__dirname, "../../data/characters"),
+];
+const charactersDir = CHARACTERS_DIR_CANDIDATES.find((p) => fs.existsSync(p));
+if (charactersDir) {
+  app.use(
+    "/characters",
+    express.static(charactersDir, { maxAge: "30d", immutable: true }),
+  );
+  logger.info({ charactersDir }, "Character card images mounted");
+}
 if (adminDir) {
   app.use(express.static(adminDir));
   // SPA fallback：非 /api 的 GET 回 index.html，交給前端路由處理。

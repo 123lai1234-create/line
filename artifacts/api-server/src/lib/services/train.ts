@@ -134,16 +134,49 @@ async function getDelayMap(): Promise<Map<string, number>> {
 }
 
 /** 網站橋接用:誤點表給 donttalk.pages.dev 的鐵道地圖(它那組 TDX app 對
-    TrainLiveBoard 被限流死)。跟 getDelayMap 分開:這支失敗要 throw,
-    讓網站端知道上游壞了、不要把空表當新資料。快取獨立一份 40 秒。 */
-export async function getTraLiveboard(): Promise<{
+    TrainLiveBoard 被限流死)。快取獨立一份 40 秒。
+    2026-12-24 診斷後加兩層韌性(舊版上游一抖網站就整段 502):
+    ① stale 備援:抓失敗時若曾成功過,回最後一次成功值並保留它原本的
+       at 時間戳,網站端可自行判斷資料新舊;從未成功過才 throw(502)。
+    ② 負快取退避:失敗後 45 秒內不再打 TDX,直接回 stale 或重丟同一個
+       錯誤,避免上游限流(429)時每個請求都再撞一次、把限流撞得更死。 */
+export interface TraLiveboard {
   at: string;
   delays: Record<string, { delay: number; stationName: string }>;
-}> {
-  const map = await cached("tra:liveboard-bridge", 40 * 1000, loadDelayMap);
-  const delays: Record<string, { delay: number; stationName: string }> = {};
-  for (const [no, delay] of map) delays[no] = { delay, stationName: "" };
-  return { at: new Date().toISOString(), delays };
+}
+
+const LIVEBOARD_NEGATIVE_MS = 45 * 1000;
+let liveboardLastGood: TraLiveboard | null = null;
+let liveboardFailUntil = 0;
+let liveboardLastError: unknown = null;
+
+export async function getTraLiveboard(): Promise<TraLiveboard> {
+  const now = Date.now();
+  if (now < liveboardFailUntil) {
+    if (liveboardLastGood) return liveboardLastGood;
+    throw liveboardLastError ?? new Error("TDX live board unavailable");
+  }
+  try {
+    const map = await cached("tra:liveboard-bridge", 40 * 1000, loadDelayMap);
+    const delays: Record<string, { delay: number; stationName: string }> = {};
+    for (const [no, delay] of map) delays[no] = { delay, stationName: "" };
+    liveboardLastGood = { at: new Date().toISOString(), delays };
+    liveboardFailUntil = 0;
+    liveboardLastError = null;
+    return liveboardLastGood;
+  } catch (err) {
+    liveboardFailUntil = Date.now() + LIVEBOARD_NEGATIVE_MS;
+    liveboardLastError = err;
+    if (liveboardLastGood) return liveboardLastGood;
+    throw err;
+  }
+}
+
+/** 測試用:清掉 liveboard 的 stale/退避狀態,讓每支測試從乾淨狀態開始。 */
+export function resetTraLiveboardState(): void {
+  liveboardLastGood = null;
+  liveboardFailUntil = 0;
+  liveboardLastError = null;
 }
 
 const EXAMPLE_HINT =
