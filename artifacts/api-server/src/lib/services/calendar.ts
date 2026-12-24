@@ -67,10 +67,61 @@ export function isCalendarOwner(userId: string | undefined): boolean {
 
 export type CalendarRange = "today" | "tomorrow" | "dayAfter" | "week";
 
-/** 從訊息文字判斷是不是在問行程;不是回 null。 */
-export function parseCalendarIntent(raw: string): CalendarRange | null {
+/** 指定月份查詢(西元年 + 月 1-12),例:「一月份行程」「下個月行程」。 */
+export interface CalendarMonthQuery {
+  year: number;
+  month: number;
+}
+
+export type CalendarIntent = CalendarRange | CalendarMonthQuery;
+
+const CN_MONTH: Record<string, number> = {
+  一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6,
+  七: 7, 八: 8, 九: 9, 十: 10, 十一: 11, 十二: 12,
+};
+
+/** 從文字裡抓「幾月」:阿拉伯數字或中文數字(一月…十二月);抓不到回 null。 */
+function matchMonthNumber(text: string): number | null {
+  const arabic = text.match(/(\d{1,2})\s*月份?/);
+  if (arabic) {
+    const n = Number(arabic[1]);
+    return n >= 1 && n <= 12 ? n : null;
+  }
+  const cn = text.match(/(十[一二]|[一二三四五六七八九十])\s*月份?/);
+  if (cn) return CN_MONTH[cn[1]] ?? null;
+  return null;
+}
+
+function addMonths(year: number, month: number, delta: number): CalendarMonthQuery {
+  const idx = year * 12 + (month - 1) + delta;
+  return { year: Math.floor(idx / 12), month: (idx % 12) + 1 };
+}
+
+/**
+ * 指定月份的解析:下個月/下下個月/本月直接算;有講月份時,年份以
+ * 「明年/今年/西元年」為準,都沒講就取下一個還沒過去的同名月份
+ * (12 月問「一月」= 明年 1 月;問「十二月」= 今年 12 月)。
+ */
+function parseMonthIntent(text: string, now: Date): CalendarMonthQuery | null {
+  const [cy, cm] = taipeiYmd(now).split("-").map(Number);
+  if (/下下個?月/.test(text)) return addMonths(cy, cm, 2);
+  if (/下個?月/.test(text)) return addMonths(cy, cm, 1);
+  if (/這個月|本月|這月/.test(text)) return { year: cy, month: cm };
+  const month = matchMonthNumber(text);
+  if (month === null) return null;
+  const explicitYear = text.match(/(\d{4})\s*年/);
+  if (explicitYear) return { year: Number(explicitYear[1]), month };
+  if (/明年/.test(text)) return { year: cy + 1, month };
+  if (/今年/.test(text)) return { year: cy, month };
+  return month >= cm ? { year: cy, month } : { year: cy + 1, month };
+}
+
+/** 從訊息文字判斷是不是在問行程;不是回 null。now 可注入(測試用)。 */
+export function parseCalendarIntent(raw: string, now: Date = new Date()): CalendarIntent | null {
   const text = raw.trim();
   if (!/行程|行事曆|日曆|calendar/i.test(text)) return null;
+  const month = parseMonthIntent(text, now);
+  if (month) return month;
   if (/後天/.test(text)) return "dayAfter";
   if (/明天|明日/.test(text)) return "tomorrow";
   if (/這週|本周|這星期|這禮拜|未來|接下來|一週|一周|七天|7天/.test(text)) return "week";
@@ -106,11 +157,28 @@ interface RangeWindow {
   timeMin: string;
   timeMax: string;
   title: string;
-  /** week 檢視時每筆行程要帶日期,單日檢視不用 */
+  /** week/月份檢視時每筆行程要帶日期,單日檢視不用 */
   withDate: boolean;
+  /** 整月行程可能超過單日上限,月份查詢放寬 */
+  maxResults?: number;
 }
 
-function rangeWindow(range: CalendarRange): RangeWindow {
+/** 指定月份的查詢視窗:該月 1 日 00:00 到下月 1 日 00:00(台北時間)。 */
+export function monthWindow(year: number, month: number): RangeWindow {
+  const mm = String(month).padStart(2, "0");
+  const next = addMonths(year, month, 1);
+  const nmm = String(next.month).padStart(2, "0");
+  return {
+    timeMin: `${year}-${mm}-01T00:00:00+08:00`,
+    timeMax: `${next.year}-${nmm}-01T00:00:00+08:00`,
+    title: `${year} 年 ${month} 月`,
+    withDate: true,
+    maxResults: 100,
+  };
+}
+
+function rangeWindow(range: CalendarIntent): RangeWindow {
+  if (typeof range === "object") return monthWindow(range.year, range.month);
   const today = taipeiYmd(new Date());
   if (range === "week") {
     const end = shiftYmd(today, 7);
@@ -204,7 +272,7 @@ async function fetchEvents(win: RangeWindow): Promise<CalEvent[] | null> {
       timeMax: win.timeMax,
       singleEvents: "true",
       orderBy: "startTime",
-      maxResults: String(MAX_EVENTS),
+      maxResults: String(win.maxResults ?? MAX_EVENTS),
     });
     const res = await fetchWithTimeout(
       `${EVENTS_URL}/${encodeURIComponent(calendarId)}/events?${qs}`,
@@ -285,7 +353,7 @@ export async function getTodaySchedule(): Promise<TodaySchedule> {
 }
 
 /** 組出查行事曆的回覆訊息(呼叫前已確認是版主且功能啟用)。 */
-export async function calendarReply(range: CalendarRange): Promise<LineMessage[]> {
+export async function calendarReply(range: CalendarIntent): Promise<LineMessage[]> {
   const win = rangeWindow(range);
   const events = await fetchEvents(win);
   if (events === null) {
