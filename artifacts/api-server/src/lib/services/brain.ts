@@ -40,8 +40,10 @@ export interface BrainTurn {
 
 export type BrainResult = { ok: true; text: string } | { ok: false; reason: "unreachable" | "failed" };
 
-/** 把一句話送去腦代理自由回答;失敗不丟例外,用 reason 區分連不上/失敗。 */
-export async function askBrain(text: string, history: BrainTurn[]): Promise<BrainResult> {
+/** 把一句話送去腦代理自由回答;失敗不丟例外,用 reason 區分連不上/失敗。
+ *  owner=true 只有在 userId === OWNER_LINE_USER_ID 時才可傳:桌機端據此
+ *  決定要不要注入版主本人的知識庫(RAG),非本人永遠 false。 */
+export async function askBrain(text: string, history: BrainTurn[], owner: boolean): Promise<BrainResult> {
   const url = process.env.BRAIN_URL;
   const secret = process.env.BRAIN_SECRET;
   if (!url || !secret) return { ok: false, reason: "failed" };
@@ -52,7 +54,7 @@ export async function askBrain(text: string, history: BrainTurn[]): Promise<Brai
       {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Brain-Secret": secret },
-        body: JSON.stringify({ text, history }),
+        body: JSON.stringify({ text, history, owner }),
       },
       BRAIN_TIMEOUT_MS,
     );
@@ -118,7 +120,9 @@ function saveRound(userId: string, userText: string, assistantText: string): voi
 export async function brainFallback(text: string, userId?: string): Promise<LineMessage[] | null> {
   if (!isBrainEnabled()) return null;
   const history = userId ? loadHistory(userId) : [];
-  const result = await askBrain(text, history);
+  const ownerId = process.env.OWNER_LINE_USER_ID;
+  const owner = Boolean(userId && ownerId && userId === ownerId);
+  const result = await askBrain(text, history, owner);
   if (!result.ok) {
     return result.reason === "unreachable" ? [textMessage(BRAIN_RESTING_TEXT)] : null;
   }
