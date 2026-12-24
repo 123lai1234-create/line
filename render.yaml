@@ -140,3 +140,9 @@ services:
       # 相同。既有服務同樣要到 Render Dashboard → Environment 手動新增。
       - key: BOARDS_SECRET
         sync: false
+      # 垃圾車種子資料中繼的寫入密鑰:桌機同步程式 POST
+      # /api/garbage-seed/* 時帶 x-seed-key,未設定時寫入端回 503。
+      # 值經 GitHub Actions(sync-render-env.yml,repo secret
+      # GARBAGE_SEED_SECRET)同步進來,不用手填。
+      - key: GARBAGE_SEED_SECRET
+        sync: false

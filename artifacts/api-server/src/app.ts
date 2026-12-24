@@ -48,6 +48,9 @@ app.use(
 app.use(cookieParser());
 app.use(
   express.json({
+    // 上限放寬到 16mb:垃圾車種子資料 POST /api/garbage-seed/points
+    // 整批清運點可達數 MB(上限 60000 筆),預設 100kb 會直接 413。
+    limit: "16mb",
     verify: (req, _res, buf) => {
       (req as express.Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
     },

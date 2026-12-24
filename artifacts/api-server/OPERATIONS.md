@@ -414,6 +414,26 @@ fallback:固定功能的優先順序完全不變,腦只接比對不到的訊息�
   兩個都填了才啟用，缺任一自動停用。Render Dashboard → Environment
   手動新增（render.yaml 已宣告 `sync: false`）。
 
+## 垃圾車種子資料中繼（網站 /api/garbage 新城市資料來源）
+
+台南/台中/高雄/宜蘭的政府 API 擋 Cloudflare 國外 IP，網站後端
+抓不到，改由使用者桌機（台灣 IP）抓取正規化後寫進本服務，網站
+再公開讀取（`src/routes/garbage-seed.ts`＋
+`src/lib/services/garbage-seed.ts`，存 Neon 表 garbage_seed_points /
+garbage_seed_live，各一列 JSON 整批覆蓋）。
+
+- `POST /api/garbage-seed/points`：body `{points:[...]}`（元素
+  `{c,d,v,n,la,lo,r,t,t2,g,rc,fs}`，上限 60000 筆），整批覆蓋。
+- `POST /api/garbage-seed/live`：body `{trucks:[...]}`（元素
+  `{line,city,la,lo,time}`），整批覆蓋。
+- `GET /api/garbage-seed.json`：公開讀取，回
+  `{points, pointsAt, trucks, liveAt}`（時間戳為 epoch ms）。
+- 寫入驗證：header `x-seed-key` 須等於 env `GARBAGE_SEED_SECRET`，
+  未設定時寫入回 503、密鑰不符回 401。密鑰值只存 GitHub repo
+  secret 與桌機同步程式手邊（本機備份
+  `~/workspace/garbage-all-20261224/seed-secret.txt`，不進 repo），
+  經 `.github/workflows/sync-render-env.yml` 同步進 Render env。
+
 ## 部署注意事項
 
 - Render 免費版 15 分鐘沒流量會睡著,冷啟動約 50 秒;目前靠

@@ -12,6 +12,7 @@ import lifeRouter from "./life";
 import townRouter from "./town";
 import boardsRouter from "./boards";
 import railRouter from "./rail";
+import garbageSeedRouter from "./garbage-seed";
 
 const router: IRouter = Router();
 
@@ -28,5 +29,6 @@ router.use(lifeRouter);
 router.use(townRouter);
 router.use(boardsRouter);
 router.use(railRouter);
+router.use(garbageSeedRouter);
 
 export default router;
