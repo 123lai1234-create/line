@@ -236,3 +236,88 @@ test("flight: 桃園 → 國際線友善提示;同起訖 → 友善訊息", asyn
   const same = await svc.flightReply(svc.parseFlightIntent("航班 松山到松山"), NOW);
   assert.match(same[0].text, /出發和抵達都是「松山」/);
 });
+
+// ── 桃園官方備援(2026-12-25 新增) ─────────────────────────────────
+// international(桃園)意圖先查桃機公司 ADIP 官方即時航班,有資料
+// 給真的出發看板;來源失敗/過期 → 退回原本的國際線提示文字。
+// 基準時間沿用 NOW(2026-12-19 15:00 台北)。
+const adipRow = (kind, code, name, no, dest, destName, sched, est, dyn) => ({
+  "航廈": "T2",
+  "種類": kind,
+  "航空公司代碼": code,
+  "航空公司中文": name,
+  "班次": no,
+  "機門": "D5",
+  "表訂日期": "2026-12-19",
+  "表訂時間": sched,
+  "預計日期": est ? "2026-12-19" : "",
+  "預計時間": est ?? "",
+  "往來地點": dest,
+  "往來地點中文": destName,
+  "航班狀態": dyn,
+  "航班動態中文": dyn,
+});
+function adipFile() {
+  const rows = [
+    adipRow("D", "BR", "長榮航空", "196", "NRT", "東京成田", "16:20", "16:20", "準時"),
+    adipRow("D", "JX", "星宇航空", "802", "KIX", "大阪關西", "17:05", "17:40", "延誤"),
+    adipRow("D", "CI", "中華航空", "120", "OKA", "沖繩那霸", "14:00", "14:00", "出發"), // 已過,不列
+    adipRow("D", "BR", "長榮航空", "32", "JFK", "紐約甘迺迪", "23:35", "23:35", "準時"),
+  ];
+  // 新鮮度門檻:今天的筆數 ≥100;補抵達 filler(看板只用 D,不受影響)
+  for (let i = 0; i < 120; i++) {
+    rows.push(adipRow("A", "BR", "長榮航空", `${900 + i}`, "SIN", "新加坡", "10:00", "10:00", "抵達"));
+  }
+  return rows;
+}
+const flMode = { adip: "down" }; // adip: ok|down|stale(今天筆數不足)
+globalThis.fetch = async (url) => {
+  const u = decodeURIComponent(String(url));
+  if (u.includes("/openid-connect/token")) return json({ access_token: "test-token", expires_in: 3600 });
+  if (u.includes("odp.taoyuan-airport.com")) {
+    if (flMode.adip === "down") return json({}, 503);
+    if (flMode.adip === "stale") {
+      // 只有昨天日期的資料 → 新鮮度守門擋下
+      return json(adipFile().map((r) => ({ ...r, "表訂日期": "2026-12-18" })));
+    }
+    return json(adipFile());
+  }
+  const skip = Number(u.match(/\$skip=(\d+)/)?.[1] ?? 0);
+  if (skip > 0) return json([]);
+  if (u.includes("/Air/FIDS/Airport/Departure/TSA")) return json(TSA_DEPS);
+  if (u.includes("/Air/FIDS/Airport/Departure/")) return json([]);
+  if (u.includes("/Air/FIDS/Airport/Arrival/MZG")) return json(MZG_ARRS);
+  if (u.includes("/Air/FIDS/Airport/Arrival/")) return json([]);
+  if (u.includes("/Air/GeneralSchedule/Domestic")) return json(SCHEDULE);
+  if (u.includes("/Air/Airline")) return json(AIRLINES);
+  return json({}, 404);
+};
+function setFlMode(patch) {
+  Object.assign(flMode, patch);
+  svc.resetTaoyuanFidsCacheForTests();
+}
+
+test("flight 備援: 桃機官方有資料 → 桃園出國際線看板,來源標桃園國際機場", async () => {
+  setFlMode({ adip: "ok" });
+  const msgs = await svc.flightReply(svc.parseFlightIntent("航班 桃園"), NOW);
+  const text = msgs[0].text;
+  assert.match(text, /桃園機場\(12\/19\(週六\) 接下來的出發航班\)/);
+  assert.match(text, /・16:20 長榮航空 196 → 東京成田/);
+  assert.match(text, /・17:05 星宇航空 802 → 大阪關西\(延誤,預估 17:40 出發\)/);
+  assert.ok(!text.includes("沖繩那霸"), "已起飛的航班不列");
+  assert.match(text, /資料來源:桃園國際機場/);
+  assert.ok(!text.includes("國內航班這裡查不到"));
+});
+
+test("flight 備援: 桃機官方掛掉 → 退回原本的國際線提示", async () => {
+  setFlMode({ adip: "down" });
+  const msgs = await svc.flightReply(svc.parseFlightIntent("航班 桃園"), NOW);
+  assert.match(msgs[0].text, /都是國際線,國內航班這裡查不到/);
+});
+
+test("flight 備援: 桃機官方資料過期(非今天) → 退回原本的國際線提示", async () => {
+  setFlMode({ adip: "stale" });
+  const msgs = await svc.flightReply(svc.parseFlightIntent("航班 桃園"), NOW);
+  assert.match(msgs[0].text, /都是國際線,國內航班這裡查不到/);
+  assert.ok(!msgs[0].text.includes("東京成田"), "過期資料不得顯示");
+});

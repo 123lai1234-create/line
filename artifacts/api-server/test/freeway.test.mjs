@@ -293,3 +293,104 @@ test("freeway unknown: 國道七號友善回覆", async () => {
   const msgs = await svc.freewayReply(svc.parseFreewayIntent("國道七號路況"));
   assert.match(msgs[0].text, /「國道7號」我這邊還沒有路況資料/);
 });
+
+// ── 官方備援來源鏈(2026-12-25 新增) ───────────────────────────────
+// TDX Live 失敗/回空 → 高公局 LiveTraffic.xml 接手(欄位同標準);
+// 官方檔 UpdateTime 過期視為失敗;兩來源全滅 → 查詢暫時失敗。
+function taipeiIso(date) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  }).formatToParts(date);
+  const p = Object.fromEntries(parts.map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}+08:00`;
+}
+function nfbXml(updateIso) {
+  const row = (id, speed, time, level) =>
+    `\t\t<LiveTraffic>\n\t\t\t<SectionID>${id}</SectionID>\n\t\t\t<TravelTime>${time}</TravelTime>\n\t\t\t<TravelSpeed>${speed}</TravelSpeed>\n\t\t\t<CongestionLevelID>A</CongestionLevelID>\n\t\t\t<CongestionLevel>${level}</CongestionLevel>\n\t\t\t<DataCollectTime>${updateIso}</DataCollectTime>\n\t\t</LiveTraffic>`;
+  return `<?xml version='1.0' encoding='utf-8'?>\n<LiveTrafficList xmlns="http://traffic.transportdata.tw/standard/traffic/schema/">\n\t<UpdateTime>${updateIso}</UpdateTime>\n\t<UpdateInterval>60</UpdateInterval>\n\t<LiveTraffics>\n${[
+    row("F1S1", 88, 110, 1),
+    row("F1S2", -1, -1, -1), // 封閉
+    row("F1S3", 55, 590, 2),
+    row("F1S4", 22, 780, 4), // 嚴重壅塞
+    row("F1S5", 35, 1500, 3), // 壅塞
+    row("F1S6", 95, 830, 1),
+    row("F5S3", 30, 1890, 4),
+  ].join("\n")}\n\t</LiveTraffics>\n</LiveTrafficList>`;
+}
+const fwMode = { tdxLive: "ok", nfb: "ok" }; // tdxLive: ok|empty|down; nfb: ok|down|stale
+globalThis.fetch = async (url) => {
+  const u = decodeURIComponent(String(url));
+  if (u.includes("/openid-connect/token")) return json({ access_token: "test-token", expires_in: 3600 });
+  if (u.includes("tisvcloud.freeway.gov.tw")) {
+    if (fwMode.nfb === "down") return new Response("nope", { status: 503 });
+    const at = fwMode.nfb === "stale"
+      ? taipeiIso(new Date(Date.now() - 2 * 3600 * 1000))
+      : taipeiIso(new Date());
+    return new Response(nfbXml(at), { status: 200, headers: { "Content-Type": "application/xml" } });
+  }
+  const skip = Number(u.match(/\$skip=(\d+)/)?.[1] ?? 0);
+  if (skip > 0) return json([]);
+  if (u.includes("/Road/Traffic/Section/Freeway")) return json(SECTIONS);
+  if (u.includes("/Road/Traffic/Live/Freeway")) {
+    if (fwMode.tdxLive === "down") return json({}, 404);
+    if (fwMode.tdxLive === "empty") return json([]);
+    return json(LIVE);
+  }
+  if (u.includes("/Road/Traffic/CongestionLevel/Freeway")) return json(LEVELS);
+  if (u.includes("/Road/Traffic/Live/News/Freeway")) return json(NEWS);
+  return json({}, 404);
+};
+function setFwMode(patch) {
+  Object.assign(fwMode, patch);
+  svc.resetFreewayCacheForTests();
+}
+
+test("freeway 備援: TDX Live 回空 → 高公局官方檔接手,來源標高速公路局", async () => {
+  setFwMode({ tdxLive: "empty", nfb: "ok" });
+  const msgs = await svc.freewayReply({ kind: "overview", def: def("1") });
+  const text = msgs[0].text;
+  assert.match(text, /汐止到台北:時速 22 公里\(嚴重壅塞\)/);
+  assert.match(text, /八堵到大華系統:封閉/);
+  assert.match(text, /資料來源:高速公路局/);
+  assert.ok(!text.includes("查詢暫時失敗"));
+});
+
+test("freeway 備援: TDX 掛掉 → 官方檔接手起訖車程", async () => {
+  setFwMode({ tdxLive: "down", nfb: "ok" });
+  const msgs = await svc.freewayReply({ kind: "od", def: def("1"), fromName: "台北", toName: "桃園" });
+  const text = msgs[0].text;
+  assert.match(text, /預估車程約 25 分/);
+  assert.match(text, /時速 35 公里/);
+  assert.match(text, /資料來源:高速公路局/);
+});
+
+test("freeway 備援: 兩來源全滅 → 查詢暫時失敗", async () => {
+  setFwMode({ tdxLive: "down", nfb: "down" });
+  const msgs = await svc.freewayReply({ kind: "overview", def: def("1") });
+  const text = msgs[0].text;
+  assert.match(text, /查詢暫時失敗/);
+  assert.ok(!text.includes("時速"), "全滅時不得出現任何速度數字");
+});
+
+test("freeway 備援: 官方檔過期 → 視為失敗,不把舊資料當即時", async () => {
+  setFwMode({ tdxLive: "empty", nfb: "stale" });
+  const msgs = await svc.freewayReply({ kind: "overview", def: def("1") });
+  assert.match(msgs[0].text, /查詢暫時失敗/);
+});
+
+test("freeway 備援: TDX 正常時來源標 TDX", async () => {
+  setFwMode({ tdxLive: "ok", nfb: "down" });
+  const msgs = await svc.freewayReply({ kind: "overview", def: def("1") });
+  assert.match(msgs[0].text, /資料來源:交通部 TDX/);
+});
+
+test("parseLiveTrafficXml: 過期回 null、封閉與級別解析正確", () => {
+  const fresh = svc.parseLiveTrafficXml(nfbXml(taipeiIso(new Date())));
+  assert.ok(fresh);
+  assert.equal(fresh.get("F1S2").closed, true);
+  assert.equal(fresh.get("F1S4").level, 4);
+  assert.equal(fresh.get("F1S4").travelSpeed, 22);
+  const stale = svc.parseLiveTrafficXml(nfbXml(taipeiIso(new Date(Date.now() - 3600 * 1000))));
+  assert.equal(stale, null);
+});

@@ -2,6 +2,9 @@ import { textMessage, type LineMessage } from "./flex";
 import { cached } from "../cache";
 import { isTdxEnabled, taipeiYmd, taipeiHhmm, ymdLabel, tdxGet } from "./tdx";
 import { parseTdxTimeMs } from "./tourism-repo";
+import { getTaoyuanFlights, type TaoyuanFlight } from "./airport-fids";
+
+export { resetTaoyuanFidsCacheForTests } from "./airport-fids";
 import {
   AIR_API_BASE,
   BUILTIN_AIRLINE_NAMES,
@@ -42,6 +45,10 @@ import {
 //   - 看板是即時資料,不進 repo,本檔自帶 60 秒短快取(比照
 //     freeway 的 Live)。定期時刻表是看板查不到時的備援:依
 //     適用期間 + 星期飛航過濾,回覆會標明「定期時刻表」。
+//   - 2026-12-25 補桃園國際線:international 意圖先查桃機公司
+//     官方即時航班(airport-fids.ts 的 ADIP 開放資料),有資料
+//     就給真的出發看板;官方來源失敗才退回原本的「國際線查
+//     不到」提示,行為在來源故障時與改版前完全相同。
 //
 // 路由邊界:本區塊在 router 裡排在問路(nav)之前、台鐵之前——
 // 意圖一定要有「航班/飛機/班機/飛」才成立,純「台北到花蓮」
@@ -330,12 +337,55 @@ export async function flightReply(intent: FlightIntent, now: Date = new Date()):
     case "inbound":
       return inboundReply(intent.airport, now);
     case "international":
-      return [
-        textMessage(
-          `${intent.airport.label}機場出發的都是國際線,國內航班這裡查不到 🙏 ${AIRPORT_LIST_TEXT}`,
-        ),
-      ];
+      return taoyuanReply(intent.airport, now);
   }
+}
+
+// ── 桃園國際線(官方即時看板;來源失敗退回原提示) ─────────────────
+async function taoyuanReply(airport: AirportDef, now: Date): Promise<LineMessage[]> {
+  const fallback = [
+    textMessage(
+      `${airport.label}機場出發的都是國際線,國內航班這裡查不到 🙏 ${AIRPORT_LIST_TEXT}`,
+    ),
+  ];
+  if (airport.code !== "TPE") return fallback;
+  const today = taipeiYmd(now);
+  const flights = await getTaoyuanFlights(today);
+  if (flights === null) return fallback;
+  const nowMs = now.getTime();
+  const refMs = (f: TaoyuanFlight) => (f.cancelled ? f.schedMs : (f.estMs ?? f.schedMs));
+  const deps = flights.filter((f) => f.kind === "D");
+  const upcoming = deps
+    .filter((f) => refMs(f) >= nowMs - GRACE_MS)
+    .sort((a, b) => refMs(a) - refMs(b))
+    .slice(0, MAX_BOARD_ROWS);
+  if (upcoming.length === 0) {
+    return [
+      textMessage(
+        deps.length > 0
+          ? `✈️ ${airport.label}機場:今天接下來的出發航班都飛完了,明天再來看看。`
+          : `✈️ ${airport.label}機場:今天沒有查到出發航班資料 🤔\n${EXAMPLE_HINT}`,
+      ),
+    ];
+  }
+  const lines: string[] = [`✈️ ${airport.label}機場(${ymdLabel(today)} 接下來的出發航班)`];
+  for (const f of upcoming) {
+    const label = f.flightNo ? `${f.airlineName} ${f.flightNo}` : f.airlineName;
+    const dest = f.otherName || f.otherCode;
+    let status: string | null = null;
+    if (f.cancelled) status = "取消";
+    else if (/延誤/.test(f.remark)) {
+      status =
+        f.estMs !== null && f.estMs > f.schedMs
+          ? `延誤,預估 ${taipeiHhmm(new Date(f.estMs))} 出發`
+          : "延誤";
+    } else if (f.remark && f.remark !== "準時") status = f.remark;
+    lines.push(
+      `・${taipeiHhmm(new Date(f.schedMs))} ${label} → ${dest}${status ? `(${status})` : ""}`,
+    );
+  }
+  lines.push("(資料來源:桃園國際機場)");
+  return [textMessage(lines.join("\n"))];
 }
 
 // ── 起訖 ───────────────────────────────────────────────────────────

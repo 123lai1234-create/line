@@ -1,4 +1,4 @@
-import { textMessage, type LineMessage } from "./flex";
+import { fetchWithTimeout, textMessage, type LineMessage } from "./flex";
 import { cached } from "../cache";
 import { isTdxEnabled } from "./tdx";
 import {
@@ -35,6 +35,18 @@ import { getUserLocation } from "./user-locations";
 // 都沒對到才用 nav 的 geocode(Nominatim)把地名轉座標,找該點
 // 附近最近的停車場(例:「西門町停車」——場名地址都不含西門町,
 // 靠這條才找得到峨嵋立體停車場)。
+//
+// 2026-12-25 補官方備援(比照 rail-timetable 來源鏈,僅台北):
+// TDX 餘位失敗或回空且城市是台北時,改用臺北市停管處 TCMSV
+// 官方即時檔(免金鑰):TCMSV_allavailable.json(餘位,id 形如
+// TPE0001、availablecar=-9 = 未提供)+ TCMSV_alldesc.json
+// (場名/總格數 totalcar),兩檔形狀都是 {data:{UPDATETIME,park[]}}。
+// join 以 id 數字部分對 TDX CarParkID 數字部分,對不到再用 desc
+// 場名正規化比對。**新鮮度守門很嚴**:UPDATETIME 須在 30 分鐘內
+// 才採用——2026-12-25 實查此檔 UPDATETIME 停在 2026-10-19(來源
+// 本身停更),守門會把它擋下、行為與現況相同,絕不顯示兩個月前
+// 的舊餘位;停管處恢復更新時備援自動生效。其他縣市沒有這種
+// 全市單一官方即時檔,TDX 失敗就照實回暫時失敗。
 // ════════════════════════════════════════════════════════════════════════
 
 const API_BASE = "https://tdx.transportdata.tw/api/basic/v2/Parking/OffStreet";
@@ -140,17 +152,155 @@ async function loadAvailability(city: ParkingCity): Promise<Map<string, ParkingA
       serviceStatus: typeof a.ServiceStatus === "number" ? a.ServiceStatus : null,
     });
   }
+  // 回空 = 上游沒給資料,當失敗處理讓來源鏈往下走,不當「全市沒車位」
+  if (map.size === 0) throw new Error(`TDX parking ${city.code} availability empty`);
   return map;
 }
 
-/** 某城市的即時餘位(以 CarParkID 索引);API 失敗回 null,不寫快取。 */
-async function getAvailability(
-  city: ParkingCity,
-): Promise<Map<string, ParkingAvailability> | null> {
+// ── 官方備援:臺北市停管處 TCMSV(免金鑰,僅台北) ────────────────
+const TCMSV_AVAIL_URL = "https://tcgbusfs.blob.core.windows.net/blobtcmsv/TCMSV_allavailable.json";
+const TCMSV_DESC_URL = "https://tcgbusfs.blob.core.windows.net/blobtcmsv/TCMSV_alldesc.json";
+/** TCMSV 正常時每 5-10 分鐘更新一版;UPDATETIME 超過 30 分鐘視為凍結。 */
+const TCMSV_FRESH_MS = 30 * 60 * 1000;
+/** 台北全市約 1,200 場;低於門檻多半是抓到錯誤頁,視為失敗。 */
+const TCMSV_MIN_ROWS = 100;
+
+function logParkingWarn(fields: Record<string, unknown>, msg: string): void {
+  console.warn(JSON.stringify({ level: "warn", ...fields, msg }));
+}
+
+const TCMSV_MONTHS: Record<string, number> = {
+  Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
+  Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11,
+};
+
+/** 解析 TCMSV 的 UPDATETIME(形如 "Mon Oct 19 10:26:00 CST 2026";CST 指台灣時間 UTC+8)。 */
+export function parseTcmsvTime(s: string): number | null {
+  const m = s.match(/(\w{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+CST\s+(\d{4})/);
+  if (!m) return null;
+  const mon = TCMSV_MONTHS[m[1]];
+  if (mon === undefined) return null;
+  return Date.UTC(Number(m[6]), mon, Number(m[2]), Number(m[3]) - 8, Number(m[4]), Number(m[5]));
+}
+
+/** id 尾段數字(TCMSV "TPE0001" 與 TDX CarParkID 的共同 join 鍵)。 */
+function numericParkId(id: string): number | null {
+  const m = id.match(/(\d+)\s*$/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizeParkName(name: string): string {
+  return name.replace(/[\s　]/g, "").replace(/停車場/g, "").replace(/[()（）]/g, "");
+}
+
+interface RawTcmsvAvail {
+  id?: string;
+  /** -9 = 未提供 */
+  availablecar?: number | null;
+}
+interface RawTcmsvDesc {
+  id?: string;
+  name?: string;
+  totalcar?: number | null;
+}
+interface RawTcmsvFile<T> {
+  data?: { UPDATETIME?: string; park?: T[] };
+}
+
+async function loadTaipeiOfficialAvailability(): Promise<Map<string, ParkingAvailability>> {
+  const availRes = await fetchWithTimeout(TCMSV_AVAIL_URL, {}, 20_000);
+  if (!availRes || !availRes.ok) {
+    throw new Error(`TCMSV unavailable: ${availRes?.status ?? "no response"}`);
+  }
+  const availFile = (await availRes.json()) as RawTcmsvFile<RawTcmsvAvail>;
+  const upd = parseTcmsvTime(String(availFile?.data?.UPDATETIME ?? ""));
+  if (!upd || Date.now() - upd > TCMSV_FRESH_MS) throw new Error("TCMSV data stale");
+  const availRows = availFile?.data?.park;
+  if (!Array.isArray(availRows) || availRows.length < TCMSV_MIN_ROWS) {
+    throw new Error("TCMSV too small");
+  }
+  // 總格數/場名盡力而為:desc 抓不到不擋即時餘位本身
+  const totals = new Map<number, number>();
+  const descNames = new Map<number, string>();
   try {
-    return await cached(`parking:avail:${city.code}`, AVAIL_CACHE_MS, () =>
+    const descRes = await fetchWithTimeout(TCMSV_DESC_URL, {}, 20_000);
+    if (descRes?.ok) {
+      const descFile = (await descRes.json()) as RawTcmsvFile<RawTcmsvDesc>;
+      for (const d of descFile?.data?.park ?? []) {
+        const n = d.id ? numericParkId(d.id) : null;
+        if (n === null) continue;
+        if (typeof d.totalcar === "number" && d.totalcar >= 0) totals.set(n, d.totalcar);
+        if (d.name) descNames.set(n, d.name);
+      }
+    }
+  } catch {
+    // 總格數缺了不影響餘位
+  }
+  const list = await getCarParks("Taipei");
+  if (!list) throw new Error("Taipei parking list unavailable for TCMSV join");
+  const byNum = new Map<number, CarParkEntry>();
+  const byName = new Map<string, CarParkEntry>();
+  for (const p of list) {
+    const n = numericParkId(p.carParkId);
+    if (n !== null && !byNum.has(n)) byNum.set(n, p);
+    const nm = normalizeParkName(p.displayName);
+    if (nm && !byName.has(nm)) byName.set(nm, p);
+  }
+  const map = new Map<string, ParkingAvailability>();
+  for (const row of availRows) {
+    if (!row.id) continue;
+    const n = numericParkId(row.id);
+    let park = n !== null ? byNum.get(n) : undefined;
+    if (!park && n !== null) {
+      const nm = descNames.get(n);
+      if (nm) park = byName.get(normalizeParkName(nm));
+    }
+    if (!park) continue;
+    map.set(park.carParkId, {
+      available: nonNegative(row.availablecar),
+      total: n !== null ? (totals.get(n) ?? null) : null,
+      serviceStatus: null,
+    });
+  }
+  if (map.size === 0) throw new Error("TCMSV join matched nothing");
+  return map;
+}
+
+export interface ParkingAvailResult {
+  map: Map<string, ParkingAvailability>;
+  /** true = 這次是官方備援接手(頁尾資料來源照實標) */
+  official: boolean;
+}
+
+let parkingCacheGen = 0;
+
+/** 測試用:讓餘位快取整代失效。 */
+export function resetParkingCacheForTests(): void {
+  parkingCacheGen += 1;
+}
+
+/**
+ * 某城市的即時餘位(以 CarParkID 索引):TDX 主來源 →(僅台北)
+ * TCMSV 官方備援;全滅回 null(呼叫端顯示「查詢暫時失敗」)。
+ */
+async function getAvailability(city: ParkingCity): Promise<ParkingAvailResult | null> {
+  try {
+    const map = await cached(`parking:avail:${city.code}:${parkingCacheGen}`, AVAIL_CACHE_MS, () =>
       loadAvailability(city),
     );
+    return { map, official: false };
+  } catch {
+    // 主來源失敗/回空 → 往官方備援走
+  }
+  if (city.code !== "Taipei") return null;
+  try {
+    const map = await cached(`parking:avail-tcmsv:${parkingCacheGen}`, AVAIL_CACHE_MS, () =>
+      loadTaipeiOfficialAvailability(),
+    );
+    logParkingWarn({ city: city.code }, "parking availability served by TCMSV official fallback");
+    return { map, official: true };
   } catch {
     return null;
   }
@@ -192,16 +342,29 @@ function parkLines(
   return fare ? `${main}\n　收費:${fare}` : main;
 }
 
+export interface RenderedParks {
+  rows: string[];
+  /** 任一城市由官方備援接手(頁尾資料來源照實標) */
+  anyOfficial: boolean;
+  /** 涉及城市的餘位來源全滅(呼叫端回「查詢暫時失敗」,不逐場掛未提供) */
+  allFailed: boolean;
+}
+
 /** 把一批停車場渲染成列:先批次抓涉及城市的即時餘位再逐場組字。 */
 async function renderParks(
   parks: { park: CarParkEntry; km?: number }[],
-): Promise<string[]> {
+): Promise<RenderedParks> {
   const cities = [...new Map(parks.map(({ park }) => [park.city.code, park.city])).values()];
-  const availByCity = new Map<string, Map<string, ParkingAvailability> | null>();
+  const availByCity = new Map<string, ParkingAvailResult | null>();
   await Promise.all(cities.map(async (c) => availByCity.set(c.code, await getAvailability(c))));
-  return parks.map(({ park, km }) =>
-    parkLines(park, availByCity.get(park.city.code)?.get(park.carParkId), { km }),
+  const rows = parks.map(({ park, km }) =>
+    parkLines(park, availByCity.get(park.city.code)?.map.get(park.carParkId), { km }),
   );
+  return {
+    rows,
+    anyOfficial: [...availByCity.values()].some((r) => r?.official),
+    allFailed: [...availByCity.values()].every((r) => r === null),
+  };
 }
 
 /** 離某座標中心最近的幾個有停車場資料的城市(附近查詢合併用)。 */
@@ -232,8 +395,13 @@ async function nearestParksReply(
     .sort((a, b) => a.km - b.km)
     .slice(0, MAX_NEARBY);
   if (candidates.length === 0) return [textMessage(emptyText)];
-  const rows = await renderParks(candidates);
-  return [textMessage(`${header}\n${rows.join("\n")}\n(即時資訊僅供參考;資料來源:交通部 TDX)`)];
+  const rendered = await renderParks(candidates);
+  if (rendered.allFailed) return [textMessage(FAIL_TEXT)];
+  return [
+    textMessage(
+      `${header}\n${rendered.rows.join("\n")}\n(即時資訊僅供參考;資料來源:${rendered.anyOfficial ? "臺北市停管處" : "交通部 TDX"})`,
+    ),
+  ];
 }
 
 /** router 呼叫入口:依意圖種類分流。 */
@@ -261,12 +429,13 @@ async function areaReply(keyword: string): Promise<LineMessage[]> {
   if (matches === null) return [textMessage(FAIL_TEXT)];
   if (matches.length > 0) {
     const shown = matches.slice(0, MAX_AREA_ROWS);
-    const rows = await renderParks(shown.map((park) => ({ park })));
+    const rendered = await renderParks(shown.map((park) => ({ park })));
+    if (rendered.allFailed) return [textMessage(FAIL_TEXT)];
     const more =
       matches.length > shown.length ? `(共 ${matches.length} 場,只列前 ${shown.length} 場)\n` : "";
     return [
       textMessage(
-        `🅿️ 「${keyword}」的停車場\n${more}${rows.join("\n")}\n(即時資訊僅供參考;資料來源:交通部 TDX)`,
+        `🅿️ 「${keyword}」的停車場\n${more}${rendered.rows.join("\n")}\n(即時資訊僅供參考;資料來源:${rendered.anyOfficial ? "臺北市停管處" : "交通部 TDX"})`,
       ),
     ];
   }

@@ -1,4 +1,4 @@
-import { textMessage, type LineMessage } from "./flex";
+import { fetchWithTimeout, textMessage, type LineMessage } from "./flex";
 import { cached } from "../cache";
 import { isTdxEnabled, tdxGet } from "./tdx";
 import {
@@ -27,6 +27,15 @@ import { getUserLocation } from "./user-locations";
 //     2=暫停營運;暫停的站車數可能是 null)。
 //   - Availability 是即時資料:比照公車 ETA / 捷運 LiveBoard 的
 //     模式在本檔自帶 30 秒短快取(不進 repo)。
+//   - 2026-12-25 補官方備援(比照 rail-timetable 來源鏈):TDX
+//     Availability 失敗或回空時,改用微笑單車官方即時資料
+//     (apis.youbike.com.tw/json/station-yb2.json,免金鑰、全台
+//     YouBike 2.0 共約一萬站,每分鐘更新)接手:官方 station_no
+//     就是 TDX 的 StationID,經 bike-repo 站點清單轉成 StationUID
+//     再 join。官方檔只含 2.0——1.0 與 Moovo(彰化/雲林)站點在
+//     備援模式下會顯示「無即時資料」,不假裝有數。官方檔本身要
+//     過新鮮度檢查(最新 updated_at 距今 3 小時內),過期整包視為
+//     失敗,絕不把舊資料當即時。兩來源全滅才回「查詢暫時失敗」。
 //
 // 城市判定:使用者位置 → 取中心座標最近的 2 個城市都查再合併排序,
 // 台北/新北這類跨界地帶才不會只查一邊撲空。
@@ -146,17 +155,135 @@ async function loadAvailability(city: BikeCity): Promise<Map<string, BikeAvailab
           : null,
     });
   }
+  // 回空陣列 = 上游沒給資料(2026-12-25 台鐵 OD 端點同型故障),
+  // 當失敗處理,讓來源鏈往官方備援走,不把「沒資料」當「沒車」。
+  if (map.size === 0) throw new Error(`TDX bike ${city.code} availability empty`);
   return map;
 }
 
-/** 某城市的即時車位(以 StationUID 索引);API 失敗回 null,不寫快取。 */
-async function getAvailability(
+// ── 官方備援:微笑單車官方即時資料(免金鑰) ──────────────────────
+const YOUBIKE_OFFICIAL_URL = "https://apis.youbike.com.tw/json/station-yb2.json";
+const OFFICIAL_CACHE_MS = 60 * 1000;
+/** 全台 2.0 約一萬站;低於門檻多半是抓到錯誤頁/殘缺檔,視為失敗。 */
+const OFFICIAL_MIN_STATIONS = 1000;
+/** 官方檔每分鐘更新;最新一筆 updated_at 超過 3 小時沒動 = 來源凍結。 */
+const OFFICIAL_FRESH_MS = 3 * 60 * 60 * 1000;
+
+function logBikeWarn(fields: Record<string, unknown>, msg: string): void {
+  console.warn(JSON.stringify({ level: "warn", ...fields, msg }));
+}
+
+interface RawOfficialStation {
+  station_no?: string;
+  /** 1=營運中;其他值(實測有 2)保守視為暫停營運 */
+  status?: number;
+  available_spaces?: number | null;
+  empty_spaces?: number | null;
+  available_spaces_detail?: { eyb?: number | null } | null;
+  updated_at?: string;
+}
+
+/** 官方全台站點即時資料(station_no → 車位);形狀/新鮮度不過關丟錯。 */
+async function loadOfficialStations(): Promise<Map<string, BikeAvailability>> {
+  const res = await fetchWithTimeout(YOUBIKE_OFFICIAL_URL, {}, 30_000);
+  if (!res || !res.ok) {
+    throw new Error(`youbike official unavailable: ${res?.status ?? "no response"}`);
+  }
+  const rows = (await res.json()) as RawOfficialStation[];
+  if (!Array.isArray(rows) || rows.length < OFFICIAL_MIN_STATIONS) {
+    throw new Error(`youbike official too small: ${Array.isArray(rows) ? rows.length : "not array"}`);
+  }
+  let latest = 0;
+  for (const r of rows) {
+    const t = Date.parse(String(r.updated_at ?? "").replace(" ", "T") + "+08:00");
+    if (Number.isFinite(t) && t > latest) latest = t;
+  }
+  if (!latest || Date.now() - latest > OFFICIAL_FRESH_MS) {
+    throw new Error("youbike official data stale");
+  }
+  const map = new Map<string, BikeAvailability>();
+  for (const r of rows) {
+    if (!r.station_no) continue;
+    map.set(r.station_no, {
+      serviceStatus: r.status === 1 ? 1 : 2,
+      rent: typeof r.available_spaces === "number" ? r.available_spaces : null,
+      ret: typeof r.empty_spaces === "number" ? r.empty_spaces : null,
+      electric:
+        typeof r.available_spaces_detail?.eyb === "number" ? r.available_spaces_detail.eyb : null,
+    });
+  }
+  if (map.size < OFFICIAL_MIN_STATIONS) throw new Error("youbike official parsed too small");
+  return map;
+}
+
+async function getOfficialStations(): Promise<Map<string, BikeAvailability> | null> {
+  try {
+    return await cached(`bike:official:${bikeCacheGen}`, OFFICIAL_CACHE_MS, loadOfficialStations);
+  } catch {
+    return null;
+  }
+}
+
+/** 官方資料轉成某城市的 UID 索引 map;該城市站點全不在官方檔內回 null。 */
+async function loadOfficialAvailability(
   city: BikeCity,
 ): Promise<Map<string, BikeAvailability> | null> {
+  const [official, stations] = await Promise.all([
+    getOfficialStations(),
+    getBikeStations(city.code),
+  ]);
+  if (!official || !stations) return null;
+  const map = new Map<string, BikeAvailability>();
+  for (const s of stations) {
+    const o = official.get(s.stationId);
+    if (o) map.set(s.stationUid, o);
+  }
+  if (map.size === 0) {
+    logBikeWarn({ city: city.code }, "youbike official has no stations for city");
+    return null;
+  }
+  return map;
+}
+
+export interface BikeAvailResult {
+  map: Map<string, BikeAvailability>;
+  /** true = 這次是官方備援接手(回覆頁尾的資料來源要照實標) */
+  official: boolean;
+}
+
+let bikeCacheGen = 0;
+
+/** 測試用:讓車位快取整代失效,每個案例從乾淨狀態開始。 */
+export function resetBikeCacheForTests(): void {
+  bikeCacheGen += 1;
+}
+
+/**
+ * 某城市的即時車位(以 StationUID 索引):TDX 主來源 → 微笑單車
+ * 官方備援;兩邊都失敗回 null(呼叫端顯示「查詢暫時失敗」),不寫
+ * 失敗快取。
+ */
+async function getAvailability(city: BikeCity): Promise<BikeAvailResult | null> {
   try {
-    return await cached(`bike:avail:${city.code}`, AVAIL_CACHE_MS, () =>
+    const map = await cached(`bike:avail:${city.code}:${bikeCacheGen}`, AVAIL_CACHE_MS, () =>
       loadAvailability(city),
     );
+    return { map, official: false };
+  } catch {
+    // 主來源失敗/回空 → 往官方備援走
+  }
+  try {
+    const map = await cached(
+      `bike:avail-official:${city.code}:${bikeCacheGen}`,
+      AVAIL_CACHE_MS,
+      async () => {
+        const m = await loadOfficialAvailability(city);
+        if (!m) throw new Error(`youbike official ${city.code} unavailable`);
+        return m;
+      },
+    );
+    logBikeWarn({ city: city.code }, "bike availability served by youbike official fallback");
+    return { map, official: true };
   } catch {
     return null;
   }
@@ -232,15 +359,18 @@ async function nearbyReply(userId?: string): Promise<LineMessage[]> {
     return [textMessage(`你附近好像沒有 YouBike 站點 🤔 換個位置,或用站名查:\n${EXAMPLE_HINT}`)];
   }
 
-  const availByCity = new Map<string, Map<string, BikeAvailability> | null>();
+  const availByCity = new Map<string, BikeAvailResult | null>();
   await Promise.all(
     cities.map(async (c) => availByCity.set(c.code, await getAvailability(c))),
   );
+  // 兩來源全滅 → 明說查詢失敗,不逐站掛「無即時資料」假裝查過
+  if ([...availByCity.values()].every((r) => r === null)) return [textMessage(FAIL_TEXT)];
   const rows = candidates.map(({ station, km }) =>
-    stationLine(station, availByCity.get(station.city.code)?.get(station.stationUid), { km }),
+    stationLine(station, availByCity.get(station.city.code)?.map.get(station.stationUid), { km }),
   );
+  const src = [...availByCity.values()].some((r) => r?.official) ? "微笑單車官方" : "交通部 TDX";
   return [
-    textMessage(`🚲 你附近的 YouBike\n${rows.join("\n")}\n(即時資訊僅供參考;資料來源:交通部 TDX)`),
+    textMessage(`🚲 你附近的 YouBike\n${rows.join("\n")}\n(即時資訊僅供參考;資料來源:${src})`),
   ];
 }
 
@@ -255,18 +385,20 @@ async function nameReply(keyword: string): Promise<LineMessage[]> {
   }
   const shown = matches.slice(0, MAX_NAME_ROWS);
   const cities = [...new Map(shown.map((s) => [s.city.code, s.city])).values()];
-  const availByCity = new Map<string, Map<string, BikeAvailability> | null>();
+  const availByCity = new Map<string, BikeAvailResult | null>();
   await Promise.all(
     cities.map(async (c) => availByCity.set(c.code, await getAvailability(c))),
   );
+  if ([...availByCity.values()].every((r) => r === null)) return [textMessage(FAIL_TEXT)];
   const rows = shown.map((s) =>
-    stationLine(s, availByCity.get(s.city.code)?.get(s.stationUid), { withCity: true }),
+    stationLine(s, availByCity.get(s.city.code)?.map.get(s.stationUid), { withCity: true }),
   );
   const more =
     matches.length > shown.length ? `(共 ${matches.length} 站,只列前 ${shown.length} 站)\n` : "";
+  const src = [...availByCity.values()].some((r) => r?.official) ? "微笑單車官方" : "交通部 TDX";
   return [
     textMessage(
-      `🚲 YouBike「${keyword}」\n${more}${rows.join("\n")}\n(即時資訊僅供參考;資料來源:交通部 TDX)`,
+      `🚲 YouBike「${keyword}」\n${more}${rows.join("\n")}\n(即時資訊僅供參考;資料來源:${src})`,
     ),
   ];
 }

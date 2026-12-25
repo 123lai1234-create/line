@@ -188,3 +188,96 @@ test("bike 附近: 依距離排序、跨台北/新北合併、暫停站照實標
   assert.match(text, /・西門町\(約 \d+ 公尺\):暫停營運/);
   assert.match(text, /・板橋車站\(約 [\d.]+ 公里\):可借 15 台、可還 5 格/);
 });
+
+// ── 官方備援來源鏈(2026-12-25 新增) ───────────────────────────────
+// TDX Availability 失敗/回空 → 微笑單車官方 station-yb2.json 接手;
+// 官方檔過期(最新 updated_at 太舊)視為失敗;兩來源全滅 → 查詢暫時
+// 失敗,不得逐站掛「無即時資料」假裝查過。官方 station_no 對 TDX
+// StationID(fixture 裡 StationID = StationUID,直接對上)。
+function taipeiTs(date) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  }).formatToParts(date);
+  const p = Object.fromEntries(parts.map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+}
+function officialRows(updatedAt) {
+  const rows = [
+    { station_no: "TPE001", status: 1, available_spaces: 7, empty_spaces: 20, available_spaces_detail: { yb1: 0, yb2: 4, eyb: 3 }, updated_at: updatedAt },
+    { station_no: "TPE002", status: 1, available_spaces: 1, empty_spaces: 44, available_spaces_detail: { yb1: 0, yb2: 1, eyb: 0 }, updated_at: updatedAt },
+    { station_no: "TPE003", status: 2, available_spaces: 0, empty_spaces: 0, available_spaces_detail: { yb1: 0, yb2: 0, eyb: 0 }, updated_at: updatedAt },
+  ];
+  // 官方全台約一萬站;補 filler 過「整包筆數」門檻(1000)
+  for (let i = 0; i < 1100; i++) {
+    rows.push({ station_no: `FILL${i}`, status: 1, available_spaces: 5, empty_spaces: 5, available_spaces_detail: { eyb: 0 }, updated_at: updatedAt });
+  }
+  return rows;
+}
+const bikeMode = { tdxAvail: "ok", official: "ok" }; // tdxAvail: ok|empty|down; official: ok|down|stale
+globalThis.fetch = async (url) => {
+  const u = decodeURIComponent(String(url));
+  if (u.includes("/openid-connect/token")) return json({ access_token: "test-token", expires_in: 3600 });
+  if (u.includes("apis.youbike.com.tw")) {
+    if (bikeMode.official === "down") return json({}, 503);
+    const at = bikeMode.official === "stale"
+      ? taipeiTs(new Date(Date.now() - 2 * 24 * 3600 * 1000))
+      : taipeiTs(new Date());
+    return json(officialRows(at));
+  }
+  if (/Bike\/Station\/City\/Taipei/.test(u)) return json(TAIPEI_STATIONS);
+  if (/Bike\/Station\/City\/NewTaipei/.test(u)) return json(NEWTAIPEI_STATIONS);
+  if (/Bike\/Station\/City\//.test(u)) return json([]);
+  if (/Bike\/Availability\/City\/Taipei/.test(u)) {
+    if (bikeMode.tdxAvail === "down") return json({}, 404);
+    if (bikeMode.tdxAvail === "empty") return json([]);
+    return json(TAIPEI_AVAIL);
+  }
+  if (/Bike\/Availability\/City\/NewTaipei/.test(u)) return json(NEWTAIPEI_AVAIL);
+  if (/Bike\/Availability\/City\//.test(u)) return json([]);
+  return json({}, 404);
+};
+function setBikeMode(patch) {
+  Object.assign(bikeMode, patch);
+  svc.resetBikeCacheForTests();
+}
+
+test("bike 備援: TDX 回空 → 官方資料接手,數字照官方、來源標官方", async () => {
+  setBikeMode({ tdxAvail: "empty", official: "ok" });
+  const msgs = await svc.bikeReply({ kind: "name", keyword: "西門站" });
+  const text = msgs[0].text;
+  assert.match(text, /・捷運西門站\(台北市\):可借 7 台、可還 20 格\(含電輔車 3 台\)/);
+  assert.match(text, /資料來源:微笑單車官方/);
+  assert.ok(!text.includes("查詢暫時失敗"));
+});
+
+test("bike 備援: TDX 掛掉 → 官方資料接手;官方 status 非 1 顯示暫停", async () => {
+  setBikeMode({ tdxAvail: "down", official: "ok" });
+  const msgs = await svc.bikeReply({ kind: "name", keyword: "西門町" });
+  const text = msgs[0].text;
+  assert.match(text, /・西門町\(台北市\):暫停營運/);
+  assert.match(text, /資料來源:微笑單車官方/);
+});
+
+test("bike 備援: 兩來源全滅 → 查詢暫時失敗,不逐站掛無即時資料", async () => {
+  setBikeMode({ tdxAvail: "empty", official: "down" });
+  const msgs = await svc.bikeReply({ kind: "name", keyword: "西門站" });
+  const text = msgs[0].text;
+  assert.match(text, /查詢暫時失敗/);
+  assert.ok(!text.includes("可借"), "全滅時不得出現任何車數");
+});
+
+test("bike 備援: 官方檔過期 → 視為失敗,不把舊資料當即時", async () => {
+  setBikeMode({ tdxAvail: "down", official: "stale" });
+  const msgs = await svc.bikeReply({ kind: "name", keyword: "西門站" });
+  assert.match(msgs[0].text, /查詢暫時失敗/);
+  assert.ok(!msgs[0].text.includes("可借 7 台"), "過期官方資料不得顯示");
+});
+
+test("bike 備援: TDX 正常時不動官方、來源標 TDX", async () => {
+  setBikeMode({ tdxAvail: "ok", official: "down" });
+  const msgs = await svc.bikeReply({ kind: "name", keyword: "西門站" });
+  const text = msgs[0].text;
+  assert.match(text, /可借 8 台、可還 12 格/);
+  assert.match(text, /資料來源:交通部 TDX/);
+});

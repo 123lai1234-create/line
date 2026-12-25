@@ -1,4 +1,4 @@
-import { textMessage, type LineMessage } from "./flex";
+import { fetchWithTimeout, textMessage, type LineMessage } from "./flex";
 import { cached } from "../cache";
 import { isTdxEnabled, taipeiHhmm } from "./tdx";
 import {
@@ -31,6 +31,16 @@ import {
 //   - 消息:/v2/Road/Traffic/Live/News/Freeway(Title/Language/
 //     PublishTime;國道 feed 的 Description 依規格註記是缺的,只用
 //     標題)。總覽時附上標題提到該國道的最新消息,最多 2 則。
+//   - 2026-12-25 補官方備援(比照 rail-timetable 來源鏈):即時路況
+//     TDX 失敗或回空時,改抓高速公路局交通資料庫的官方即時檔
+//     tisvcloud.freeway.gov.tw/history/motc20/LiveTraffic.xml
+//     (免金鑰、每分鐘更新、欄位與 TDX Live 完全同標準:SectionID/
+//     TravelTime/TravelSpeed/CongestionLevel/DataCollectTime,
+//     2026-12-25 經桌機實打驗證:229KB、UpdateTime 為當下分鐘)。
+//     備援檔要過新鮮度(UpdateTime 距今 20 分鐘內)與 SectionID
+//     對得上路段清單兩關,任一不過視為失敗;兩來源全滅才回
+//     「查詢暫時失敗」。消息(News)沒有對應的官方公開檔,仍只走
+//     TDX,抓不到就不附消息(不影響路況本體)。
 //
 // 路由邊界:本區塊在 router 裡排在問路(nav)之前——「去花蓮路況」
 // 會被 parseNavIntent 當成目的地「花蓮路況」攔走;而 freeway 意圖
@@ -213,9 +223,110 @@ async function loadLive(): Promise<Map<string, LiveEntry>> {
   return map;
 }
 
-async function getLive(): Promise<Map<string, LiveEntry> | null> {
+// ── 官方備援:高公局交通資料庫 LiveTraffic.xml(免金鑰) ──────────
+const NFB_LIVE_URL = "https://tisvcloud.freeway.gov.tw/history/motc20/LiveTraffic.xml";
+/** 官方檔每分鐘更新;UpdateTime 超過 20 分鐘沒動 = 來源凍結,視為失敗。 */
+const NFB_FRESH_MS = 20 * 60 * 1000;
+/** 備援 SectionID 至少要對上路段清單 3 段,否則視為 ID 體系不合。 */
+const NFB_MIN_OVERLAP = 3;
+
+function logFreewayWarn(fields: Record<string, unknown>, msg: string): void {
+  console.warn(JSON.stringify({ level: "warn", ...fields, msg }));
+}
+
+function xmlField(seg: string, tag: string): string | null {
+  const m = seg.match(new RegExp(`<${tag}>([^<]*)</${tag}>`));
+  return m ? m[1].trim() : null;
+}
+
+function xmlNum(seg: string, tag: string): number | null {
+  const raw = xmlField(seg, tag);
+  if (raw === null || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * 解析高公局 LiveTraffic.xml(結構:<LiveTrafficList><UpdateTime>…
+ * <LiveTraffics><LiveTraffic><SectionID/>…</LiveTraffic>* )。
+ * UpdateTime 缺失或過期 → 回 null(不把舊資料當即時);解析邏輯與
+ * TDX loadLive 對齊(-1 = 封閉、級別 <= 0 視為無級別)。
+ */
+export function parseLiveTrafficXml(xml: string, now: Date = new Date()): Map<string, LiveEntry> | null {
+  const updRaw = xmlField(xml.slice(0, 2000), "UpdateTime");
+  const updMs = updRaw ? Date.parse(updRaw) : NaN;
+  if (!Number.isFinite(updMs)) return null;
+  if (now.getTime() - updMs > NFB_FRESH_MS || updMs - now.getTime() > 5 * 60 * 1000) return null;
+  const map = new Map<string, LiveEntry>();
+  for (const block of xml.matchAll(/<LiveTraffic>([\s\S]*?)<\/LiveTraffic>/g)) {
+    const seg = block[1];
+    const id = xmlField(seg, "SectionID");
+    if (!id) continue;
+    const speed = xmlNum(seg, "TravelSpeed");
+    const time = xmlNum(seg, "TravelTime");
+    const levelRaw = xmlNum(seg, "CongestionLevel");
+    const closed = speed === -1 || time === -1 || levelRaw === -1;
+    map.set(id, {
+      travelTimeSec: closed ? null : time,
+      travelSpeed: closed ? null : speed,
+      level: levelRaw !== null && levelRaw > 0 ? levelRaw : null,
+      levelId: xmlField(seg, "CongestionLevelID") ?? "",
+      collectTime: xmlField(seg, "DataCollectTime"),
+      closed,
+    });
+  }
+  return map.size > 0 ? map : null;
+}
+
+async function loadLiveFromNfb(): Promise<Map<string, LiveEntry>> {
+  const res = await fetchWithTimeout(NFB_LIVE_URL, {}, 20_000);
+  if (!res || !res.ok) {
+    throw new Error(`NFB live traffic unavailable: ${res?.status ?? "no response"}`);
+  }
+  const map = parseLiveTrafficXml(await res.text());
+  if (!map) throw new Error("NFB live traffic stale or unparsable");
+  // ID 體系把關:備援的 SectionID 要對得上 TDX 路段清單,對不上
+  // 整包不用(寧可回暫時失敗,也不要逐段掛「無即時資料」誤導)。
+  const sections = await getFreewaySections();
+  if (sections) {
+    let overlap = 0;
+    for (const s of sections) if (map.has(s.sectionId)) overlap++;
+    if (overlap < NFB_MIN_OVERLAP) {
+      throw new Error(`NFB live traffic section id mismatch: overlap ${overlap}`);
+    }
+  }
+  return map;
+}
+
+export interface FreewayLiveResult {
+  map: Map<string, LiveEntry>;
+  /** true = 這次是高公局官方備援接手(頁尾資料來源照實標) */
+  official: boolean;
+}
+
+let freewayCacheGen = 0;
+
+/** 測試用:讓即時路況/消息快取整代失效。 */
+export function resetFreewayCacheForTests(): void {
+  freewayCacheGen += 1;
+}
+
+async function loadLiveChain(): Promise<FreewayLiveResult> {
   try {
-    return await cached("freeway:live", LIVE_CACHE_MS, loadLive);
+    const map = await loadLive();
+    if (map.size > 0) return { map, official: false };
+    logFreewayWarn({}, "TDX freeway live empty, trying NFB official");
+  } catch {
+    logFreewayWarn({}, "TDX freeway live failed, trying NFB official");
+  }
+  const map = await loadLiveFromNfb();
+  logFreewayWarn({ count: map.size }, "freeway live served by NFB official fallback");
+  return { map, official: true };
+}
+
+async function getLive(): Promise<FreewayLiveResult | null> {
+  try {
+    return await cached(`freeway:live:${freewayCacheGen}`, LIVE_CACHE_MS, loadLiveChain);
   } catch {
     return null;
   }
@@ -239,7 +350,7 @@ async function loadNewsTitles(): Promise<string[]> {
 
 async function getNewsTitles(): Promise<string[]> {
   try {
-    return await cached("freeway:news", LIVE_CACHE_MS, loadNewsTitles);
+    return await cached(`freeway:news:${freewayCacheGen}`, LIVE_CACHE_MS, loadNewsTitles);
   } catch {
     return [];
   }
@@ -320,13 +431,14 @@ export async function freewayReply(intent: FreewayIntent): Promise<LineMessage[]
 
 // ── 總覽 ───────────────────────────────────────────────────────────
 async function overviewReply(def: FreewayDef): Promise<LineMessage[]> {
-  const [sections, live, names, news] = await Promise.all([
+  const [sections, liveRes, names, news] = await Promise.all([
     getFreewaySections(),
     getLive(),
     getCongestionNames(),
     getNewsTitles(),
   ]);
-  if (sections === null || live === null) return [textMessage(FAIL_TEXT)];
+  if (sections === null || liveRes === null) return [textMessage(FAIL_TEXT)];
+  const live = liveRes.map;
   const mine = sections.filter((s) => s.freewayKey === def.key);
   if (mine.length === 0) return [textMessage(FAIL_TEXT)];
 
@@ -363,7 +475,7 @@ async function overviewReply(def: FreewayDef): Promise<LineMessage[]> {
     )
     .slice(0, MAX_NEWS_ROWS);
   for (const t of myNews) lines.push(`・📰 ${t}`);
-  lines.push("(即時資訊僅供參考;資料來源:交通部 TDX)");
+  lines.push(`(即時資訊僅供參考;資料來源:${liveRes.official ? "高速公路局" : "交通部 TDX"})`);
   return [textMessage(lines.join("\n"))];
 }
 
@@ -504,12 +616,13 @@ async function odReply(
   fromName: string,
   toName: string,
 ): Promise<LineMessage[]> {
-  const [sections, live, names] = await Promise.all([
+  const [sections, liveRes, names] = await Promise.all([
     getFreewaySections(),
     getLive(),
     getCongestionNames(),
   ]);
-  if (sections === null || live === null) return [textMessage(FAIL_TEXT)];
+  if (sections === null || liveRes === null) return [textMessage(FAIL_TEXT)];
+  const live = liveRes.map;
   const fromKey = interchangeKey(fromName);
   const toKey = interchangeKey(toName);
   if (fromKey === toKey) {
@@ -554,18 +667,19 @@ async function odReply(
         : "・沿途大致順暢 ✅",
     );
   }
-  lines.push("(即時資訊僅供參考;資料來源:交通部 TDX)");
+  lines.push(`(即時資訊僅供參考;資料來源:${liveRes.official ? "高速公路局" : "交通部 TDX"})`);
   return [textMessage(lines.join("\n"))];
 }
 
 // ── 地區:找行經該地的路段 ──────────────────────────────────────────
 async function areaReply(place: string): Promise<LineMessage[]> {
-  const [sections, live, names] = await Promise.all([
+  const [sections, liveRes, names] = await Promise.all([
     getFreewaySections(),
     getLive(),
     getCongestionNames(),
   ]);
-  if (sections === null || live === null) return [textMessage(FAIL_TEXT)];
+  if (sections === null || liveRes === null) return [textMessage(FAIL_TEXT)];
+  const live = liveRes.map;
   const key = interchangeKey(place);
   const hits = sections.filter(
     (s) => key && (s.startKey === key || s.endKey === key || s.routeLabel.includes(key)),
@@ -584,6 +698,6 @@ async function areaReply(place: string): Promise<LineMessage[]> {
     lines.push(`・${def ? def.label : ""} ${s.directionLabel} ${s.routeLabel}:${speedText(live.get(s.sectionId), names)}`);
   }
   if (sorted.length > MAX_AREA_ROWS) lines.push(`…共 ${sorted.length} 段,只列前 ${MAX_AREA_ROWS} 段`);
-  lines.push("(即時資訊僅供參考;資料來源:交通部 TDX)");
+  lines.push(`(即時資訊僅供參考;資料來源:${liveRes.official ? "高速公路局" : "交通部 TDX"})`);
   return [textMessage(lines.join("\n"))];
 }
