@@ -66,6 +66,14 @@ bot 以 Google 服務帳號**唯讀**查詢他的日曆回覆。實作在
 v2 API(每日站間時刻表 + TrainLiveBoard),所有人都可以用
 (不像行事曆限版主)。
 
+時刻表走 `rail-timetable.ts` 的整天班次來源鏈(台鐵:TDX
+DailyTimetable/Today → 台鐵 ODS 官方檔案 → TDX GeneralTimetable;
+高鐵:TDX Today → GeneralTimetable),抓好整天班次後本地過濾起訖,
+程序內快取 30 分。不再直打 DailyTimetable/OD 端點:2026-12-25
+該端點在正式環境回空資料,bot 曾把空資料誤報成「今天剩下的車
+都開完了」;改版後上游全滅只會回「查詢暫時失敗」,有資料且
+真的全發車才會說「都開完了」。高鐵(train 同批)實作在 thsr.ts。
+
 兩個環境變數都設定了功能才啟用,缺任一自動停用(不影響其他功能):
 
 - `TDX_CLIENT_ID` / `TDX_CLIENT_SECRET`:TDX 會員中心的 API 金鑰。

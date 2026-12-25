@@ -2,6 +2,7 @@ import { textMessage, type LineMessage } from "./flex";
 import { cached } from "../cache";
 import { isTdxEnabled, tdxGet, taipeiYmd, taipeiHhmm, ymdLabel } from "./tdx";
 import { getTraStations, normalizeStationName } from "./stations-repo";
+import { getTraDayTrains, findOdTrains } from "./rail-timetable";
 
 export { normalizeStationName };
 
@@ -100,14 +101,10 @@ export function resolveStation(stations: TraStation[], query: string): TraStatio
 }
 
 // ── 站間每日時刻表 + 即時誤點 ──────────────────────────────────────
-interface OdTrain {
-  DailyTrainInfo?: {
-    TrainNo?: string;
-    TrainTypeName?: { Zh_tw?: string };
-  };
-  OriginStationTime?: { DepartureTime?: string };
-  DestinationStationTime?: { ArrivalTime?: string };
-}
+// 時刻表走 rail-timetable.ts 的整天班次來源鏈(TDX DailyTimetable/
+// Today → 台鐵 ODS → TDX GeneralTimetable),本地過濾起訖;
+// 不再直打 DailyTimetable/OD 端點(2026-12-25 該端點回空資料,
+// 曾害 bot 對有車的路線誤回「都開完了」,詳見該檔檔頭)。
 
 interface LiveTrain {
   TrainNo?: string;
@@ -209,24 +206,26 @@ export async function trainReply(intent: TrainIntent): Promise<LineMessage[] | n
   const now = new Date();
   const today = taipeiYmd(now);
   const nowHhmm = taipeiHhmm(now);
-  const trains = await traGet<OdTrain[]>(
-    `/DailyTimetable/OD/${from.id}/to/${to.id}/${today}?$format=JSON`,
-  );
-  if (!trains) {
+  const dayTrains = await getTraDayTrains(now);
+  if (!dayTrains) {
     return [textMessage("火車時刻表查詢暫時失敗,請稍後再試 🙏")];
   }
 
-  // 只留還沒發車的,依發車時間排序(時刻表 API 本來就照時間排,保險再排一次)。
+  // 先分清「今天根本沒有這段直達班次」和「有班次但都發車了」,
+  // 只有後者才准說「都開完了」(2026-12-25 誤報教訓)。
+  const odTrains = findOdTrains(dayTrains, from.id, to.id);
+  if (odTrains.length === 0) {
+    return [
+      textMessage(
+        `🚆 ${from.name} → ${to.name}:今天沒有直達的班次耶,可以試試轉乘,或換鄰近的起訖站。`,
+      ),
+    ];
+  }
+
+  // 只留還沒發車的(findOdTrains 已依發車排序)。
   // 跨午夜的車(00:xx)屬於隔日凌晨班次,字串比對會被誤殺,v1 先不處理。
-  const upcoming = trains
-    .map((t) => ({
-      no: t.DailyTrainInfo?.TrainNo ?? "",
-      type: t.DailyTrainInfo?.TrainTypeName?.Zh_tw ?? "列車",
-      dep: (t.OriginStationTime?.DepartureTime ?? "").slice(0, 5),
-      arr: (t.DestinationStationTime?.ArrivalTime ?? "").slice(0, 5),
-    }))
-    .filter((t) => t.no && t.dep && t.dep >= nowHhmm)
-    .sort((a, b) => a.dep.localeCompare(b.dep))
+  const upcoming = odTrains
+    .filter((t) => t.dep >= nowHhmm)
     .slice(0, MAX_RESULTS);
 
   if (upcoming.length === 0) {

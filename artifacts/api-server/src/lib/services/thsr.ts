@@ -2,6 +2,7 @@ import { textMessage, type LineMessage } from "./flex";
 import { tdxGet, taipeiYmd, taipeiHhmm, ymdLabel } from "./tdx";
 import { resolveStation, type TraStation } from "./train";
 import { getThsrStations } from "./stations-repo";
+import { getThsrDayTrains, findOdTrains } from "./rail-timetable";
 
 // ════════════════════════════════════════════════════════════════════════
 // 查高鐵時刻表 — 台灣高鐵(THSR)站間時刻表 + 標準車廂全票票價,
@@ -85,11 +86,9 @@ async function getFare(fromId: string, toId: string): Promise<number | null> {
 }
 
 // ── 站間每日時刻表 ─────────────────────────────────────────────────
-interface OdTrain {
-  DailyTrainInfo?: { TrainNo?: string };
-  OriginStationTime?: { DepartureTime?: string };
-  DestinationStationTime?: { ArrivalTime?: string };
-}
+// 走 rail-timetable.ts 的整天班次來源鏈(TDX DailyTimetable/Today
+// → TDX GeneralTimetable)本地過濾起訖,不再直打 DailyTimetable/OD
+// 端點(2026-12-25 與台鐵同批故障:OD 回空資料害 bot 誤回「都開完了」)。
 
 const EXAMPLE_HINT =
   "這樣問我就會查:\n・高鐵 台北到左營\n・高鐵 台中 台北\n(只查高鐵、今天接下來的班次)";
@@ -119,23 +118,27 @@ export async function thsrReply(intent: ThsrIntent): Promise<LineMessage[]> {
   const now = new Date();
   const today = taipeiYmd(now);
   const nowHhmm = taipeiHhmm(now);
-  const [trains, fare] = await Promise.all([
-    thsrGet<OdTrain[]>(`/DailyTimetable/OD/${from.id}/to/${to.id}/${today}?$format=JSON`),
+  const [dayTrains, fare] = await Promise.all([
+    getThsrDayTrains(now),
     getFare(from.id, to.id),
   ]);
-  if (!trains) {
+  if (!dayTrains) {
     return [textMessage("高鐵時刻表查詢暫時失敗,請稍後再試 🙏")];
   }
 
-  // 只留還沒發車的,依發車時間排序(跨午夜班次同台鐵 v1 先不處理)。
-  const upcoming = trains
-    .map((t) => ({
-      no: t.DailyTrainInfo?.TrainNo ?? "",
-      dep: (t.OriginStationTime?.DepartureTime ?? "").slice(0, 5),
-      arr: (t.DestinationStationTime?.ArrivalTime ?? "").slice(0, 5),
-    }))
-    .filter((t) => t.no && t.dep && t.dep >= nowHhmm)
-    .sort((a, b) => a.dep.localeCompare(b.dep))
+  // 「今天沒有這段直達班次」和「有班次但都發車了」分開講(同台鐵)。
+  const odTrains = findOdTrains(dayTrains, from.id, to.id);
+  if (odTrains.length === 0) {
+    return [
+      textMessage(
+        `🚄 ${from.name} → ${to.name}:今天沒有直達的班次耶,可以試試轉乘,或換鄰近的起訖站。`,
+      ),
+    ];
+  }
+
+  // 只留還沒發車的(findOdTrains 已依發車排序;跨午夜班次同台鐵 v1 先不處理)。
+  const upcoming = odTrains
+    .filter((t) => t.dep >= nowHhmm)
     .slice(0, MAX_RESULTS);
 
   if (upcoming.length === 0) {

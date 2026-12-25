@@ -58,10 +58,13 @@ const TRA_STATIONS = [
   { StationID: "1020", StationName: { Zh_tw: "板橋" }, StationPosition: { PositionLat: 25.0143, PositionLon: 121.4637 } },
   { StationID: "9770", StationName: { Zh_tw: "花蓮" }, StationPosition: { PositionLat: 23.9933, PositionLon: 121.6011 } },
 ];
+// 整天時刻表形狀(DailyTimetable/Today):停靠站列,台北發車 → 花蓮抵達
 const TRA_TRAINS = [-30, 30, 90].map((off, i) => ({
   DailyTrainInfo: { TrainNo: `20${i}`, TrainTypeName: { Zh_tw: "自強號" } },
-  OriginStationTime: { DepartureTime: `${hhmm(nowMin + off)}:00` },
-  DestinationStationTime: { ArrivalTime: `${hhmm(nowMin + off + 150)}:00` },
+  StopTimes: [
+    { StationID: "1000", ArrivalTime: `${hhmm(nowMin + off)}:00`, DepartureTime: `${hhmm(nowMin + off)}:00` },
+    { StationID: "9770", ArrivalTime: `${hhmm(nowMin + off + 150)}:00`, DepartureTime: `${hhmm(nowMin + off + 150)}:00` },
+  ],
 }));
 
 function json(data, status = 200) {
@@ -92,7 +95,7 @@ globalThis.fetch = async (url, init) => {
     return json({ access_token: "tok", expires_in: 3600 });
   }
   if (/Rail\/TRA\/Station/.test(u)) return json(TRA_STATIONS);
-  if (/Rail\/TRA\/DailyTimetable\/OD\/1000\/to\/9770\//.test(u)) return json(TRA_TRAINS);
+  if (/Rail\/TRA\/DailyTimetable\/Today/.test(u)) return json(TRA_TRAINS);
   if (/Rail\/TRA\/TrainLiveBoard/.test(u)) return json([]);
   return json({}, 404);
 };

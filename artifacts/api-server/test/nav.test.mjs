@@ -66,10 +66,13 @@ const THSR_STATIONS = [
   { StationID: "1070", StationName: { Zh_tw: "左營" }, StationPosition: { PositionLat: 22.6872, PositionLon: 120.3089 } },
 ];
 // 台北→花蓮:1 班已發車 + 2 班未發車
+// 整天時刻表形狀(DailyTimetable/Today):停靠站列,台北發車 → 花蓮抵達
 const TRA_TRAINS = [-30, 30, 90].map((off, i) => ({
   DailyTrainInfo: { TrainNo: `20${i}`, TrainTypeName: { Zh_tw: "自強號" } },
-  OriginStationTime: { DepartureTime: `${hhmm(nowMin + off)}:00` },
-  DestinationStationTime: { ArrivalTime: `${hhmm(nowMin + off + 150)}:00` },
+  StopTimes: [
+    { StationID: "1000", ArrivalTime: `${hhmm(nowMin + off)}:00`, DepartureTime: `${hhmm(nowMin + off)}:00` },
+    { StationID: "9770", ArrivalTime: `${hhmm(nowMin + off + 150)}:00`, DepartureTime: `${hhmm(nowMin + off + 150)}:00` },
+  ],
 }));
 
 function json(data, status = 200) {
@@ -93,7 +96,7 @@ globalThis.fetch = async (url) => {
   }
   if (/Rail\/TRA\/Station/.test(u)) return json(TRA_STATIONS);
   if (/Rail\/THSR\/Station/.test(u)) return json(THSR_STATIONS);
-  if (/Rail\/TRA\/DailyTimetable\/OD\/1000\/to\/9770\//.test(u)) return json(TRA_TRAINS);
+  if (/Rail\/TRA\/DailyTimetable\/Today/.test(u)) return json(TRA_TRAINS);
   if (/Rail\/TRA\/TrainLiveBoard/.test(u)) return json([]);
   return json({}, 404);
 };

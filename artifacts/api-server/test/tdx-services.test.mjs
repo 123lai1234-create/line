@@ -67,10 +67,13 @@ const THSR_STATIONS = [
 ].map(([StationID, zh]) => ({ StationID, StationName: { Zh_tw: zh } }));
 
 // 1 班已發車(-60 分)+ 6 班未發車,thsrReply 只應回未發車的前 5 班
+// 整天時刻表形狀(DailyTimetable/Today):停靠站列,臺北發車 → 台中抵達
 const THSR_TRAINS = [-60, 20, 50, 80, 110, 140, 200].map((off, i) => ({
   DailyTrainInfo: { TrainNo: `08${String(10 + i)}` },
-  OriginStationTime: { DepartureTime: `${hhmm(nowMin + off)}:00` },
-  DestinationStationTime: { ArrivalTime: `${hhmm(nowMin + off + 35)}:00` },
+  StopTimes: [
+    { StationID: "1000", ArrivalTime: `${hhmm(nowMin + off)}:00`, DepartureTime: `${hhmm(nowMin + off)}:00` },
+    { StationID: "1040", ArrivalTime: `${hhmm(nowMin + off + 35)}:00`, DepartureTime: `${hhmm(nowMin + off + 35)}:00` },
+  ],
 }));
 
 const BUS_TAIPEI_STATION = [
@@ -99,7 +102,7 @@ globalThis.fetch = async (url) => {
     return json({ access_token: "test-token", expires_in: 3600 });
   }
   if (/Rail\/THSR\/Station/.test(u)) return json(THSR_STATIONS);
-  if (/Rail\/THSR\/DailyTimetable\/OD\/1000\/to\/1040\//.test(u)) return json(THSR_TRAINS);
+  if (/Rail\/THSR\/DailyTimetable\/Today/.test(u)) return json(THSR_TRAINS);
   if (/Rail\/THSR\/ODFare\/1000\/to\/1040/.test(u)) {
     return json([
       {
