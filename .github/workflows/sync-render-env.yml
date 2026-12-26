@@ -228,3 +228,44 @@ jobs:
             200) echo " ✓ MT5_SEED_SECRET 已同步,Render 會自動重新部署" ;;
             *)   echo "::error::同步失敗"; exit 1 ;;
           esac
+
+      - name: Copy TOWN_API_URL into Render
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          TOWN_API_URL: ${{ secrets.TOWN_API_URL }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${RENDER_API_KEY:-}" ]; then
+            echo "::warning::RENDER_API_KEY 沒設,跳過"
+            exit 0
+          fi
+          if [ -z "${TOWN_API_URL:-}" ]; then
+            echo "::warning::TOWN_API_URL 沒設,跳過"
+            exit 0
+          fi
+          if [ -z "${RENDER_SERVICE_ID:-}" ]; then
+            echo "::error::RENDER_SERVICE_ID repo variable 沒設"
+            exit 1
+          fi
+
+          payload=$(jq -n --arg v "$TOWN_API_URL" '{value:$v}')
+
+          # 同上,只用「單一 key」endpoint,避免整組 replace 洗掉其他 env var。
+          code=$(curl -sS -o /tmp/out5.json -w "%{http_code}" \
+            --max-time 60 \
+            -X PUT \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/env-vars/TOWN_API_URL" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Accept: application/json" \
+            -H "Content-Type: application/json" \
+            -d "$payload")
+
+          echo "HTTP ${code}"
+          jq -r '.envVar.key' /tmp/out5.json 2>/dev/null || echo "(no json body)"
+
+          case "$code" in
+            200) echo " ✓ TOWN_API_URL 已同步,Render 會自動重新部署" ;;
+            *)   echo "::error::同步失敗"; exit 1 ;;
+          esac
