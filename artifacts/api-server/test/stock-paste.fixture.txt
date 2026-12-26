@@ -1,0 +1,25 @@
+弄好了，設定包在 `/workspace/nanobot-ollama/`，你解壓後照三步跑就行。
+
+## 三步驟
+
+1. **裝模型**（會檢查 Ollama 有沒有在跑，然後 pull + 建立別名）
+   - Linux / macOS / Git Bash：`./setup-nanobot-ollama.sh`
+   - Windows PowerShell：`./setup-nanobot-ollama.ps1`
+   - 要連 Dolphin 一起裝：`WITH_DOLPHIN=1 ./setup-nanobot-ollama.sh`（PowerShell 用 `$env:WITH_DOLPHIN="1"`）
+
+2. **合併設定**：把 `nanobot-config.ollama.json` 的 `providers` / `modelPresets` / `agents.defaults` / `tools` 四塊併進 `~/.nanobot/config.json`。舊版 nanobot 沒有 `modelPresets` 沒關係，`agents.defaults.provider` + `model` 那組欄位照樣有效。
+
+3. **體檢**：`./test-toolcall.sh`，跑三項（繁中對話、工具呼叫、工具結果餵回去的收尾），全綠再進 nanobot 跑你的記事本考題。
+
+## 關鍵設計
+
+- **Modelfile 刻意不寫 TEMPLATE**，走模型原生 template。你之前為 Gemma 3 寫的客製 template 就是弄壞工具格式的元兇，這次完全不碰。
+- **`num_ctx 16384`**：Qwen2.5-7B Q4_K_M 約 4.7GB + 16K 的 KV cache，合計約 6GB，8GB VRAM 留有餘裕。32K（KV 約 1.8GB）也塞得下，但桌面環境容易吃緊。
+- **`contextWindowTokens` 設 16384 對齊 num_ctx**，否則 nanobot 以為還有空間、Ollama 卻偷偷截斷。
+- 別名模型叫 `nb-qwen25-coder-abl` 和 `nb-dolphin31`，設定檔已經指向它們。
+
+## 驗證狀態
+
+已檢查：兩個 shell 腳本 `bash -n` 語法通過、JSON 通過 `jq` 驗證、送給 Ollama 的 tool payload 組得出來。**未驗證**：`ps1` 語法（沙箱沒有 PowerShell）、以及實際 pull 和推論（沙箱沒有 GPU，也連不上你的機器）。
+
+另外提醒一次：Coder 版別用 `:7b-instruct-q8_0`（8.1GB），會直接爆你的 8GB VRAM。

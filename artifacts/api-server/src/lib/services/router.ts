@@ -1,7 +1,7 @@
 import { textMessage, quickReply, type LineMessage, type QuickItem } from "./flex";
 import { charactersCarousel, characterDetail } from "./characters";
 import { weatherEntry, weatherFor, locByKeyword } from "./weather";
-import { stockMenu, stockTrend, resolveStock } from "./stock";
+import { stockMenu, stockTrend, parseStockIntent, hasStockMenuIntent } from "./stock";
 import { musicMenu } from "./music";
 import { projectsMenu, projectResult } from "./projects";
 import { proteinGuide, proteinHowto, proteinAnalyze, looksLikeProteinSeq } from "./protein";
@@ -995,11 +995,13 @@ export async function routeMessage(
   }
 
   // 股票:認出具體標的 → 走勢圖;否則大盤快報 + 挑選
-  const stock = resolveStock(text);
-  if (stock && /股|台積|聯發|鴻海|台灣50|加權|大盤|\d{4}|走勢|股價|報價/i.test(text)) {
+  // 意圖先過 stock.ts 閘門(短訊息 + 明確語意):長文裡的裸數字
+  // (如設定文字的 num_ctx 16384)不再被誤判成代號(2026-12-27 修復)。
+  const stock = parseStockIntent(text);
+  if (stock) {
     return withMenu(await stockTrend(stock.sym, stock.name, stock.code));
   }
-  if (/股票|股價|報價|快報|大盤|加權|走勢/i.test(text)) {
+  if (hasStockMenuIntent(text)) {
     return withMenu(await stockMenu());
   }
 

@@ -788,6 +788,8 @@ function pickChips(): QuickItem[] {
 }
 
 // 把使用者輸入解析成代號:認名稱、4~6 位代號(自動補 .TW)
+// 注意:這是「解析器」不是「意圖判定」——它對任何含 4~6 位數字的文字都會認出代號,
+// router 要先過 parseStockIntent 的閘門才准用,不要再直接拿它判意圖。
 export function resolveStock(text: string): { sym: string; name: string; code: string } | undefined {
   const t = text.trim();
   const byName = [INDEX, ...ALL].find((s) => t.includes(s.name) || t.includes(s.code));
@@ -798,6 +800,67 @@ export function resolveStock(text: string): { sym: string; name: string; code: s
     return { sym: `${code}.TW`, name: code, code };
   }
   return undefined;
+}
+
+// ---- 股票意圖閘門(2026-12-27 修復)----
+// 使用者實測回報:貼了一大段 nanobot 設定包文字給 LINE 助手,裡面的
+// `num_ctx 16384` 被 resolveStock 當成股票代號,回了「找不到這檔的走勢資料
+// 請確認代號」卡片。跟 fx 的 AUD 誤判(9605343)同病:裸數字/子字串不該觸發意圖。
+// 股票查詢一律是短訊息,所以閘門先卡長度,再要求明確股票語意:
+//   已知標的:名稱出現在短訊息裡,或代號以「獨立詞」出現(前後不接英數字);
+//   未知代號:整則訊息扣掉代號、.TW/.TWO 後綴與股票關鍵字後不剩其他內容,
+//             也就是整段主要就是代號本身(如「2330」「9999 股價」)。
+// 長文、技術文字、交辦文字一律不觸發。
+export const STOCK_INTENT_MAX_LENGTH = 30;
+
+const STOCK_KEYWORDS_RE = /股票|股價|走勢|報價/g;
+
+// 代號/數字串要獨立成詞:前後不能接英文字母或數字,
+// 避免在 16384、478311827395832 這類數字串裡誤抓子字串。
+function standaloneIndex(text: string, token: string): number {
+  let from = 0;
+  for (;;) {
+    const i = text.indexOf(token, from);
+    if (i < 0) return -1;
+    const before = i === 0 ? "" : text[i - 1];
+    const after = text[i + token.length] ?? "";
+    if (!/[0-9A-Za-z]/.test(before) && !/[0-9A-Za-z]/.test(after)) return i;
+    from = i + 1;
+  }
+}
+
+// 股票意圖:回傳要查的標的;不是股票查詢回 undefined。
+export function parseStockIntent(
+  raw: string,
+): { sym: string; name: string; code: string } | undefined {
+  const t = raw.trim();
+  if (!t || t.length > STOCK_INTENT_MAX_LENGTH) return undefined;
+
+  const known = [INDEX, ...ALL];
+  const byName = known.find((s) => t.includes(s.name));
+  if (byName) return byName;
+  const byCode = known.find((s) => standaloneIndex(t, s.code) >= 0);
+  if (byCode) return byCode;
+
+  // 未知代號:找獨立的 4~6 位數字,且整則訊息扣掉它之後只剩股票關鍵字/標點
+  for (const digits of t.match(/\d{4,6}/g) ?? []) {
+    if (standaloneIndex(t, digits) < 0) continue;
+    const rest = t
+      .replace(digits, " ")
+      .replace(/\.(?:TW|TWO)/gi, " ")
+      .replace(STOCK_KEYWORDS_RE, " ")
+      .replace(/[\s,，。、:：;；!！?？「」『』（）()]/g, "");
+    if (rest === "") return { sym: `${digits}.TW`, name: digits, code: digits };
+  }
+  return undefined;
+}
+
+// 「股票/大盤」這類只開選單的意圖同樣只認短訊息,
+// 避免長文裡偶然出現「股價」等字眼就跳股票選單。
+export function hasStockMenuIntent(raw: string): boolean {
+  const t = raw.trim();
+  if (!t || t.length > STOCK_INTENT_MAX_LENGTH) return false;
+  return /股票|股價|報價|快報|大盤|加權|走勢/.test(t);
 }
 
 // Yahoo 近一個月收盤序列(大盤 / ETF,或站內查無時的後備)
