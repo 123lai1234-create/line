@@ -29,6 +29,12 @@ import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TE
 import { parseDrawIntent, hasDrawKeyword, drawReply, DRAW_GUIDE_TEXT } from "./draw";
 import { parseVideoIntent, hasVideoKeyword, videoReply, VIDEO_GUIDE_TEXT } from "./video";
 import { brainFallback } from "./brain";
+import {
+  parseAgentCommand,
+  isAgentBridgeEnabled,
+  isAgentBridgeOwner,
+  enqueueAgentTask,
+} from "./agent-bridge";
 
 // 主選單(兩層設計):交通各項(火車/捷運/YouBike/停車場/國道/航班/高鐵/公車/客運/問路)
 // 收成一顆「🚆 交通查詢」,點開才展開 TRANSPORT_MENU_ITEMS 子選單。
@@ -558,12 +564,41 @@ function isLifeMenuTrigger(t: string): boolean {
   return /^(生活|生活工具|生活查詢)$/.test(t);
 }
 
-export async function routeMessage(raw: string, ctx: RouteContext, userId?: string): Promise<LineMessage[]> {
+export async function routeMessage(
+  raw: string,
+  ctx: RouteContext,
+  userId?: string,
+  source: "text" | "voice" = "text",
+): Promise<LineMessage[]> {
   const text = raw.trim();
 
   if (isMenuTrigger(text)) return mainMenu(ctx.botName, ctx.websiteUrl);
   const styleCmd = menuStyleByText(text);
   if (styleCmd) return mainMenu(ctx.botName, ctx.websiteUrl, styleCmd);
+
+  // 交辦桌機智能體:「桌機：<指令>」開頭 → LINE 執行橋(services/agent-bridge.ts)。
+  // 只有版主本人能交辦(比照查行事曆的 owner 判斷);語音訊息經 STT 轉文字
+  // 後也走這裡,講「桌機,…」開頭同樣成立。智能體執行要幾分鐘起跳,
+  // 這裡只回「已交辦」,結果由桌機 client 回報後 push 回來。
+  const agentCmd = parseAgentCommand(text);
+  if (agentCmd !== null) {
+    if (!isAgentBridgeOwner(userId)) {
+      return withMenu([textMessage("叫桌機智能體做事是版主專屬功能 🙏 其他服務可以照常用下面的選單問我。")]);
+    }
+    if (!isAgentBridgeEnabled()) {
+      return withMenu([textMessage("桌機執行橋還沒完成設定，暫時不能交辦 🙏")]);
+    }
+    if (!agentCmd) {
+      return withMenu([textMessage("要交辦什麼事？在「桌機：」後面接著說，例如：桌機：打開記事本，把今天的待辦寫下來")]);
+    }
+    const task = enqueueAgentTask(agentCmd, source, userId as string);
+    const preview = agentCmd.length > 60 ? `${agentCmd.slice(0, 60)}…` : agentCmd;
+    return withMenu([
+      textMessage(
+        `收到，已交辦桌機智能體 ✅\n任務：${preview}\n（智能體做事比較慢，完成後我會把結果傳回來給你）\n任務編號：${task.id.slice(0, 8)}`,
+      ),
+    ]);
+  }
   if (isTransportMenuTrigger(text)) return transportMenu();
   if (isLifeMenuTrigger(text)) return lifeMenu();
   if (/關於我|about|作者|你是誰|自我介紹/i.test(text)) {

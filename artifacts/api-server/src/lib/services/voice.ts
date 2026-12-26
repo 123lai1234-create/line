@@ -122,5 +122,5 @@ export async function handleVoiceMessage(
   if (!stt.ok) {
     return [textMessage(stt.reason === "unreachable" ? VOICE_UNREACHABLE_TEXT : VOICE_UNCLEAR_TEXT)];
   }
-  return routeMessage(stt.text, ctx, userId);
+  return routeMessage(stt.text, ctx, userId, "voice");
 }

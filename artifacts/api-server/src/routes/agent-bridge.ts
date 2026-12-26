@@ -1,0 +1,112 @@
+import { Router, type IRouter, type Request } from "express";
+import { timingSafeEqual } from "node:crypto";
+import { pushMessages } from "../lib/line";
+import { textMessage } from "../lib/services/flex";
+import {
+  isAgentBridgeEnabled,
+  waitForAgentTask,
+  submitAgentTaskResult,
+  agentBridgeQueueStats,
+  type AgentTask,
+} from "../lib/services/agent-bridge";
+
+// LINE 執行橋的桌機 client 端點(2026-12-26):
+// 桌機智能體在 NAT 後面,雲端連不進去,改由桌機主動連出領任務:
+//   POST /api/agent-bridge/poll    長輪詢領任務(見 services/agent-bridge.ts)
+//   POST /api/agent-bridge/result  回報結果 → 這裡 push 回版主的 LINE
+//   GET  /api/agent-bridge/queue   佇列狀態(部署驗證用)
+// 驗證比照 garbage-seed.ts:header `x-bridge-key` 須等於 env
+// AGENT_BRIDGE_SECRET(timingSafeEqual);env 未設定一律 503、
+// 密鑰不符 401。密鑰值不進 repo(部署時在 Render env 設定)。
+//
+// 注意:交辦入口不在這裡——版主在 LINE 傳「桌機：…」由
+// router.ts 的 routeMessage 驗 owner 後 enqueue(見 agent-bridge.ts
+// service 的說明)。這裡三支端點全部是給桌機 client 用的。
+
+const MAX_WAIT_MS = 30_000;
+const DEFAULT_WAIT_MS = 25_000;
+const RESULT_PUSH_LIMIT = 4_800; // LINE 文字訊息上限 5000,留餘裕
+
+function bridgeAuthorized(req: Request): boolean {
+  const secret = process.env.AGENT_BRIDGE_SECRET?.trim();
+  if (!secret) return false;
+  const given = req.header("x-bridge-key");
+  if (!given) return false;
+  const a = Buffer.from(given.trim());
+  const b = Buffer.from(secret);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function requireBridge(req: Request, res: import("express").Response): boolean {
+  if (!isAgentBridgeEnabled()) {
+    res.status(503).json({ error: "agent bridge not configured" });
+    return false;
+  }
+  if (!bridgeAuthorized(req)) {
+    res.status(401).json({ error: "unauthorized" });
+    return false;
+  }
+  return true;
+}
+
+function publicTask(task: AgentTask): { id: string; text: string; source: string; createdAt: number } {
+  return { id: task.id, text: task.text, source: task.source, createdAt: task.createdAt };
+}
+
+function formatResultMessage(task: AgentTask): string {
+  const head = task.resultOk ? "🤖 桌機智能體回報" : "🤖 桌機智能體回報（任務失敗）";
+  const cmd = task.text.length > 80 ? `${task.text.slice(0, 80)}…` : task.text;
+  const body = `${head}\n指令：${cmd}\n結果：${task.resultText ?? ""}`;
+  return body.length > RESULT_PUSH_LIMIT ? `${body.slice(0, RESULT_PUSH_LIMIT)}…` : body;
+}
+
+const router: IRouter = Router();
+
+router.post("/agent-bridge/poll", async (req, res) => {
+  if (!requireBridge(req, res)) return;
+  const rawWait = (req.body as { waitMs?: unknown } | undefined)?.waitMs ?? req.query.waitMs;
+  const waitNum = typeof rawWait === "string" ? Number(rawWait) : rawWait;
+  const waitMs =
+    typeof waitNum === "number" && Number.isFinite(waitNum)
+      ? Math.min(Math.max(Math.trunc(waitNum), 0), MAX_WAIT_MS)
+      : DEFAULT_WAIT_MS;
+  // client 斷線就取消等待,不要讓 waiter 掛到 timeout。
+  const ac = new AbortController();
+  res.on("close", () => ac.abort());
+  const task = await waitForAgentTask(waitMs, ac.signal);
+  res.json({ task: task ? publicTask(task) : null });
+});
+
+router.post("/agent-bridge/result", async (req, res) => {
+  if (!requireBridge(req, res)) return;
+  const body = req.body as { taskId?: unknown; ok?: unknown; text?: unknown } | undefined;
+  const taskId = typeof body?.taskId === "string" ? body.taskId : "";
+  const ok = body?.ok === true;
+  const text = typeof body?.text === "string" ? body.text : "";
+  if (!taskId || !text) {
+    res.status(400).json({ error: "taskId and text are required" });
+    return;
+  }
+  const task = submitAgentTaskResult(taskId, ok, text);
+  if (!task) {
+    res.status(404).json({ error: "task not found or not claimed" });
+    return;
+  }
+  // 結果 push 回交辦者本人(task.userId 是 enqueue 時的版主 userId,
+  // 不是 client 能指定的欄位,避免 client 冒名推給別人)。
+  let pushed = false;
+  try {
+    pushed = await pushMessages(task.userId, [textMessage(formatResultMessage(task))]);
+  } catch (err) {
+    req.log?.error({ err, taskId }, "agent bridge result push failed");
+  }
+  req.log?.info({ taskId, ok, pushed }, "agent bridge result received");
+  res.json({ ok: true, pushed });
+});
+
+router.get("/agent-bridge/queue", (req, res) => {
+  if (!requireBridge(req, res)) return;
+  res.json(agentBridgeQueueStats());
+});
+
+export default router;

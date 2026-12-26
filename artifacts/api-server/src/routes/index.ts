@@ -13,6 +13,7 @@ import townRouter from "./town";
 import boardsRouter from "./boards";
 import railRouter from "./rail";
 import garbageSeedRouter from "./garbage-seed";
+import agentBridgeRouter from "./agent-bridge";
 
 const router: IRouter = Router();
 
@@ -30,5 +31,6 @@ router.use(townRouter);
 router.use(boardsRouter);
 router.use(railRouter);
 router.use(garbageSeedRouter);
+router.use(agentBridgeRouter);
 
 export default router;

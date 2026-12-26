@@ -1,0 +1,219 @@
+// LINE 執行橋(services/agent-bridge.ts + routes/agent-bridge.ts +
+// router.ts 交辦入口)的測試:  node --test test/agent-bridge.test.mjs
+// 重點:
+//  - 交辦入口只認版主本人(OWNER_LINE_USER_ID);非版主 → 婉拒且不入列。
+//  - 「桌機：」前綴解析(含語音 STT 常見的逗號/頓號分隔)。
+//  - 桌機端點驗 x-bridge-key(缺/錯 → 401;env 未設定 → 503 由
+//    isAgentBridgeEnabled 判斷,本檔有設定故走 401 路徑)。
+//  - poll 長輪詢:沒任務回 null、有新任務被喚醒;result 回報後
+//    route 層把結果 push 給版主(全域 fetch stub 攔 api.line.me 驗證,
+//    不打真 LINE)。任務只能回報一次(第二次 → 404)。
+import test, { before, after } from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import fs from "node:fs/promises";
+import express from "express";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+
+process.env.NODE_ENV = "production"; // 讓 lib/logger 不要啟 pino-pretty transport
+process.env.AGENT_BRIDGE_SECRET = ["test", "bridge", "secret"].join("-");
+process.env.OWNER_LINE_USER_ID = "U_OWNER_TEST";
+process.env.LINE_CHANNEL_ACCESS_TOKEN = "test-line-token";
+delete process.env.DATABASE_URL;
+delete process.env.BRAIN_URL;
+delete process.env.BRAIN_SECRET;
+
+const OWNER = "U_OWNER_TEST";
+const OTHER = "U_SOMEONE_ELSE";
+const KEY = "test-bridge-secret";
+
+// ── fetch stub:只攔 LINE API(push),其餘放行給真的 fetch ──────────
+const realFetch = globalThis.fetch;
+const pushCalls = [];
+globalThis.fetch = async (url, init) => {
+  const u = String(url);
+  if (u.startsWith("https://api.line.me/")) {
+    pushCalls.push({ url: u, body: JSON.parse(init?.body ?? "{}") });
+    return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+  return realFetch(url, init);
+};
+
+const artifactDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const bundlePath = path.join(artifactDir, `.agent-bridge-test-${process.pid}.mjs`);
+await build({
+  stdin: {
+    contents:
+      'export { default } from "./src/routes/agent-bridge.ts";\n' +
+      'export * from "./src/lib/services/agent-bridge.ts";\n' +
+      'export { routeMessage } from "./src/lib/services/router.ts";',
+    resolveDir: artifactDir,
+    loader: "ts",
+  },
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  outfile: bundlePath,
+  // pino 不能 bundle(CJS dynamic require 會炸,正式 build 用
+  // esbuild-plugin-pino 處理);測試改 external,從 node_modules 載真品。
+  external: ["express", "drizzle-orm", "@workspace/db", "pino", "pino-http", "thread-stream"],
+  logLevel: "silent",
+});
+const mod = await import(pathToFileURL(bundlePath).href);
+const bridgeRouter = mod.default;
+const { routeMessage, parseAgentCommand, resetAgentBridgeState } = mod;
+
+const CTX = { botName: "測試機器人", introMessage: "intro", websiteUrl: "https://example.com" };
+
+let server;
+let base;
+before(async () => {
+  const app = express();
+  app.use(express.json({ limit: "16mb" }));
+  app.use("/api", bridgeRouter);
+  await new Promise((resolve) => {
+    server = app.listen(0, "127.0.0.1", resolve);
+  });
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(async () => {
+  server?.close();
+  globalThis.fetch = realFetch;
+  await fs.rm(bundlePath, { force: true });
+});
+
+async function post(pathname, body, key) {
+  const headers = { "content-type": "application/json" };
+  if (key !== undefined) headers["x-bridge-key"] = key;
+  return realFetch(`${base}${pathname}`, { method: "POST", headers, body: JSON.stringify(body ?? {}) });
+}
+
+function replyText(msgs) {
+  return (msgs ?? []).map((m) => m.text ?? "").join("\n");
+}
+
+test("parseAgentCommand:前綴變體與非指令", () => {
+  assert.equal(parseAgentCommand("桌機：打開記事本"), "打開記事本");
+  assert.equal(parseAgentCommand("桌機:打開記事本"), "打開記事本");
+  assert.equal(parseAgentCommand("桌機，打開記事本"), "打開記事本");
+  assert.equal(parseAgentCommand("桌機、打開記事本"), "打開記事本");
+  assert.equal(parseAgentCommand("桌機 打開記事本"), "打開記事本");
+  assert.equal(parseAgentCommand("@桌機 打開記事本"), "打開記事本");
+  assert.equal(parseAgentCommand("桌機："), "");
+  assert.equal(parseAgentCommand("今天天氣如何"), null);
+  assert.equal(parseAgentCommand("桌上型電腦多少錢"), null);
+});
+
+test("poll 驗證:沒帶密鑰 → 401;密鑰錯 → 401", async () => {
+  resetAgentBridgeState();
+  assert.equal((await post("/api/agent-bridge/poll", { waitMs: 0 })).status, 401);
+  assert.equal((await post("/api/agent-bridge/poll", { waitMs: 0 }, "wrong-key")).status, 401);
+});
+
+test("poll:沒任務 + waitMs=0 → task null", async () => {
+  resetAgentBridgeState();
+  const res = await post("/api/agent-bridge/poll", { waitMs: 0 }, KEY);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).task, null);
+});
+
+test("版主交辦 → 入列;poll 領得到(source=text)", async () => {
+  resetAgentBridgeState();
+  const msgs = await routeMessage("桌機：打開記事本，把今天待辦寫下來", CTX, OWNER);
+  assert.match(replyText(msgs), /已交辦桌機智能體/);
+  const res = await post("/api/agent-bridge/poll", { waitMs: 0 }, KEY);
+  const { task } = await res.json();
+  assert.ok(task);
+  assert.equal(task.text, "打開記事本，把今天待辦寫下來");
+  assert.equal(task.source, "text");
+});
+
+test("非版主交辦 → 婉拒且不入列", async () => {
+  resetAgentBridgeState();
+  const msgs = await routeMessage("桌機：幫我做壞事", CTX, OTHER);
+  assert.match(replyText(msgs), /版主專屬功能/);
+  const res = await post("/api/agent-bridge/poll", { waitMs: 0 }, KEY);
+  assert.equal((await res.json()).task, null);
+});
+
+test("沒登入身分(userId 缺)交辦 → 婉拒", async () => {
+  resetAgentBridgeState();
+  const msgs = await routeMessage("桌機：做點事", CTX, undefined);
+  assert.match(replyText(msgs), /版主專屬功能/);
+});
+
+test("版主只打「桌機：」沒內容 → 用法提示、不入列", async () => {
+  resetAgentBridgeState();
+  const msgs = await routeMessage("桌機：", CTX, OWNER);
+  assert.match(replyText(msgs), /要交辦什麼事/);
+  const res = await post("/api/agent-bridge/poll", { waitMs: 0 }, KEY);
+  assert.equal((await res.json()).task, null);
+});
+
+test("語音來源交辦:source=voice、逗號分隔也通", async () => {
+  resetAgentBridgeState();
+  const msgs = await routeMessage("桌機，幫我把桌面整理一下", CTX, OWNER, "voice");
+  assert.match(replyText(msgs), /已交辦桌機智能體/);
+  const res = await post("/api/agent-bridge/poll", { waitMs: 0 }, KEY);
+  const { task } = await res.json();
+  assert.equal(task.source, "voice");
+  assert.equal(task.text, "幫我把桌面整理一下");
+});
+
+test("長輪詢:先 poll 掛著,交辦進來被喚醒", async () => {
+  resetAgentBridgeState();
+  const pollPromise = post("/api/agent-bridge/poll", { waitMs: 5000 }, KEY);
+  await new Promise((r) => setTimeout(r, 150));
+  await routeMessage("桌機：算一下 1 加到 100", CTX, OWNER);
+  const res = await pollPromise;
+  assert.equal(res.status, 200);
+  const { task } = await res.json();
+  assert.ok(task);
+  assert.equal(task.text, "算一下 1 加到 100");
+});
+
+test("result 回報 → push 給版主;重複回報 → 404", async () => {
+  resetAgentBridgeState();
+  pushCalls.length = 0;
+  await routeMessage("桌機：打開記事本", CTX, OWNER);
+  const pollRes = await post("/api/agent-bridge/poll", { waitMs: 0 }, KEY);
+  const { task } = await pollRes.json();
+  assert.ok(task);
+
+  const res = await post("/api/agent-bridge/result", { taskId: task.id, ok: true, text: "做好了，檔案存在桌面" }, KEY);
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.ok, true);
+  assert.equal(data.pushed, true);
+
+  assert.equal(pushCalls.length, 1);
+  assert.equal(pushCalls[0].url, "https://api.line.me/v2/bot/message/push");
+  assert.equal(pushCalls[0].body.to, OWNER);
+  const pushedText = pushCalls[0].body.messages[0].text;
+  assert.match(pushedText, /桌機智能體回報/);
+  assert.match(pushedText, /做好了，檔案存在桌面/);
+
+  const again = await post("/api/agent-bridge/result", { taskId: task.id, ok: true, text: "又回報一次" }, KEY);
+  assert.equal(again.status, 404);
+});
+
+test("result 驗證:不存在的 taskId → 404;缺 text → 400;沒密鑰 → 401", async () => {
+  resetAgentBridgeState();
+  assert.equal((await post("/api/agent-bridge/result", { taskId: "nope", ok: true, text: "x" }, KEY)).status, 404);
+  assert.equal((await post("/api/agent-bridge/result", { taskId: "nope", ok: true }, KEY)).status, 400);
+  assert.equal((await post("/api/agent-bridge/result", { taskId: "nope", ok: true, text: "x" })).status, 401);
+});
+
+test("queue 端點:回 pending/claimed 數字", async () => {
+  resetAgentBridgeState();
+  await routeMessage("桌機：任務一", CTX, OWNER);
+  await routeMessage("桌機：任務二", CTX, OWNER);
+  const res = await realFetch(`${base}/api/agent-bridge/queue`, { headers: { "x-bridge-key": KEY } });
+  assert.equal(res.status, 200);
+  const stats = await res.json();
+  assert.equal(stats.pending, 2);
+  assert.equal(stats.claimed, 0);
+  const noKey = await realFetch(`${base}/api/agent-bridge/queue`);
+  assert.equal(noKey.status, 401);
+});
