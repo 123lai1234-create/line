@@ -71,6 +71,26 @@ test("意圖:不搶其他句型", () => {
   assert.equal(svc.hasFxKeyword("我想去美國玩"), false);
 });
 
+test("意圖:英文單字裡的幣別代碼不算(2026-12-27 真實誤判回歸)", () => {
+  // 使用者貼插件清單給 LINE 助手,舊版把「Audio」誤認成澳幣 AUD、
+  // 再抓清單第一個數字 2026,回了「2,026 AUD ≈ 台幣」的換算。
+  const pasted =
+    "Insanity Samples Odeon Chamber Strings Plugin Alliance／Lindell 群（含 Kirchhoff-EQ v1.6.2） Solid State Logic Native（Bus Compressor 2、Channel Strip 2、Fusion） Sonnox Oxford 全套 Softube 全家桶 DMG Audio All Plugins Zynaptiq Plugin Bundle 2025-01（PITCHMAP、UNVEIL） Relab LX480 Complete v3.1.0.1 u-he Zebra 2 v2.9.3 Native Instruments Choir Omnia v1.2.0 ProjectSAM True Strike 1 v2.1 Steinberg Dorico Pro 5.1.20 幫我找那個以上清單的那個black in 然後幫我就是先存在百度網盤內然後再幫我安裝";
+  assert.equal(svc.hasFxKeyword(pasted), false);
+  assert.equal(svc.parseFxIntent(pasted), null);
+  assert.equal(svc.containsAlias("DMG Audio All Plugins", "AUD"), false);
+  assert.equal(svc.containsAlias("Triumph Audio Ghost Cello", "AUD"), false);
+});
+
+test("意圖:獨立出現的英文幣別代碼照常認得", () => {
+  assert.equal(svc.containsAlias("100 AUD 換台幣", "AUD"), true);
+  const i = svc.parseFxIntent("100 AUD 換台幣");
+  assert.equal(i?.kind, "convert");
+  assert.equal(i?.amount, 100);
+  assert.equal(i?.from?.code, "AUD");
+  assert.equal(svc.parseFxIntent("美金100")?.kind, "convert");
+});
+
 test("回覆:總覽含主要幣別與台幣價", async () => {
   const msgs = await svc.fxReply({ kind: "overview" });
   const text = msgs[0].text;

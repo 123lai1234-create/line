@@ -54,10 +54,50 @@ const TWD_DEF: CurrencyDef = { code: "TWD", name: "台幣", flag: "🇹🇼", al
 /** 總覽顯示的主要幣別(順序即顯示順序)。 */
 const OVERVIEW_CODES = ["USD", "JPY", "EUR", "CNY", "HKD", "KRW"];
 
+const isLatinAlias = (a: string) => /^[A-Za-z]+$/.test(a);
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * 別名是否在文字中以「獨立詞」出現。中文別名用子字串比對即可;
+ * 英文字母別名(USD/AUD/EUR…)必須卡單字邊界——曾經出過的真 bug:
+ * 使用者貼了一長串插件清單,裡面的「Audio」被子字串比對誤認成
+ * 澳幣 AUD,再加上清單裡的數字 2026,被誤判成「2026 澳幣換台幣」。
+ */
+export function containsAlias(text: string, alias: string): boolean {
+  if (!isLatinAlias(alias)) return text.includes(alias);
+  const re = new RegExp(`(^|[^A-Za-z])${escapeRegExp(alias)}(?![A-Za-z])`, "i");
+  return re.test(text);
+}
+
+/** 別名在文字中第一次出現的位置(找不到回 -1),規則同 containsAlias。 */
+export function aliasIndex(text: string, alias: string): number {
+  if (!isLatinAlias(alias)) return text.indexOf(alias);
+  const re = new RegExp(`(^|[^A-Za-z])${escapeRegExp(alias)}(?![A-Za-z])`, "i");
+  const m = re.exec(text);
+  if (!m) return -1;
+  return m.index + m[0].length - alias.length;
+}
+
+/** 把別名從文字中抹掉(解析金額前用),英文字母別名同樣卡單字邊界,不誤傷 Audio 這種詞。 */
+function stripAliases(text: string, aliases: string[]): string {
+  let out = text;
+  for (const a of aliases) {
+    if (isLatinAlias(a)) {
+      out = out.replace(new RegExp(`(^|[^A-Za-z])${escapeRegExp(a)}(?![A-Za-z])`, "gi"), "$1 ");
+    } else {
+      out = out.split(a).join(" ");
+    }
+  }
+  return out;
+}
+
 function findCurrency(text: string): CurrencyDef | undefined {
   // 長別名優先,避免「新加坡幣」被「新幣」之類的短詞搶先誤判(順序本身已大致由長到短排)
   const sorted = [...CURRENCIES].sort((a, b) => Math.max(...b.aliases.map((x) => x.length)) - Math.max(...a.aliases.map((x) => x.length)));
-  return sorted.find((c) => c.aliases.some((a) => text.toUpperCase().includes(a.toUpperCase())));
+  return sorted.find((c) => c.aliases.some((a) => containsAlias(text, a)));
 }
 
 function isTwdMention(text: string): boolean {
@@ -104,14 +144,14 @@ export function parseFxIntent(raw: string): FxIntent | null {
   const cur = findCurrency(text);
   if (!cur) return { kind: "overview" };
 
-  const amount = parseAmount(text.replace(new RegExp(cur.aliases.join("|"), "gi"), " "));
+  const amount = parseAmount(stripAliases(text, cur.aliases));
   const twd = isTwdMention(text);
   const wantsConvert = /換|兌|多少台幣|多少錢/.test(text) || amount !== null;
 
   if (wantsConvert) {
     // 「台幣換日幣」:台幣出現在幣別名之前,或句中有「台幣換」
     const twdIdx = text.search(/台幣|新台幣/);
-    const curIdx = Math.min(...cur.aliases.map((a) => text.toUpperCase().indexOf(a.toUpperCase())).filter((i) => i >= 0));
+    const curIdx = Math.min(...cur.aliases.map((a) => aliasIndex(text, a)).filter((i) => i >= 0));
     if (twd && twdIdx >= 0 && twdIdx < curIdx) {
       return { kind: "convert", amount: amount ?? 1000, from: TWD_DEF, to: cur };
     }
