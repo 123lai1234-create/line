@@ -591,7 +591,7 @@ export async function routeMessage(
     if (!agentCmd) {
       return withMenu([textMessage("要交辦什麼事？在「桌機：」後面接著說，例如：桌機：打開記事本，把今天的待辦寫下來")]);
     }
-    const task = enqueueAgentTask(agentCmd, source, userId as string);
+    const task = await enqueueAgentTask(agentCmd, source, userId as string);
     const preview = agentCmd.length > 60 ? `${agentCmd.slice(0, 60)}…` : agentCmd;
     return withMenu([
       textMessage(

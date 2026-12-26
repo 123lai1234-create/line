@@ -87,7 +87,7 @@ router.post("/agent-bridge/result", async (req, res) => {
     res.status(400).json({ error: "taskId and text are required" });
     return;
   }
-  const task = submitAgentTaskResult(taskId, ok, text);
+  const task = await submitAgentTaskResult(taskId, ok, text);
   if (!task) {
     res.status(404).json({ error: "task not found or not claimed" });
     return;
@@ -104,9 +104,9 @@ router.post("/agent-bridge/result", async (req, res) => {
   res.json({ ok: true, pushed });
 });
 
-router.get("/agent-bridge/queue", (req, res) => {
+router.get("/agent-bridge/queue", async (req, res) => {
   if (!requireBridge(req, res)) return;
-  res.json(agentBridgeQueueStats());
+  res.json(await agentBridgeQueueStats());
 });
 
 export default router;

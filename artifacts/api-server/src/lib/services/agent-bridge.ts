@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
 
 // ════════════════════════════════════════════════════════════════════════
 // LINE 執行橋 — 版主在 LINE 下指令,桌機的本地智能體(nanobot)去做,
@@ -17,6 +18,16 @@ import { randomUUID } from "node:crypto";
 //      pushMessages 給版主本人(lib/line 只准 route 層 import,
 //      service 層不碰,比照 voice.ts 的分工)。
 //
+// 佇列儲存(2026-12-26 改版):任務存進 DB 的 agent_bridge_tasks 表
+// (Postgres,重啟不遺失)。DB 機制比照 user-locations.ts /
+// garbage-seed.ts:@workspace/db 在 DATABASE_URL 未設定時會於載入期
+// throw,所以用動態 import 把爆炸點推遲,建表走 CREATE TABLE IF NOT
+// EXISTS 懶建表。DB 不可用(本機/測試沒設 DATABASE_URL、或查詢失敗)
+// 時退回程序內 in-memory 佇列(best-effort 備援,語意相同、重啟會
+// 遺失)——正式環境有 DB 就全走 DB。
+// claim 用單句 UPDATE ... WHERE id = (SELECT ... FOR UPDATE SKIP
+// LOCKED) 原子領取,兩個 client 同時 poll 不會領到同一件。
+//
 // 安全:
 //   - 交辦入口只認版主本人:userId 必須 === env OWNER_LINE_USER_ID
 //     (沿用 calendar.ts isCalendarOwner / brain.ts 的同一條判斷;
@@ -25,13 +36,11 @@ import { randomUUID } from "node:crypto";
 //     env AGENT_BRIDGE_SECRET,timingSafeEqual 在 route 層做,
 //     比照 garbage-seed.ts)。env 沒設定 → isAgentBridgeEnabled()
 //     為 false,route 一律 503、router 不接交辦。
-//   - 任務只存 in-memory(比照 brain.ts 的對話上下文):程序重啟
-//     未完成的任務就消失,版主會收到交辦回覆但等不到結果——
-//     v1 接受這個限制,之後要跨重啟保留再搬 DB。
 //
 // 需要的環境變數(缺任一 → 功能自動停用,不影響 bot 其他功能):
 //   AGENT_BRIDGE_SECRET   桌機 client 與後端共用密鑰
 //   OWNER_LINE_USER_ID    版主本人的 LINE user ID(既有設定)
+//   DATABASE_URL          佇列持久化用(既有設定;沒設退回 in-memory)
 // 設定方式見 ~/workspace/line-bridge/REPORT.md 的部署清單。
 // ════════════════════════════════════════════════════════════════════════
 
@@ -74,24 +83,226 @@ export interface AgentTask {
 
 const MAX_TASK_TEXT = 2_000; // 交辦內容上限(字元),超過截斷
 const MAX_RESULT_TEXT = 10_000; // 回報結果保存上限(字元),超過截斷
-const TASK_TTL_MS = 2 * 60 * 60_000; // pending 超過 2 小時沒被領走 → expired
-const CLAIM_STALE_MS = 45 * 60_000; // claimed 超過 45 分鐘沒回報 → 視為 client 死了,重新排隊(記事本考試實測約 21 分鐘,留足餘裕)
-const MAX_TASKS = 200; // 佇列總量上限,超過先清過期/完成的舊任務
-
-const tasks = new Map<string, AgentTask>();
-type Waiter = {
-  resolve: (task: AgentTask | null) => void;
-  timer: ReturnType<typeof setTimeout>;
-  onAbort?: () => void;
-  signal?: AbortSignal;
-};
-const waiters = new Set<Waiter>();
+const TASK_TTL_MS = 2 * 60 * 60_000; // pending 超過 2 小時沒被領走 → 不再發放(expired)
+const CLAIM_STALE_MS = 45 * 60_000; // claimed 超過 45 分鐘沒回報 → 視為 client 死了,可被重新領取(記事本考試實測約 21 分鐘,留足餘裕)
+const MAX_TASKS = 200; // in-memory 備援佇列的總量上限(DB 模式改用保留期清理,見 FINISHED_RETENTION_MS)
+const FINISHED_RETENTION_MS = 7 * 24 * 60 * 60_000; // DB 模式:done/failed 超過 7 天的列在 enqueue 時順手刪掉
+const WAITER_RECHECK_MS = 3_000; // 長輪詢等待期間重查佇列的間隔(涵蓋跨 process 入列與重啟後遺留任務)
 
 function bridgeLog(fields: Record<string, unknown>): void {
   // services 層不 import pino logger(esbuild 打包會壞),比照 tdx.ts 用
   // console.warn 打一行 JSON。
   console.warn(JSON.stringify({ scope: "agent-bridge", ...fields }));
 }
+
+// ────────────────────────────────────────────────────────────────────
+// DB 層(比照 user-locations.ts:動態 import + 懶建表)
+// ────────────────────────────────────────────────────────────────────
+
+type DbModule = typeof import("@workspace/db");
+type Db = DbModule["db"];
+
+let dbModulePromise: Promise<DbModule | null> | null = null;
+function loadDbModule(): Promise<DbModule | null> {
+  if (!dbModulePromise) {
+    dbModulePromise = import("@workspace/db").catch(() => null);
+  }
+  return dbModulePromise;
+}
+
+let ensurePromise: Promise<void> | null = null;
+async function ensureTable(db: Db): Promise<void> {
+  if (!ensurePromise) {
+    ensurePromise = (async () => {
+      await db.execute(
+        sql`CREATE TABLE IF NOT EXISTS agent_bridge_tasks (
+          id text PRIMARY KEY,
+          user_id text NOT NULL,
+          text text NOT NULL,
+          source text NOT NULL,
+          status text NOT NULL DEFAULT 'pending',
+          result text,
+          result_ok boolean,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          claimed_at timestamptz,
+          completed_at timestamptz
+        )`,
+      );
+      await db.execute(
+        sql`CREATE INDEX IF NOT EXISTS agent_bridge_tasks_status_created_idx
+            ON agent_bridge_tasks (status, created_at)`,
+      );
+    })().catch((err: unknown) => {
+      // 建表失敗不要永久快取,下次再試。
+      ensurePromise = null;
+      throw err;
+    });
+  }
+  return ensurePromise;
+}
+
+interface AgentTaskRow {
+  id: string;
+  user_id: string;
+  text: string;
+  source: string;
+  status: string;
+  result: string | null;
+  result_ok: boolean | null;
+  created_at: string | Date;
+  claimed_at: string | Date | null;
+  completed_at: string | Date | null;
+}
+
+function rowsOf(result: unknown): AgentTaskRow[] {
+  return (result as { rows?: AgentTaskRow[] }).rows ?? [];
+}
+
+function rowToTask(row: AgentTaskRow): AgentTask {
+  const task: AgentTask = {
+    id: row.id,
+    text: row.text,
+    source: row.source as AgentTaskSource,
+    userId: row.user_id,
+    status: row.status as AgentTaskStatus,
+    createdAt: new Date(row.created_at).getTime(),
+  };
+  if (row.claimed_at) task.claimedAt = new Date(row.claimed_at).getTime();
+  if (row.completed_at) task.finishedAt = new Date(row.completed_at).getTime();
+  if (row.result != null) task.resultText = row.result;
+  if (row.result_ok != null) task.resultOk = row.result_ok;
+  return task;
+}
+
+/**
+ * 跑一段 DB 操作:DB 模組載不到 → 回 undefined(呼叫端退回 in-memory);
+ * 查詢出錯 → 記 log 後回 undefined(同上)。undefined 是「DB 不可用」
+ * 的哨兵值,與「查到了、結果是 null/空」嚴格區分。
+ */
+async function withDb<T>(op: string, fn: (db: Db) => Promise<T>): Promise<T | undefined> {
+  const mod = await loadDbModule();
+  if (!mod) return undefined;
+  try {
+    await ensureTable(mod.db);
+    return await fn(mod.db);
+  } catch (err) {
+    bridgeLog({ event: "db_fallback", op, err: String(err) });
+    return undefined;
+  }
+}
+
+const TASK_COLUMNS = sql`id, user_id, text, source, status, result, result_ok, created_at, claimed_at, completed_at`;
+
+async function enqueueTaskDb(task: AgentTask): Promise<AgentTask | undefined> {
+  return withDb("enqueue", async (db) => {
+    // 順手清掉放太久的已完成/失敗舊列,避免表無限長大。
+    await db.execute(sql`
+      DELETE FROM agent_bridge_tasks
+      WHERE status IN ('done', 'failed')
+        AND completed_at < ${new Date(Date.now() - FINISHED_RETENTION_MS).toISOString()}
+    `);
+    const res = await db.execute(sql`
+      INSERT INTO agent_bridge_tasks (id, user_id, text, source, status, created_at)
+      VALUES (${task.id}, ${task.userId}, ${task.text}, ${task.source}, 'pending',
+              ${new Date(task.createdAt).toISOString()})
+      RETURNING ${TASK_COLUMNS}
+    `);
+    const row = rowsOf(res)[0];
+    return row ? rowToTask(row) : task;
+  });
+}
+
+async function claimTaskDb(): Promise<AgentTask | null | undefined> {
+  return withDb("claim", async (db) => {
+    const now = Date.now();
+    // 單句原子領取:候選 = 未過期的 pending + 超過 45 分鐘沒回報的
+    // claimed(視為 client 已死,可重領);FOR UPDATE SKIP LOCKED 讓
+    // 併發的 poll 各領各的、不會雙領。prev_status 用來分辨重領。
+    const res = await db.execute(sql`
+      WITH candidate AS (
+        SELECT id, status AS prev_status
+        FROM agent_bridge_tasks
+        WHERE (status = 'pending' AND created_at > ${new Date(now - TASK_TTL_MS).toISOString()})
+           OR (status = 'claimed' AND claimed_at < ${new Date(now - CLAIM_STALE_MS).toISOString()})
+        ORDER BY created_at ASC
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+      )
+      UPDATE agent_bridge_tasks t
+      SET status = 'claimed', claimed_at = now()
+      FROM candidate c
+      WHERE t.id = c.id
+      RETURNING t.id, t.user_id, t.text, t.source, t.status, t.result,
+                t.result_ok, t.created_at, t.claimed_at, t.completed_at,
+                c.prev_status
+    `);
+    const row = rowsOf(res)[0] as (AgentTaskRow & { prev_status?: string }) | undefined;
+    if (!row) return null;
+    if (row.prev_status === "claimed") {
+      bridgeLog({ event: "task_requeued", taskId: row.id });
+    }
+    return rowToTask(row);
+  });
+}
+
+async function submitResultDb(
+  taskId: string,
+  ok: boolean,
+  resultText: string,
+): Promise<AgentTask | null | undefined> {
+  return withDb("submit_result", async (db) => {
+    // WHERE status='claimed' 是防重複回報的關卡:不是 claimed 就
+    // 更新不到任何列 → 回 null(呼叫端回 404)。
+    const res = await db.execute(sql`
+      UPDATE agent_bridge_tasks
+      SET status = ${ok ? "done" : "failed"},
+          result = ${resultText},
+          result_ok = ${ok},
+          completed_at = now()
+      WHERE id = ${taskId} AND status = 'claimed'
+      RETURNING ${TASK_COLUMNS}
+    `);
+    const row = rowsOf(res)[0];
+    return row ? rowToTask(row) : null;
+  });
+}
+
+async function getTaskDb(taskId: string): Promise<AgentTask | null | undefined> {
+  return withDb("get", async (db) => {
+    const res = await db.execute(sql`
+      SELECT ${TASK_COLUMNS} FROM agent_bridge_tasks WHERE id = ${taskId} LIMIT 1
+    `);
+    const row = rowsOf(res)[0];
+    return row ? rowToTask(row) : null;
+  });
+}
+
+async function queueStatsDb(): Promise<{ pending: number; claimed: number; total: number } | undefined> {
+  return withDb("stats", async (db) => {
+    const res = await db.execute(sql`
+      SELECT
+        COUNT(*) FILTER (
+          WHERE status = 'pending'
+            AND created_at > ${new Date(Date.now() - TASK_TTL_MS).toISOString()}
+        )::int AS pending,
+        COUNT(*) FILTER (WHERE status = 'claimed')::int AS claimed,
+        COUNT(*)::int AS total
+      FROM agent_bridge_tasks
+    `);
+    const row = (res as { rows?: Record<string, number>[] }).rows?.[0];
+    return {
+      pending: row?.pending ?? 0,
+      claimed: row?.claimed ?? 0,
+      total: row?.total ?? 0,
+    };
+  });
+}
+
+// ────────────────────────────────────────────────────────────────────
+// in-memory 備援(DB 不可用時;語意與 DB 版相同,只是重啟會遺失)
+// ────────────────────────────────────────────────────────────────────
+
+const tasks = new Map<string, AgentTask>();
 
 function cleanup(now: number): void {
   for (const t of tasks.values()) {
@@ -127,25 +338,13 @@ function requeueStaleClaims(now: number): void {
   }
 }
 
-export function enqueueAgentTask(text: string, source: AgentTaskSource, userId: string): AgentTask {
-  const now = Date.now();
-  cleanup(now);
-  const task: AgentTask = {
-    id: randomUUID(),
-    text: text.slice(0, MAX_TASK_TEXT),
-    source,
-    userId,
-    status: "pending",
-    createdAt: now,
-  };
+function enqueueTaskMemory(task: AgentTask): AgentTask {
+  cleanup(Date.now());
   tasks.set(task.id, task);
-  bridgeLog({ event: "task_enqueued", taskId: task.id, source, len: task.text.length });
-  wakeWaiter();
   return task;
 }
 
-/** 領走最舊的一件 pending 任務(標記 claimed);沒有回 null。 */
-export function claimAgentTask(): AgentTask | null {
+function claimTaskMemory(): AgentTask | null {
   const now = Date.now();
   cleanup(now);
   requeueStaleClaims(now);
@@ -157,68 +356,20 @@ export function claimAgentTask(): AgentTask | null {
   if (!oldest) return null;
   oldest.status = "claimed";
   oldest.claimedAt = now;
-  bridgeLog({ event: "task_claimed", taskId: oldest.id });
   return oldest;
 }
 
-function wakeWaiter(): void {
-  const waiter = waiters.values().next().value as Waiter | undefined;
-  if (!waiter) return;
-  waiters.delete(waiter);
-  clearTimeout(waiter.timer);
-  if (waiter.signal && waiter.onAbort) waiter.signal.removeEventListener("abort", waiter.onAbort);
-  waiter.resolve(claimAgentTask());
-}
-
-/**
- * 長輪詢:有任務立刻 claim 回傳;沒有就等到有新任務進來或 timeoutMs
- * 到期(回 null)。signal abort(client 斷線)時也回 null 並清掉 waiter。
- */
-export function waitForAgentTask(timeoutMs: number, signal?: AbortSignal): Promise<AgentTask | null> {
-  const immediate = claimAgentTask();
-  if (immediate) return Promise.resolve(immediate);
-  if (timeoutMs <= 0) return Promise.resolve(null);
-  if (signal?.aborted) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const waiter: Waiter = {
-      resolve,
-      signal,
-      timer: setTimeout(() => {
-        waiters.delete(waiter);
-        if (signal && waiter.onAbort) signal.removeEventListener("abort", waiter.onAbort);
-        resolve(claimAgentTask());
-      }, timeoutMs),
-    };
-    waiter.onAbort = () => {
-      waiters.delete(waiter);
-      clearTimeout(waiter.timer);
-      resolve(null);
-    };
-    if (signal) signal.addEventListener("abort", waiter.onAbort, { once: true });
-    waiters.add(waiter);
-  });
-}
-
-/**
- * 回報任務結果:只有 claimed 狀態能回報(防重複回報/回報別人的任務)。
- * 成功回傳任務(呼叫端據此 push 給 task.userId),失敗回 null。
- */
-export function submitAgentTaskResult(taskId: string, ok: boolean, resultText: string): AgentTask | null {
+function submitResultMemory(taskId: string, ok: boolean, resultText: string): AgentTask | null {
   const task = tasks.get(taskId);
   if (!task || task.status !== "claimed") return null;
   task.status = ok ? "done" : "failed";
   task.resultOk = ok;
-  task.resultText = resultText.slice(0, MAX_RESULT_TEXT);
+  task.resultText = resultText;
   task.finishedAt = Date.now();
-  bridgeLog({ event: "task_result", taskId, ok, len: task.resultText.length });
   return task;
 }
 
-export function getAgentTask(taskId: string): AgentTask | null {
-  return tasks.get(taskId) ?? null;
-}
-
-export function agentBridgeQueueStats(): { pending: number; claimed: number; total: number } {
+function queueStatsMemory(): { pending: number; claimed: number; total: number } {
   let pending = 0;
   let claimed = 0;
   for (const t of tasks.values()) {
@@ -228,12 +379,153 @@ export function agentBridgeQueueStats(): { pending: number; claimed: number; tot
   return { pending, claimed, total: tasks.size };
 }
 
+// ────────────────────────────────────────────────────────────────────
+// 對外 API(DB 優先,DB 不可用退回 in-memory)
+// ────────────────────────────────────────────────────────────────────
+
+export async function enqueueAgentTask(
+  text: string,
+  source: AgentTaskSource,
+  userId: string,
+): Promise<AgentTask> {
+  const task: AgentTask = {
+    id: randomUUID(),
+    text: text.slice(0, MAX_TASK_TEXT),
+    source,
+    userId,
+    status: "pending",
+    createdAt: Date.now(),
+  };
+  const fromDb = await enqueueTaskDb(task);
+  const saved = fromDb ?? enqueueTaskMemory(task);
+  bridgeLog({
+    event: "task_enqueued",
+    taskId: saved.id,
+    source,
+    len: saved.text.length,
+    store: fromDb ? "db" : "memory",
+  });
+  notifyWaiters();
+  return saved;
+}
+
+/** 領走最舊的一件可領任務(標記 claimed);沒有回 null。 */
+export async function claimAgentTask(): Promise<AgentTask | null> {
+  const fromDb = await claimTaskDb();
+  if (fromDb !== undefined) {
+    if (fromDb) bridgeLog({ event: "task_claimed", taskId: fromDb.id, store: "db" });
+    return fromDb;
+  }
+  const task = claimTaskMemory();
+  if (task) bridgeLog({ event: "task_claimed", taskId: task.id, store: "memory" });
+  return task;
+}
+
+interface Waiter {
+  attempt: () => void;
+  finish: (task: AgentTask | null) => void;
+}
+const waiters = new Set<Waiter>();
+
+function notifyWaiters(): void {
+  for (const w of [...waiters]) w.attempt();
+}
+
+/**
+ * 長輪詢:有任務立刻 claim 回傳;沒有就等到有新任務進來、同 process
+ * 的 enqueue 喚醒,或每 WAITER_RECHECK_MS 重查一次(涵蓋其他
+ * process 入列、後端重啟後 DB 裡遺留的 pending),timeoutMs 到期回
+ * null。signal abort(client 斷線)時也回 null 並清掉 waiter。
+ */
+export function waitForAgentTask(timeoutMs: number, signal?: AbortSignal): Promise<AgentTask | null> {
+  return (async () => {
+    const immediate = await claimAgentTask();
+    if (immediate) return immediate;
+    if (timeoutMs <= 0) return null;
+    if (signal?.aborted) return null;
+    return new Promise<AgentTask | null>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let interval: ReturnType<typeof setInterval> | undefined;
+      const settle = (task: AgentTask | null): void => {
+        if (settled) return;
+        settled = true;
+        waiters.delete(waiter);
+        if (timer) clearTimeout(timer);
+        if (interval) clearInterval(interval);
+        if (signal) signal.removeEventListener("abort", onAbort);
+        resolve(task);
+      };
+      const tryClaim = async (): Promise<void> => {
+        if (settled) return;
+        const task = await claimAgentTask().catch(() => null);
+        if (task) settle(task);
+      };
+      const onAbort = (): void => settle(null);
+      const waiter: Waiter = {
+        attempt: () => void tryClaim(),
+        finish: (task) => settle(task),
+      };
+      timer = setTimeout(() => {
+        void (async () => settle(await claimAgentTask().catch(() => null)))();
+      }, timeoutMs);
+      interval = setInterval(() => void tryClaim(), WAITER_RECHECK_MS);
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+      waiters.add(waiter);
+    });
+  })();
+}
+
+/**
+ * 回報任務結果:只有 claimed 狀態能回報(防重複回報/回報別人的任務)。
+ * 成功回傳任務(呼叫端據此 push 給 task.userId),失敗回 null。
+ */
+export async function submitAgentTaskResult(
+  taskId: string,
+  ok: boolean,
+  resultText: string,
+): Promise<AgentTask | null> {
+  const clipped = resultText.slice(0, MAX_RESULT_TEXT);
+  const fromDb = await submitResultDb(taskId, ok, clipped);
+  const task = fromDb !== undefined ? fromDb : submitResultMemory(taskId, ok, clipped);
+  if (task) {
+    bridgeLog({
+      event: "task_result",
+      taskId,
+      ok,
+      len: task.resultText?.length ?? 0,
+      store: fromDb !== undefined ? "db" : "memory",
+    });
+  }
+  return task;
+}
+
+export async function getAgentTask(taskId: string): Promise<AgentTask | null> {
+  const fromDb = await getTaskDb(taskId);
+  if (fromDb !== undefined) return fromDb;
+  return tasks.get(taskId) ?? null;
+}
+
+export async function agentBridgeQueueStats(): Promise<{ pending: number; claimed: number; total: number }> {
+  const fromDb = await queueStatsDb();
+  if (fromDb !== undefined) return fromDb;
+  return queueStatsMemory();
+}
+
 /** 測試專用:清空全部佇列狀態(正式流程不要呼叫)。 */
 export function resetAgentBridgeState(): void {
   tasks.clear();
-  for (const w of waiters) {
-    clearTimeout(w.timer);
-    w.resolve(null);
-  }
+  for (const w of [...waiters]) w.finish(null);
   waiters.clear();
+  // DB 若可用順手清表(測試環境通常沒 DB,失敗無所謂)。
+  void (async () => {
+    const mod = await loadDbModule();
+    if (!mod) return;
+    try {
+      await ensureTable(mod.db);
+      await mod.db.execute(sql`DELETE FROM agent_bridge_tasks`);
+    } catch {
+      // 清不到就算了。
+    }
+  })();
 }
