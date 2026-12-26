@@ -277,6 +277,28 @@ async function getTaskDb(taskId: string): Promise<AgentTask | null | undefined> 
   });
 }
 
+async function latestTaskDb(userId: string): Promise<AgentTask | null | undefined> {
+  return withDb("latest", async (db) => {
+    const res = await db.execute(sql`
+      SELECT ${TASK_COLUMNS} FROM agent_bridge_tasks
+      WHERE user_id = ${userId} ORDER BY created_at DESC LIMIT 1
+    `);
+    const row = rowsOf(res)[0];
+    return row ? rowToTask(row) : null;
+  });
+}
+
+async function taskByPrefixDb(prefix: string, userId: string): Promise<AgentTask | null | undefined> {
+  return withDb("by_prefix", async (db) => {
+    const res = await db.execute(sql`
+      SELECT ${TASK_COLUMNS} FROM agent_bridge_tasks
+      WHERE user_id = ${userId} AND id LIKE ${`${prefix}%`} ORDER BY created_at DESC LIMIT 1
+    `);
+    const row = rowsOf(res)[0];
+    return row ? rowToTask(row) : null;
+  });
+}
+
 async function queueStatsDb(): Promise<{ pending: number; claimed: number; total: number } | undefined> {
   return withDb("stats", async (db) => {
     const res = await db.execute(sql`
@@ -504,6 +526,85 @@ export async function getAgentTask(taskId: string): Promise<AgentTask | null> {
   const fromDb = await getTaskDb(taskId);
   if (fromDb !== undefined) return fromDb;
   return tasks.get(taskId) ?? null;
+}
+
+/** 版主最近一筆交辦(查進度用)。 */
+export async function getLatestAgentTask(userId: string): Promise<AgentTask | null> {
+  const fromDb = await latestTaskDb(userId);
+  if (fromDb !== undefined) return fromDb;
+  let latest: AgentTask | null = null;
+  for (const t of tasks.values()) {
+    if (t.userId !== userId) continue;
+    if (!latest || t.createdAt > latest.createdAt) latest = t;
+  }
+  return latest;
+}
+
+/** 用任務編號前綴(交辦回覆顯示的 8 碼)查版主的任務。 */
+export async function findAgentTaskByPrefix(prefix: string, userId: string): Promise<AgentTask | null> {
+  const clean = (prefix ?? "").toLowerCase().replace(/[^0-9a-f]/g, "");
+  if (clean.length < 6) return null;
+  const fromDb = await taskByPrefixDb(clean, userId);
+  if (fromDb !== undefined) return fromDb;
+  let best: AgentTask | null = null;
+  for (const t of tasks.values()) {
+    if (t.userId !== userId || !t.id.toLowerCase().startsWith(clean)) continue;
+    if (!best || t.createdAt > best.createdAt) best = t;
+  }
+  return best;
+}
+
+/**
+ * 「查進度」意圖:訊息裡有 進度/做到哪/好了嗎/完成了嗎 才成立,
+ * 可帶任務編號(6–8 碼 hex)。智能體只在完成時 push 結果,中途進度
+ * 靠這支查狀態,不要落到本地腦瞎猜(2026-12-27 使用者實測回報:
+ * 問進度被腦回了一段「沒看到你之前回覆」的道歉文)。
+ */
+export function parseAgentProgressQuery(raw: string): { idPrefix?: string } | null {
+  const text = (raw ?? "").trim();
+  if (!/進度|做到哪|好了嗎|完成了嗎|做完了嗎/.test(text)) return null;
+  const m = text.match(/[0-9a-fA-F]{6,8}/);
+  return { idPrefix: m ? m[0].toLowerCase() : undefined };
+}
+
+function fmtTimeTaipei(ts: number): string {
+  return new Intl.DateTimeFormat("zh-TW", {
+    timeZone: "Asia/Taipei",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(new Date(ts));
+}
+
+function fmtElapsed(ms: number): string {
+  const min = Math.max(0, Math.round(ms / 60_000));
+  if (min < 1) return "不到 1 分鐘";
+  if (min < 60) return `${min} 分鐘`;
+  const h = Math.floor(min / 60);
+  const rest = min % 60;
+  return rest ? `${h} 小時 ${rest} 分鐘` : `${h} 小時`;
+}
+
+/** 查進度回覆本文(狀態用人話講,附交辦時間與已等時間)。 */
+export function formatAgentTaskStatus(task: AgentTask, now = Date.now()): string {
+  const preview = task.text.length > 60 ? `${task.text.slice(0, 60)}…` : task.text;
+  const lines = [`任務編號：${task.id.slice(0, 8)}`, `任務：${preview}`];
+  if (task.status === "pending") {
+    lines.push(`狀態：排隊中（桌機還沒領走，已等 ${fmtElapsed(now - task.createdAt)}）`);
+  } else if (task.status === "claimed") {
+    const since = task.claimedAt ?? task.createdAt;
+    lines.push(`狀態：智能體執行中（已跑 ${fmtElapsed(now - since)}）`);
+    lines.push("它做事比較慢，完成後我會把結果傳回來給你。");
+  } else if (task.status === "done") {
+    lines.push(`狀態：已完成 ✅（${task.finishedAt ? fmtTimeTaipei(task.finishedAt) : ""} 完成，結果已經另外傳給你了）`);
+  } else if (task.status === "failed") {
+    lines.push(`狀態：執行失敗 ❌（${task.finishedAt ? fmtTimeTaipei(task.finishedAt) : ""}）`);
+    if (task.resultText) lines.push(`失敗原因：${task.resultText.slice(0, 200)}`);
+  } else {
+    lines.push("狀態：逾時未被領取（桌機可能沒開或橋沒在跑），請重新交辦一次。");
+  }
+  lines.push(`交辦時間：${fmtTimeTaipei(task.createdAt)}`);
+  return lines.join("\n");
 }
 
 export async function agentBridgeQueueStats(): Promise<{ pending: number; claimed: number; total: number }> {

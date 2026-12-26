@@ -34,6 +34,10 @@ import {
   isAgentBridgeEnabled,
   isAgentBridgeOwner,
   enqueueAgentTask,
+  parseAgentProgressQuery,
+  getLatestAgentTask,
+  findAgentTaskByPrefix,
+  formatAgentTaskStatus,
 } from "./agent-bridge";
 
 // 主選單(兩層設計):交通各項(火車/捷運/YouBike/停車場/國道/航班/高鐵/公車/客運/問路)
@@ -599,6 +603,30 @@ export async function routeMessage(
       ),
     ]);
   }
+  // 查交辦進度:「進度」「做到哪了」或帶任務編號 → 查執行橋狀態回覆。
+  // 只有版主能查(交辦內容是版主的)。一定要在本地腦 fallback 之前攔:
+  // 智能體只在完成時 push 結果,中途問進度若落到腦,腦沒資料只會瞎猜
+  // (2026-12-27 使用者實測:被回「沒看到你之前回覆的內容」道歉文)。
+  const progressQuery = parseAgentProgressQuery(text);
+  if (progressQuery !== null) {
+    if (!isAgentBridgeOwner(userId)) {
+      return withMenu([textMessage("查桌機智能體的進度是版主專屬功能 🙏 其他服務可以照常用下面的選單問我。")]);
+    }
+    const task = progressQuery.idPrefix
+      ? await findAgentTaskByPrefix(progressQuery.idPrefix, userId as string)
+      : await getLatestAgentTask(userId as string);
+    if (!task) {
+      return withMenu([
+        textMessage(
+          progressQuery.idPrefix
+            ? `查不到編號 ${progressQuery.idPrefix} 這筆任務 🙏 傳「進度」我幫你看最近一筆交辦的狀態。`
+            : "你還沒有交辦過任務喔。想叫桌機智能體做事,訊息用「桌機：」開頭就可以了。",
+        ),
+      ]);
+    }
+    return withMenu([textMessage(formatAgentTaskStatus(task))]);
+  }
+
   if (isTransportMenuTrigger(text)) return transportMenu();
   if (isLifeMenuTrigger(text)) return lifeMenu();
   if (/關於我|about|作者|你是誰|自我介紹/i.test(text)) {

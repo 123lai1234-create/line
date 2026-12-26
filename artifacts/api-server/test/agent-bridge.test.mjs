@@ -205,6 +205,38 @@ test("result 驗證:不存在的 taskId → 404;缺 text → 400;沒密鑰 → 4
   assert.equal((await post("/api/agent-bridge/result", { taskId: "nope", ok: true, text: "x" })).status, 401);
 });
 
+test("查進度:沒交辦過 → 明說還沒有", async () => {
+  resetAgentBridgeState();
+  const msgs = await routeMessage("進度", CTX, OWNER);
+  assert.match(replyText(msgs), /還沒有交辦過任務/);
+});
+
+test("查進度:排隊中 → 執行中 → 已完成,狀態跟著任務走", async () => {
+  resetAgentBridgeState();
+  await routeMessage("桌機：打開記事本寫待辦", CTX, OWNER);
+  let msgs = await routeMessage("進度", CTX, OWNER);
+  assert.match(replyText(msgs), /排隊中/);
+  assert.match(replyText(msgs), /打開記事本寫待辦/);
+
+  const pollRes = await post("/api/agent-bridge/poll", { waitMs: 0 }, KEY);
+  const { task } = await pollRes.json();
+  msgs = await routeMessage("做到哪了", CTX, OWNER);
+  assert.match(replyText(msgs), /執行中/);
+
+  await post("/api/agent-bridge/result", { taskId: task.id, ok: true, text: "寫好了" }, KEY);
+  msgs = await routeMessage(`進度 ${task.id.slice(0, 8)}`, CTX, OWNER);
+  assert.match(replyText(msgs), /已完成/);
+});
+
+test("查進度:帶不存在的編號 → 查不到;非版主 → 婉拒", async () => {
+  resetAgentBridgeState();
+  await routeMessage("桌機：任務一", CTX, OWNER);
+  const msgs = await routeMessage("進度 deadbeef", CTX, OWNER);
+  assert.match(replyText(msgs), /查不到編號/);
+  const other = await routeMessage("進度", CTX, OTHER);
+  assert.match(replyText(other), /版主專屬功能/);
+});
+
 test("queue 端點:回 pending/claimed 數字", async () => {
   resetAgentBridgeState();
   await routeMessage("桌機：任務一", CTX, OWNER);
