@@ -107,6 +107,21 @@ if (loading51Dir) {
   );
   logger.info({ loading51Dir }, "Loading-card character images mounted");
 }
+// loading 卡動畫版角色圖（data/loading51-anim/，52 張 APNG）：同 /loading51
+// 理由自己托管；loading-card.ts 的 hero 指這裡並設 animated:true。
+// 靜態版 /loading51 保留當退路。
+const LOADING51_ANIM_DIR_CANDIDATES = [
+  path.resolve(__dirname, "../data/loading51-anim"),
+  path.resolve(__dirname, "../../data/loading51-anim"),
+];
+const loading51AnimDir = LOADING51_ANIM_DIR_CANDIDATES.find((p) => fs.existsSync(p));
+if (loading51AnimDir) {
+  app.use(
+    "/loading51-anim",
+    express.static(loading51AnimDir, { maxAge: "30d", immutable: true }),
+  );
+  logger.info({ loading51AnimDir }, "Loading-card animated character images mounted");
+}
 // 人偶卡六隻角色圖（data/characters/）：同 loading51 理由，給 LINE 伺服器
 // 匿名抓圖，必須由機器人自己托管（主站圖片在登入閘門後面，LINE 抓不到）。
 const CHARACTERS_DIR_CANDIDATES = [

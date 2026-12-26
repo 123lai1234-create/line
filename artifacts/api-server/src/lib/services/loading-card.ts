@@ -11,9 +11,13 @@
 // boy 可愛男孩共 52 隻),這裡全數收錄,與名單逐筆一致。
 //
 // 圖片由機器人自己托管(正面站立像素圖,奶油色底 320×320):
-//   <PUBLIC_URL>/loading51/<id>.png
-// 素材放 artifacts/api-server/data/loading51/(Docker 會把 data/ 整包
-// 帶進 runtime image),app.ts 以 express.static 對外。
+//   <PUBLIC_URL>/loading51-anim/<id>.png(APNG 動畫版,hero 設 animated:true)
+// 動畫版是 tools/make-loading-anim.py 以 data/loading51/ 靜態圖逐幀合成的:
+// 角色上下彈跳 + 底部「正在努力處理中…」跑馬燈帶。LINE 規格:animated 圖
+// 超過 300KB 就不播放,產出逐張 ≤280KB(實測最大約 120KB)。
+// 素材放 artifacts/api-server/data/loading51-anim/(Docker 會把 data/ 整包
+// 帶進 runtime image),app.ts 以 express.static 對外。靜態版 data/loading51/
+// 與 /loading51 路由保留不刪,當退路。
 // ⚠️ 不要改放主站:主站全站(含圖片)被 Google 登入閘門擋住,
 // 未登入請求一律 302 到 /login/,LINE 伺服器抓不到圖、卡片會破圖;
 // vercel.app 對未登入請求則是 404(2026-12-23 實測兩邊都不通)。
@@ -81,7 +85,7 @@ export const CHARACTERS_51: LoadingCharacter[] = [
 
 function loadingImageUrl(baseUrl: string, id: string): string {
   const base = (baseUrl || "https://line-bot-api-sxhz.onrender.com").replace(/\/$/, "");
-  return `${base}/loading51/${id}.png`;
+  return `${base}/loading51-anim/${id}.png`;
 }
 
 // 隨機挑一隻角色,組一張「處理中」Flex 卡。
@@ -105,6 +109,8 @@ export function randomLoadingCard(baseUrl: string, rng: () => number = Math.rand
           size: "full",
           aspectRatio: "1:1",
           aspectMode: "cover",
+          // APNG 動畫開關:沒設 true 就算圖是動畫版也只會顯示第一幀。
+          animated: true,
         },
         body: {
           type: "box",
