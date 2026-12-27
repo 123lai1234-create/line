@@ -3,6 +3,7 @@ import { logger } from "./lib/logger";
 import { startBroadcastScheduler } from "./lib/scheduler";
 import { startCwaWatcher } from "./lib/services/cwa";
 import { startMt5YahooPoller } from "./lib/services/mt5-yahoo";
+import { startMt5AlertChecker } from "./lib/services/mt5-alerts";
 
 const rawPort = process.env["PORT"];
 
@@ -39,4 +40,8 @@ app.listen(port, (err) => {
   // 自抓 Yahoo Finance 免費公開報價寫入 mt5_quotes(services/mt5-yahoo.ts;
   // env MT5_YAHOO_ENABLED=false 可停用)。seed 端點保留供日後橋接覆蓋。
   startMt5YahooPoller();
+  // MT5 第 3 件價格提醒:每 60 秒讀最新報價比對版主的到價提醒,
+  // 觸發 push 一次並停用(services/mt5-alerts.ts;env
+  // MT5_ALERTS_ENABLED=false 可停用)。
+  startMt5AlertChecker();
 });

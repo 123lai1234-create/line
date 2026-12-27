@@ -21,6 +21,7 @@ import { parseFlightIntent, hasFlightKeyword, isFlightEnabled, flightReply } fro
 import { parseTourismIntent, hasTourismKeyword, isTourismEnabled, tourismReply } from "./tourism";
 import { parseFxIntent, hasFxKeyword, fxReply, FX_GUIDE_TEXT } from "./fx";
 import { parseMarketsIntent, hasMarketsKeyword, marketsReply, MARKETS_GUIDE_TEXT } from "./markets";
+import { parseAlertIntent, hasAlertKeyword, mt5AlertsReply, MT5_ALERTS_GUIDE_TEXT } from "./mt5-alerts";
 import { parseCryptoIntent, hasCryptoKeyword, cryptoReply, CRYPTO_GUIDE_TEXT } from "./crypto";
 import { parseLotteryIntent, hasLotteryKeyword, lotteryReply, LOTTERY_GUIDE_TEXT } from "./lottery";
 import { parseCwaIntent, hasCwaKeyword, isCwaEnabled, cwaReply, CWA_GUIDE_TEXT } from "./cwa";
@@ -856,6 +857,23 @@ export async function routeMessage(
       return withLifeMenu([textMessage(FX_GUIDE_TEXT)]);
     }
     return withLifeMenu(await fxReply(fxIntent));
+  }
+
+  // 價格提醒(MT5 第 3 件):「黃金破 3700 提醒我」設定到價提醒,
+  // 到價由 mt5-alerts 的檢查器主動 push。僅版主可用(owner 判斷
+  // 沿用行事曆的 isCalendarOwner,與執行橋同一條)。一定要排在
+  // 國際行情之前:「EURUSD 到 1.08 通知」這類句式裡 EURUSD 是
+  // markets 的獨立代號會被行情先搶走;本意圖的成立條件嚴格
+  // (標的+門檻數字+提醒/通知字眼),不會誤搶一般行情查詢。
+  const alertIntent = parseAlertIntent(text);
+  if (alertIntent || hasAlertKeyword(text)) {
+    if (!isCalendarOwner(userId)) {
+      return withLifeMenu([textMessage("價格提醒是版主專屬功能 🙏 其他服務可以照常用下面的選單問我。")]);
+    }
+    if (!alertIntent) {
+      return withLifeMenu([textMessage(MT5_ALERTS_GUIDE_TEXT)]);
+    }
+    return withLifeMenu(await mt5AlertsReply(alertIntent, userId as string));
   }
 
   // 國際行情:黃金/原油/主要匯率對/美股指數/BTC 的公開報價

@@ -73,8 +73,9 @@ interface SymbolHit {
   alias: string;
 }
 
-/** 找訊息裡命中的標的:所有別名攤平、長別名優先(避免短詞搶先)。 */
-function findMarketSymbol(text: string): SymbolHit | undefined {
+/** 找訊息裡命中的標的:所有別名攤平、長別名優先(避免短詞搶先)。
+ *  匯出供價格提醒(mt5-alerts.ts)共用同一份別名表,避免兩邊各維護。 */
+export function findMarketSymbol(text: string): SymbolHit | undefined {
   const flat = MARKET_DEFS.flatMap((def) => def.aliases.map((alias) => ({ def, alias })));
   flat.sort((a, b) => b.alias.length - a.alias.length);
   return flat.find((x) => aliasMatches(text, x.alias));
