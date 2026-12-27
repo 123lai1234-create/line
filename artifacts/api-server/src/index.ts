@@ -2,6 +2,7 @@ import app from "./app";
 import { logger } from "./lib/logger";
 import { startBroadcastScheduler } from "./lib/scheduler";
 import { startCwaWatcher } from "./lib/services/cwa";
+import { startMt5YahooPoller } from "./lib/services/mt5-yahoo";
 
 const rawPort = process.env["PORT"];
 
@@ -34,4 +35,8 @@ app.listen(port, (err) => {
   }
   // 氣象署 watcher:地震報告/警特報主動推播給版主(缺金鑰或缺版主 ID 時自動停用)
   startCwaWatcher();
+  // MT5 行情:使用者無交易帳戶,XM 橋接路線不通,改由後端每 60 秒
+  // 自抓 Yahoo Finance 免費公開報價寫入 mt5_quotes(services/mt5-yahoo.ts;
+  // env MT5_YAHOO_ENABLED=false 可停用)。seed 端點保留供日後橋接覆蓋。
+  startMt5YahooPoller();
 });

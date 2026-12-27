@@ -1,12 +1,16 @@
 import { sql } from "drizzle-orm";
 
 // ════════════════════════════════════════════════════════════════════════
-// MT5 國際行情中繼 — 筆電 XM 終端 → Python 橋接 → 本服務 → 網站 /markets
+// MT5 國際行情中繼 — 報價存本服務 → 網站 /markets
 // ────────────────────────────────────────────────────────────────────────
-// 使用者的 XM Global MT5 終端(筆電)登入後才有即時行情,雲端後端連不進
-// 筆電,所以比照 garbage-seed 的「種子中繼」模式:筆電端橋接每 15 秒
-// 把 bid/ask POST 進來(寫入驗密鑰,路由層 routes/mt5.ts 處理),網站
-// 再讀 GET /api/mt5-quotes。DB 先行:最新價存 mt5_quotes(一標的一列,
+// 資料源有兩個,共用本檔的 saveMt5Quotes 寫入路徑(同一 key 後寫者贏):
+//   ①(現行主力)Yahoo Finance 免費公開報價:後端 poller 每 60 秒自抓
+//     (services/mt5-yahoo.ts)。2026-12-28 使用者明說沒有交易帳戶、
+//     XM 登入實測 Invalid account,橋接路線不通後裁決改用此源。
+//   ②(保留)筆電 XM 終端 → Python 橋接 → POST /api/mt5-seed:比照
+//     garbage-seed 的「種子中繼」模式,寫入驗密鑰(路由層 routes/mt5.ts
+//     處理);日後若有帳戶,橋接即時 bid/ask 會直接覆蓋 Yahoo 價。
+// 網站讀 GET /api/mt5-quotes。DB 先行:最新價存 mt5_quotes(一標的一列,
 // 覆蓋寫入),每 5 分鐘順手存一筆 mt5_quote_snapshots 供網站畫迷你
 // 走勢與算當日變化基準。
 //
