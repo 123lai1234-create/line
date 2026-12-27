@@ -20,6 +20,7 @@ import { parseFreewayIntent, hasFreewayKeyword, isFreewayEnabled, freewayReply }
 import { parseFlightIntent, hasFlightKeyword, isFlightEnabled, flightReply } from "./flight";
 import { parseTourismIntent, hasTourismKeyword, isTourismEnabled, tourismReply } from "./tourism";
 import { parseFxIntent, hasFxKeyword, fxReply, FX_GUIDE_TEXT } from "./fx";
+import { parseMarketsIntent, hasMarketsKeyword, marketsReply, MARKETS_GUIDE_TEXT } from "./markets";
 import { parseCryptoIntent, hasCryptoKeyword, cryptoReply, CRYPTO_GUIDE_TEXT } from "./crypto";
 import { parseLotteryIntent, hasLotteryKeyword, lotteryReply, LOTTERY_GUIDE_TEXT } from "./lottery";
 import { parseCwaIntent, hasCwaKeyword, isCwaEnabled, cwaReply, CWA_GUIDE_TEXT } from "./cwa";
@@ -855,6 +856,22 @@ export async function routeMessage(
       return withLifeMenu([textMessage(FX_GUIDE_TEXT)]);
     }
     return withLifeMenu(await fxReply(fxIntent));
+  }
+
+  // 國際行情:黃金/原油/主要匯率對/美股指數/BTC 的公開報價
+  // (後端 Yahoo poller 寫進 mt5_quotes,本功能只讀現成資料),
+  // 所有人可用。排在匯率之後、加密貨幣之前:EURUSD 這類完整
+  // 代號 fx 的單字邊界比對認不得,不會互搶;「比特幣」單獨出現
+  // 仍歸加密貨幣,帶價格問法(比特幣價格/多少)才走這裡的
+  // BTCUSD 美元價(分工見 markets.ts 檔頭)。裸詞「行情/報價」
+  // 歸這裡的 8 標的總覽;帶股票/股價/大盤等字眼的 parseMarkets-
+  // Intent 會放行,仍歸後面的股票選單。
+  const marketsIntent = parseMarketsIntent(text);
+  if (marketsIntent || hasMarketsKeyword(text)) {
+    if (!marketsIntent) {
+      return withLifeMenu([textMessage(MARKETS_GUIDE_TEXT)]);
+    }
+    return withLifeMenu(await marketsReply(marketsIntent));
   }
 
   // 加密貨幣價格:CoinGecko 免費端點(免金鑰),所有人可用。
