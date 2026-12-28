@@ -132,6 +132,7 @@ export async function pollMt5YahooOnce(): Promise<Mt5YahooPollResult> {
 
 let polling = false;
 let pollerStarted = false;
+const TICK_TIMEOUT_MS = 120_000; // 看門狗:單輪上限 120 秒(正常一輪僅數秒)
 
 /** 伺服器啟動時掛載:index.ts 呼叫一次。每 60 秒一輪、防重入。 */
 export function startMt5YahooPoller(): void {
@@ -144,11 +145,25 @@ export function startMt5YahooPoller(): void {
   const tick = (): void => {
     if (polling) return; // 上一輪還沒跑完就跳過這一輪
     polling = true;
-    pollMt5YahooOnce()
+    // 看門狗:單輪若卡住(例如 DB 連線 hang 住、promise 永不 settle),
+    // 原設計 polling 永遠回不了 false,之後每輪都默默跳過、報價整段
+    // 凍結且無任何錯誤紀錄(2026-12-28 實證凍結逾 14 小時)。超過
+    // TICK_TIMEOUT_MS 強制讓本輪以失敗收場、重置旗標,下一輪照常跑;
+    // 被超時的 underlying poll 若稍後完成仍會照常 save(新價覆蓋,無害)。
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const watchdog = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`poll tick exceeded ${TICK_TIMEOUT_MS}ms, watchdog reset`)),
+        TICK_TIMEOUT_MS,
+      );
+      timer.unref();
+    });
+    Promise.race([pollMt5YahooOnce(), watchdog])
       .catch((err: unknown) => {
         console.warn(JSON.stringify({ scope: "mt5-yahoo", msg: "poll failed", err: String(err) }));
       })
       .finally(() => {
+        if (timer) clearTimeout(timer);
         polling = false;
       });
   };
