@@ -323,6 +323,16 @@ async function latestTaskDb(userId: string): Promise<AgentTask | null | undefine
   });
 }
 
+async function recentTasksDb(userId: string, limit: number): Promise<AgentTask[] | undefined> {
+  return withDb("recent", async (db) => {
+    const res = await db.execute(sql`
+      SELECT ${TASK_COLUMNS} FROM agent_bridge_tasks
+      WHERE user_id = ${userId} ORDER BY created_at DESC LIMIT ${limit}
+    `);
+    return rowsOf(res).map(rowToTask);
+  });
+}
+
 async function taskByPrefixDb(prefix: string, userId: string): Promise<AgentTask | null | undefined> {
   return withDb("by_prefix", async (db) => {
     const res = await db.execute(sql`
@@ -605,6 +615,52 @@ export async function getLatestAgentTask(userId: string): Promise<AgentTask | nu
   return latest;
 }
 
+/** 版主最近的交辦清單(新到舊,「任務清單」查詢用)。 */
+export async function getRecentAgentTasks(userId: string, limit = 8): Promise<AgentTask[]> {
+  const fromDb = await recentTasksDb(userId, limit);
+  if (fromDb !== undefined) return fromDb;
+  return [...tasks.values()]
+    .filter((t) => t.userId === userId)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, limit);
+}
+
+/**
+ * 「任務清單」意圖:看智能體跑過/正在跑哪些任務、各跑多久。
+ * 問法要夠明確才攔,避免誤傷一般對話(「任務」單獨出現不算)。
+ */
+export function parseAgentTaskListQuery(raw: string): boolean {
+  const text = (raw ?? "").trim();
+  return /任務清單|任務列表|列出任務|有哪些任務|跑了哪些|哪些任務|做過哪些|任務總覽/.test(text);
+}
+
+/** 任務清單回覆本文(每件一行:狀態 + 已跑/耗時 + 任務預覽)。 */
+export function formatAgentTaskList(list: AgentTask[], now = Date.now()): string {
+  if (!list.length) {
+    return "你還沒有交辦過任務喔。想叫桌機智能體做事,訊息用「桌機：」開頭就可以了。";
+  }
+  const lines = ["最近的交辦任務："];
+  for (const t of list) {
+    const preview = t.text.length > 30 ? `${t.text.slice(0, 30)}…` : t.text;
+    const head = `${t.id.slice(0, 8)} ${preview}`;
+    if (t.status === "claimed") {
+      const steps = t.progressSteps != null ? `、${t.progressSteps} 步` : "";
+      lines.push(`▶ ${head}（執行中,已跑 ${fmtElapsed(now - (t.claimedAt ?? t.createdAt))}${steps}）`);
+    } else if (t.status === "pending") {
+      lines.push(`⏳ ${head}（排隊中,已等 ${fmtElapsed(now - t.createdAt)}）`);
+    } else if (t.status === "done") {
+      const dur = t.finishedAt && t.claimedAt ? `,耗時 ${fmtElapsed(t.finishedAt - t.claimedAt)}` : "";
+      lines.push(`✅ ${head}（已完成${dur}）`);
+    } else if (t.status === "failed") {
+      lines.push(`❌ ${head}（執行失敗）`);
+    } else {
+      lines.push(`⌛ ${head}（逾時未被領取）`);
+    }
+  }
+  lines.push("傳「進度」看最近一筆的即時進度條,傳「進度 + 編號」看指定那一筆。");
+  return lines.join("\n");
+}
+
 /** 用任務編號前綴(交辦回覆顯示的 8 碼)查版主的任務。 */
 export async function findAgentTaskByPrefix(prefix: string, userId: string): Promise<AgentTask | null> {
   const clean = (prefix ?? "").toLowerCase().replace(/[^0-9a-f]/g, "");
@@ -690,6 +746,17 @@ export function formatAgentTaskStatus(task: AgentTask, now = Date.now()): string
     if (task.progressSteps != null || task.progressNote) {
       lines.push(`進度：${formatProgressBar(task.progressSteps ?? 0)}`);
       if (task.progressNote) lines.push(`▶ ${marqueeWindow(task.progressNote, now)}`);
+    }
+    // 有沒有當掉看「最後活動」:有進度回報就看最後回報時間,超過
+    // 3 分鐘沒新動作標警告;完全沒回報過且已跑超過 10 分鐘也標
+    // (舊版 client 看不到中途步驟的任務至少有這個粗訊號)。
+    if (task.progressAt) {
+      lines.push(`最後活動：${fmtTimeTaipei(task.progressAt)}（${fmtElapsed(now - task.progressAt)}前）`);
+      if (now - task.progressAt > 3 * 60_000) {
+        lines.push("⚠️ 已超過 3 分鐘沒有新動作,可能卡住了,我會等它回報結果或逾時重排。");
+      }
+    } else if (now - since > 10 * 60_000) {
+      lines.push("⚠️ 已跑超過 10 分鐘還沒有任何進度回報,可能卡住了,我會等它回報結果或逾時重排。");
     }
     lines.push("它做事比較慢，完成後我會把結果傳回來給你。");
   } else if (task.status === "done") {

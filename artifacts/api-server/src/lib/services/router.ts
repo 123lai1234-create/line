@@ -40,6 +40,9 @@ import {
   getLatestAgentTask,
   findAgentTaskByPrefix,
   formatAgentTaskStatus,
+  parseAgentTaskListQuery,
+  getRecentAgentTasks,
+  formatAgentTaskList,
 } from "./agent-bridge";
 
 // 主選單(兩層設計):交通各項(火車/捷運/YouBike/停車場/國道/航班/高鐵/公車/客運/問路)
@@ -604,6 +607,15 @@ export async function routeMessage(
         `收到，已交辦桌機智能體 ✅\n任務：${preview}\n（智能體做事比較慢，完成後我會把結果傳回來給你）\n任務編號：${task.id.slice(0, 8)}`,
       ),
     ]);
+  }
+  // 任務清單:「任務清單」→ 最近交辦一覽(哪些在跑、各跑多久)。
+  // 一樣只有版主能看,且要在本地腦 fallback 之前攔。
+  if (parseAgentTaskListQuery(text)) {
+    if (!isAgentBridgeOwner(userId)) {
+      return withMenu([textMessage("查桌機智能體的任務清單是版主專屬功能 🙏 其他服務可以照常用下面的選單問我。")]);
+    }
+    const recent = await getRecentAgentTasks(userId as string);
+    return withMenu([textMessage(formatAgentTaskList(recent))]);
   }
   // 查交辦進度:「進度」「做到哪了」或帶任務編號 → 查執行橋狀態回覆。
   // 只有版主能查(交辦內容是版主的)。一定要在本地腦 fallback 之前攔:

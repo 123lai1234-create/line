@@ -297,3 +297,64 @@ test("formatProgressBar / marqueeWindow:刻度與跑馬燈窗口", () => {
   assert.equal(w1.length, 18);
   assert.notEqual(w0, w1);
 });
+
+test("查進度 claimed:最後活動與卡住警告", () => {
+  const { formatAgentTaskStatus } = mod;
+  const now = 1_700_000_000_000;
+  const base = {
+    id: "abcdef123456",
+    text: "找檔案",
+    source: "text",
+    userId: OWNER,
+    status: "claimed",
+    createdAt: now - 20 * 60_000,
+    claimedAt: now - 15 * 60_000,
+  };
+  // 有新鮮進度 → 顯示最後活動、沒有警告
+  let s = formatAgentTaskStatus(
+    { ...base, progressSteps: 3, progressNote: "↳ write_file", progressAt: now - 30_000 },
+    now,
+  );
+  assert.match(s, /最後活動/);
+  assert.doesNotMatch(s, /⚠️/);
+  // 進度停 10 分鐘 → 警告
+  s = formatAgentTaskStatus({ ...base, progressSteps: 3, progressAt: now - 10 * 60_000 }, now);
+  assert.match(s, /⚠️.*沒有新動作/);
+  // 完全沒進度、已跑 15 分鐘 → 警告
+  s = formatAgentTaskStatus({ ...base }, now);
+  assert.match(s, /⚠️.*還沒有任何進度回報/);
+  // 完全沒進度、才跑 2 分鐘 → 不警告
+  s = formatAgentTaskStatus({ ...base, claimedAt: now - 2 * 60_000 }, now);
+  assert.doesNotMatch(s, /⚠️/);
+});
+
+test("任務清單:解析、列表格式與 routeMessage 流程", async () => {
+  const { parseAgentTaskListQuery, formatAgentTaskList } = mod;
+  assert.equal(parseAgentTaskListQuery("任務清單"), true);
+  assert.equal(parseAgentTaskListQuery("有哪些任務"), true);
+  assert.equal(parseAgentTaskListQuery("任務"), false);
+  assert.equal(parseAgentTaskListQuery("今天天氣如何"), false);
+
+  const now = 1_700_000_000_000;
+  const listText = formatAgentTaskList(
+    [
+      { id: "aaaa1111bbbb", text: "找檔案", source: "text", userId: OWNER, status: "claimed", createdAt: now - 12 * 60_000, claimedAt: now - 10 * 60_000, progressSteps: 4 },
+      { id: "bbbb2222cccc", text: "整理桌面", source: "text", userId: OWNER, status: "done", createdAt: now - 60 * 60_000, claimedAt: now - 59 * 60_000, finishedAt: now - 40 * 60_000 },
+      { id: "cccc3333dddd", text: "排隊的", source: "text", userId: OWNER, status: "pending", createdAt: now - 60_000 },
+    ],
+    now,
+  );
+  assert.match(listText, /執行中,已跑 10 分鐘、4 步/);
+  assert.match(listText, /已完成,耗時 19 分鐘/);
+  assert.match(listText, /排隊中/);
+
+  resetAgentBridgeState();
+  let msgs = await routeMessage("任務清單", CTX, OWNER);
+  assert.match(replyText(msgs), /還沒有交辦過任務/);
+  await routeMessage("桌機：打開記事本", CTX, OWNER);
+  msgs = await routeMessage("任務清單", CTX, OWNER);
+  assert.match(replyText(msgs), /最近的交辦任務/);
+  assert.match(replyText(msgs), /打開記事本/);
+  const other = await routeMessage("任務清單", CTX, OTHER);
+  assert.match(replyText(other), /版主專屬功能/);
+});
