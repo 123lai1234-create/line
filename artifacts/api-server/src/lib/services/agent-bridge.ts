@@ -646,13 +646,28 @@ export function formatAgentTaskList(list: AgentTask[], now = Date.now()): string
     if (t.status === "claimed") {
       const steps = t.progressSteps != null ? `、${t.progressSteps} 步` : "";
       lines.push(`▶ ${head}（執行中,已跑 ${fmtElapsed(now - (t.claimedAt ?? t.createdAt))}${steps}）`);
+      // 情況說明:目前在做什麼 + 最後活動;停太久直接標可能卡住。
+      if (t.progressNote) lines.push(`　└ 目前：${t.progressNote.slice(0, 40)}`);
+      if (t.progressAt) {
+        const idle = now - t.progressAt;
+        lines.push(
+          idle > 3 * 60_000
+            ? `　└ ⚠️ 已 ${fmtElapsed(idle)} 沒有新動作,可能卡住了`
+            : `　└ 最後活動：${fmtElapsed(idle)}前`,
+        );
+      }
     } else if (t.status === "pending") {
       lines.push(`⏳ ${head}（排隊中,已等 ${fmtElapsed(now - t.createdAt)}）`);
     } else if (t.status === "done") {
       const dur = t.finishedAt && t.claimedAt ? `,耗時 ${fmtElapsed(t.finishedAt - t.claimedAt)}` : "";
       lines.push(`✅ ${head}（已完成${dur}）`);
+      // 情況說明:結果第一行摘要,方便對照是哪件的結果。
+      const brief = (t.resultText ?? "").split("\n").map((s) => s.trim()).find((s) => s.length > 0);
+      if (brief) lines.push(`　└ 結果：${brief.slice(0, 40)}`);
     } else if (t.status === "failed") {
       lines.push(`❌ ${head}（執行失敗）`);
+      const brief = (t.resultText ?? "").split("\n").map((s) => s.trim()).find((s) => s.length > 0);
+      if (brief) lines.push(`　└ 原因：${brief.slice(0, 40)}`);
     } else {
       lines.push(`⌛ ${head}（逾時未被領取）`);
     }
