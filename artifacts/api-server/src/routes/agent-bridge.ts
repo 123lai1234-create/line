@@ -6,6 +6,7 @@ import {
   isAgentBridgeEnabled,
   waitForAgentTask,
   submitAgentTaskResult,
+  submitAgentTaskProgress,
   agentBridgeQueueStats,
   type AgentTask,
 } from "../lib/services/agent-bridge";
@@ -102,6 +103,26 @@ router.post("/agent-bridge/result", async (req, res) => {
   }
   req.log?.info({ taskId, ok, pushed }, "agent bridge result received");
   res.json({ ok: true, pushed });
+});
+
+// 執行中進度回報(2026-12-28):client 從 nanobot 輸出數到新步驟時打這支,
+// 只存不推播;版主傳「進度」時狀態回覆會秀進度條 + 跑馬燈(目前步驟)。
+router.post("/agent-bridge/progress", async (req, res) => {
+  if (!requireBridge(req, res)) return;
+  const body = req.body as { taskId?: unknown; steps?: unknown; note?: unknown } | undefined;
+  const taskId = typeof body?.taskId === "string" ? body.taskId : "";
+  const steps = typeof body?.steps === "number" && Number.isFinite(body.steps) ? body.steps : 0;
+  const note = typeof body?.note === "string" ? body.note : "";
+  if (!taskId) {
+    res.status(400).json({ error: "taskId is required" });
+    return;
+  }
+  const updated = await submitAgentTaskProgress(taskId, steps, note);
+  if (!updated) {
+    res.status(404).json({ error: "task not found or not claimed" });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 router.get("/agent-bridge/queue", async (req, res) => {

@@ -79,6 +79,12 @@ export interface AgentTask {
   finishedAt?: number;
   resultOk?: boolean;
   resultText?: string;
+  /** 執行中進度(2026-12-28):桌機 client 從 nanobot 輸出數到的工具步驟數。 */
+  progressSteps?: number;
+  /** 最近一步在做什麼(例:「↳ ls C:/Tools」),查進度時跑馬燈顯示用。 */
+  progressNote?: string;
+  /** 最後一次進度回報時間(epoch ms)。 */
+  progressAt?: number;
 }
 
 const MAX_TASK_TEXT = 2_000; // 交辦內容上限(字元),超過截斷
@@ -132,6 +138,10 @@ async function ensureTable(db: Db): Promise<void> {
         sql`CREATE INDEX IF NOT EXISTS agent_bridge_tasks_status_created_idx
             ON agent_bridge_tasks (status, created_at)`,
       );
+      // 進度欄位(2026-12-28 新增;舊表用 ALTER 補,新表 CREATE 時沒有也靠這三句補齊)。
+      await db.execute(sql`ALTER TABLE agent_bridge_tasks ADD COLUMN IF NOT EXISTS progress_steps int`);
+      await db.execute(sql`ALTER TABLE agent_bridge_tasks ADD COLUMN IF NOT EXISTS progress_note text`);
+      await db.execute(sql`ALTER TABLE agent_bridge_tasks ADD COLUMN IF NOT EXISTS progress_at timestamptz`);
     })().catch((err: unknown) => {
       // 建表失敗不要永久快取,下次再試。
       ensurePromise = null;
@@ -152,6 +162,9 @@ interface AgentTaskRow {
   created_at: string | Date;
   claimed_at: string | Date | null;
   completed_at: string | Date | null;
+  progress_steps: number | null;
+  progress_note: string | null;
+  progress_at: string | Date | null;
 }
 
 function rowsOf(result: unknown): AgentTaskRow[] {
@@ -171,6 +184,9 @@ function rowToTask(row: AgentTaskRow): AgentTask {
   if (row.completed_at) task.finishedAt = new Date(row.completed_at).getTime();
   if (row.result != null) task.resultText = row.result;
   if (row.result_ok != null) task.resultOk = row.result_ok;
+  if (row.progress_steps != null) task.progressSteps = row.progress_steps;
+  if (row.progress_note != null) task.progressNote = row.progress_note;
+  if (row.progress_at) task.progressAt = new Date(row.progress_at).getTime();
   return task;
 }
 
@@ -191,7 +207,7 @@ async function withDb<T>(op: string, fn: (db: Db) => Promise<T>): Promise<T | un
   }
 }
 
-const TASK_COLUMNS = sql`id, user_id, text, source, status, result, result_ok, created_at, claimed_at, completed_at`;
+const TASK_COLUMNS = sql`id, user_id, text, source, status, result, result_ok, created_at, claimed_at, completed_at, progress_steps, progress_note, progress_at`;
 
 async function enqueueTaskDb(task: AgentTask): Promise<AgentTask | undefined> {
   return withDb("enqueue", async (db) => {
@@ -234,6 +250,7 @@ async function claimTaskDb(): Promise<AgentTask | null | undefined> {
       WHERE t.id = c.id
       RETURNING t.id, t.user_id, t.text, t.source, t.status, t.result,
                 t.result_ok, t.created_at, t.claimed_at, t.completed_at,
+                t.progress_steps, t.progress_note, t.progress_at,
                 c.prev_status
     `);
     const row = rowsOf(res)[0] as (AgentTaskRow & { prev_status?: string }) | undefined;
@@ -264,6 +281,24 @@ async function submitResultDb(
     `);
     const row = rowsOf(res)[0];
     return row ? rowToTask(row) : null;
+  });
+}
+
+async function submitProgressDb(
+  taskId: string,
+  steps: number,
+  note: string,
+): Promise<boolean | undefined> {
+  return withDb("submit_progress", async (db) => {
+    // 只有 claimed 能回報進度(還沒被領走/已結束的任務不接受進度,
+    // 避免 client 拿舊任務 id 亂寫)。
+    const res = await db.execute(sql`
+      UPDATE agent_bridge_tasks
+      SET progress_steps = ${steps}, progress_note = ${note}, progress_at = now()
+      WHERE id = ${taskId} AND status = 'claimed'
+      RETURNING id
+    `);
+    return rowsOf(res).length > 0;
   });
 }
 
@@ -379,6 +414,15 @@ function claimTaskMemory(): AgentTask | null {
   oldest.status = "claimed";
   oldest.claimedAt = now;
   return oldest;
+}
+
+function submitProgressMemory(taskId: string, steps: number, note: string): boolean {
+  const task = tasks.get(taskId);
+  if (!task || task.status !== "claimed") return false;
+  task.progressSteps = steps;
+  task.progressNote = note;
+  task.progressAt = Date.now();
+  return true;
 }
 
 function submitResultMemory(taskId: string, ok: boolean, resultText: string): AgentTask | null {
@@ -522,6 +566,27 @@ export async function submitAgentTaskResult(
   return task;
 }
 
+const MAX_PROGRESS_NOTE = 200; // 進度備註保存上限(字元)
+
+/**
+ * 桌機 client 回報執行中進度(已執行步數 + 最近一步在做什麼)。
+ * 只有 claimed 中的任務能回報;成功回 true、任務不存在或不在
+ * claimed 回 false(route 層據此回 404)。進度只存不推播——版主
+ * 傳「進度」時由 formatAgentTaskStatus 秀進度條 + 跑馬燈,
+ * 不燒 LINE push 額度(2026-12-28 使用者要求複雜任務要能看進度)。
+ */
+export async function submitAgentTaskProgress(
+  taskId: string,
+  steps: number,
+  note: string,
+): Promise<boolean> {
+  const s = Number.isFinite(steps) ? Math.max(0, Math.floor(steps)) : 0;
+  const n = (note ?? "").slice(0, MAX_PROGRESS_NOTE);
+  const fromDb = await submitProgressDb(taskId, s, n);
+  if (fromDb !== undefined) return fromDb;
+  return submitProgressMemory(taskId, s, n);
+}
+
 export async function getAgentTask(taskId: string): Promise<AgentTask | null> {
   const fromDb = await getTaskDb(taskId);
   if (fromDb !== undefined) return fromDb;
@@ -585,6 +650,34 @@ function fmtElapsed(ms: number): string {
   return rest ? `${h} 小時 ${rest} 分鐘` : `${h} 小時`;
 }
 
+const PROGRESS_BAR_CELLS = 10;
+const PROGRESS_BAR_FULL_STEPS = 20; // 步數沒有總數可比,用 20 步當滿格的粗估刻度
+
+/** 進度條:▓░ 十格 + 步數(2026-12-28 使用者要求複雜任務顯示進度條)。 */
+export function formatProgressBar(steps: number): string {
+  const s = Number.isFinite(steps) ? Math.max(0, Math.floor(steps)) : 0;
+  const filled =
+    s === 0
+      ? 0
+      : Math.min(
+          PROGRESS_BAR_CELLS,
+          Math.max(1, Math.ceil((s / PROGRESS_BAR_FULL_STEPS) * PROGRESS_BAR_CELLS)),
+        );
+  return `${"▓".repeat(filled)}${"░".repeat(PROGRESS_BAR_CELLS - filled)} ${s} 步`;
+}
+
+/**
+ * 跑馬燈:把目前步驟文字做成定寬窗口,窗口起點隨時間移動——
+ * LINE 訊息是靜態文字,每次查進度看到的窗口位置不同,就有跑馬燈感。
+ */
+export function marqueeWindow(text: string, now: number, width = 18): string {
+  const t = (text ?? "").trim();
+  if (t.length <= width) return t;
+  const ring = `${t}　　`;
+  const off = Math.floor(now / 2000) % ring.length;
+  return (ring + ring).slice(off, off + width);
+}
+
 /** 查進度回覆本文(狀態用人話講,附交辦時間與已等時間)。 */
 export function formatAgentTaskStatus(task: AgentTask, now = Date.now()): string {
   const preview = task.text.length > 60 ? `${task.text.slice(0, 60)}…` : task.text;
@@ -594,6 +687,10 @@ export function formatAgentTaskStatus(task: AgentTask, now = Date.now()): string
   } else if (task.status === "claimed") {
     const since = task.claimedAt ?? task.createdAt;
     lines.push(`狀態：智能體執行中（已跑 ${fmtElapsed(now - since)}）`);
+    if (task.progressSteps != null || task.progressNote) {
+      lines.push(`進度：${formatProgressBar(task.progressSteps ?? 0)}`);
+      if (task.progressNote) lines.push(`▶ ${marqueeWindow(task.progressNote, now)}`);
+    }
     lines.push("它做事比較慢，完成後我會把結果傳回來給你。");
   } else if (task.status === "done") {
     lines.push(`狀態：已完成 ✅（${task.finishedAt ? fmtTimeTaipei(task.finishedAt) : ""} 完成，結果已經另外傳給你了）`);

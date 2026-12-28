@@ -249,3 +249,51 @@ test("queue 端點:回 pending/claimed 數字", async () => {
   const noKey = await realFetch(`${base}/api/agent-bridge/queue`);
   assert.equal(noKey.status, 401);
 });
+
+test("progress 回報 → 查進度顯示進度條與目前步驟;結束後再回報 → 404", async () => {
+  resetAgentBridgeState();
+  await routeMessage("桌機：找三個檔案並整理", CTX, OWNER);
+  const pollRes = await post("/api/agent-bridge/poll", { waitMs: 0 }, KEY);
+  const { task } = await pollRes.json();
+  assert.ok(task);
+
+  // 沒密鑰 → 401;不存在的任務 → 404
+  assert.equal((await post("/api/agent-bridge/progress", { taskId: task.id, steps: 1, note: "↳ ls" })).status, 401);
+  assert.equal((await post("/api/agent-bridge/progress", { taskId: "nope", steps: 1, note: "x" }, KEY)).status, 404);
+
+  const res = await post(
+    "/api/agent-bridge/progress",
+    { taskId: task.id, steps: 5, note: "↳ ls C:/Tools 正在列出目錄內容確認檔案位置" },
+    KEY,
+  );
+  assert.equal(res.status, 200);
+
+  const msgs = await routeMessage("進度", CTX, OWNER);
+  const text = replyText(msgs);
+  assert.match(text, /執行中/);
+  assert.match(text, /進度：[▓░]+ 5 步/);
+  assert.match(text, /▶/);
+
+  // 任務完成後再回報進度 → 404(只有 claimed 能回報)
+  await post("/api/agent-bridge/result", { taskId: task.id, ok: true, text: "整理好了" }, KEY);
+  assert.equal(
+    (await post("/api/agent-bridge/progress", { taskId: task.id, steps: 9, note: "↳ done" }, KEY)).status,
+    404,
+  );
+});
+
+test("formatProgressBar / marqueeWindow:刻度與跑馬燈窗口", () => {
+  const { formatProgressBar, marqueeWindow } = mod;
+  assert.equal(formatProgressBar(0), "░░░░░░░░░░ 0 步");
+  assert.match(formatProgressBar(5), /^▓{3}░{7} 5 步$/);
+  assert.match(formatProgressBar(20), /^▓{10} 20 步$/);
+  assert.match(formatProgressBar(99), /^▓{10} 99 步$/);
+  // 短字串不捲動;長字串窗口隨時間移動
+  assert.equal(marqueeWindow("短步驟", 0), "短步驟");
+  const long = "↳ 正在搜尋下載來源並確認版本編號與檔案大小中";
+  const w0 = marqueeWindow(long, 0);
+  const w1 = marqueeWindow(long, 4000);
+  assert.equal(w0.length, 18);
+  assert.equal(w1.length, 18);
+  assert.notEqual(w0, w1);
+});
