@@ -339,8 +339,9 @@ test("任務清單:解析、列表格式與 routeMessage 流程", async () => {
   const listText = formatAgentTaskList(
     [
       { id: "aaaa1111bbbb", text: "找檔案", source: "text", userId: OWNER, status: "claimed", createdAt: now - 12 * 60_000, claimedAt: now - 10 * 60_000, progressSteps: 4, progressNote: "↳ write_file", progressAt: now - 30_000 },
-      { id: "bbbb2222cccc", text: "整理桌面", source: "text", userId: OWNER, status: "done", createdAt: now - 60 * 60_000, claimedAt: now - 59 * 60_000, finishedAt: now - 40 * 60_000, resultText: "整理好了，檔案在桌面\n第二行" },
+      { id: "bbbb2222cccc", text: "整理桌面", source: "text", userId: OWNER, status: "done", createdAt: now - 60 * 60_000, claimedAt: now - 59 * 60_000, finishedAt: now - 40 * 60_000, resultText: "🐈 nanobot\n整理好了，檔案在桌面\n第二行" },
       { id: "cccc3333dddd", text: "排隊的", source: "text", userId: OWNER, status: "pending", createdAt: now - 60_000 },
+      { id: "dddd4444eeee", text: "被遺落的", source: "text", userId: OWNER, status: "claimed", createdAt: now - 52 * 60_000, claimedAt: now - 50 * 60_000 },
     ],
     now,
   );
@@ -348,6 +349,9 @@ test("任務清單:解析、列表格式與 routeMessage 流程", async () => {
   assert.match(listText, /目前：↳ write_file/);
   assert.match(listText, /最後活動：1 分鐘前/);
   assert.match(listText, /結果：整理好了，檔案在桌面/);
+  assert.doesNotMatch(listText, /結果：🐈/);
+  assert.match(listText, /dddd4444 被遺落的（⚠️ 執行端失聯,已 50 分鐘 沒下文）/);
+  assert.match(listText, /撿回重跑/);
   assert.match(listText, /已完成,耗時 19 分鐘/);
   assert.match(listText, /排隊中/);
 
