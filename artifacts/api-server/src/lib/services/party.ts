@@ -1,5 +1,30 @@
 import { randomUUID, randomBytes } from "node:crypto";
 import { sql } from "drizzle-orm";
+import { PARTY_SCRIPT_SEEDS_WEB, PARTY_VENUE_SEEDS_WEB } from "./party-seed-data";
+
+/** v5 種子形狀（手寫種子與抓取種子共用；抓取種子在 party-seed-data.ts）。 */
+export interface PartyScriptSeed {
+  name: string;
+  players: number;
+  genres: string;
+  kind: PartyEventType;
+  city: string;
+  studio: string;
+  source?: string;
+  /** v5：封面圖原始網址（抓取種子才有；只存參照，不轉存圖檔本體到 repo） */
+  coverUrl?: string;
+  /** v5：封面圖本機存檔相對路徑（~/workspace/party-system/covers/…，備份用） */
+  coverFile?: string;
+}
+
+export interface PartyVenueSeed {
+  name: string;
+  city: string;
+  kind: PartyVenueKind;
+  district: string;
+  address: string;
+  source: string;
+}
 
 // ════════════════════════════════════════════════════════════════════════
 // 揪團系統 v1（仿 que1go／缺一角）
@@ -45,9 +70,12 @@ export const COMMON_CITIES = [
 ];
 
 /**
- * v4：開團點選流程的種子場地（下拉選單用；venue 本身仍是自由文字，
- * 選單之外可選「自訂」手填）。city 是選了場地後自動帶入的預設值，
- * 站主可再改。新增常去的店家往這裡加一筆即可。
+ * v5：場地改存 party_venues 表（管理頁可新增/刪除，開團下拉依
+ * 地區＋類型動態查）。PARTY_VENUES 常數保留兩個用途：
+ *  1. party_venues 表第一次建立且為空時的種子來源；
+ *  2. 管理頁 HTML 的靜態初始下拉（JS 載入後會被 API 結果取代），
+ *     也是 API/DB 不可用時頁面上的退路清單。
+ * venue 本身仍是自由文字，下拉之外可選「自訂」手填。
  */
 export const PARTY_VENUES: { name: string; city: string }[] = [
   { name: "謀殺衛斯理天祥館", city: "台北" },
@@ -55,16 +83,46 @@ export const PARTY_VENUES: { name: string; city: string }[] = [
   { name: "常望火劇本工作室", city: "台北" },
 ];
 
+/** v5：場地適用類型（both = 劇本殺/密室都接）。 */
+export type PartyVenueKind = PartyEventType | "both";
+
+export interface PartyVenue {
+  id: string;
+  name: string;
+  /** 城市（場地必有城市，不像劇本可不限） */
+  city: string;
+  kind: PartyVenueKind;
+  /** v5：行政區（抓取種子才有，例「中山區」），手寫場地留空 */
+  district: string;
+  /** v5：地址（抓取種子才有），手寫場地留空 */
+  address: string;
+  /** v5：資料來源標記（例「Larpedia」「逃脫吧」），手寫資料留空 */
+  source: string;
+  createdAt: number;
+}
+
 // ── v4：劇本目錄（開團第一步點選用） ────────────────────────────
 
 export interface PartyScript {
   id: string;
-  /** 劇本名 */
+  /** 劇本名／密室主題名 */
   name: string;
   /** 人數（幾人本），0 = 未標示 */
   players: number;
   /** 類型字串，例「推理」「情感・歡樂・現代」 */
   genres: string;
+  /** v5：分類（larp 劇本／escape 密室主題），舊資料一律 larp */
+  kind: PartyEventType;
+  /** v5：城市，"" = 不限地區（任何地區都列出） */
+  city: string;
+  /** v5：店家/工作室名，"" = 未指定；選到帶 studio 的劇本會自動帶入地點 */
+  studio: string;
+  /** v5：資料來源標記（例「Larpedia」「逃脫吧」），手寫資料留空 */
+  source: string;
+  /** v5：封面圖原始網址（來源站 CDN），"" = 無；顯示面有值才出圖，失敗退回文字磚 */
+  coverUrl: string;
+  /** v5：封面圖本機存檔相對路徑（備份；站上顯示先用 coverUrl），"" = 未存檔 */
+  coverFile: string;
   createdAt: number;
 }
 
@@ -72,18 +130,21 @@ export interface PartyScript {
  * 種子劇本：目錄第一次建立（表是空的）時植入，之後站主在管理頁
  * 可自由新增/刪除。人數/類型是合理預設，未查證者以常見值給，
  * 站主發現不對在管理頁刪掉重加即可（見 REPORT-7）。
+ * v5：補 kind/city/studio——已知對應的兩本帶城市與店家，其餘
+ * city/studio 留空（不限地區）；密室主題種子 0 筆（不編造工作室），
+ * 靠管理頁新增。
  */
-export const PARTY_SCRIPT_SEEDS: { name: string; players: number; genres: string }[] = [
-  { name: "阿爾戈斯遺忘循環", players: 3, genres: "推理" },
-  { name: "LIFE AGAIN 歸書", players: 6, genres: "情感" },
-  { name: "一方煙火", players: 6, genres: "情感・歡樂・現代" },
-  { name: "厲害了我的國", players: 8, genres: "" },
-  { name: "無盡夏的謊言", players: 6, genres: "" },
-  { name: "法徒", players: 7, genres: "推理" },
-  { name: "北國之春", players: 6, genres: "情感" },
-  { name: "布杜拉島", players: 6, genres: "" },
-  { name: "皮下之芳", players: 6, genres: "" },
-  { name: "高天原", players: 6, genres: "" },
+export const PARTY_SCRIPT_SEEDS: PartyScriptSeed[] = [
+  { name: "阿爾戈斯遺忘循環", players: 3, genres: "推理", kind: "larp", city: "", studio: "" },
+  { name: "LIFE AGAIN 歸書", players: 6, genres: "情感", kind: "larp", city: "", studio: "" },
+  { name: "一方煙火", players: 6, genres: "情感・歡樂・現代", kind: "larp", city: "", studio: "" },
+  { name: "厲害了我的國", players: 8, genres: "", kind: "larp", city: "台北", studio: "謀殺衛斯理天祥館" },
+  { name: "無盡夏的謊言", players: 6, genres: "", kind: "larp", city: "台北", studio: "優雅謀殺工作室" },
+  { name: "法徒", players: 7, genres: "推理", kind: "larp", city: "", studio: "" },
+  { name: "北國之春", players: 6, genres: "情感", kind: "larp", city: "", studio: "" },
+  { name: "布杜拉島", players: 6, genres: "", kind: "larp", city: "", studio: "" },
+  { name: "皮下之芳", players: 6, genres: "", kind: "larp", city: "", studio: "" },
+  { name: "高天原", players: 6, genres: "", kind: "larp", city: "", studio: "" },
 ];
 
 export interface PartyEvent {
@@ -125,6 +186,8 @@ export interface PartyEvent {
   roleNote: string;
   /** v2：主揪聯絡備註，例如「加我 LINE：xxx」，可空。v4 開團 UI 的「說明・給成員的話」也存這裡。 */
   contactNote: string;
+  /** v5：封面圖原始網址（開團選到目錄劇本時由該劇本帶入），"" = 無 */
+  coverUrl: string;
   hostName: string;
   status: PartyEventStatus;
   createdAt: number;
@@ -157,6 +220,7 @@ interface PartyStore {
   byCode: Map<string, string>; // code -> event id
   joins: Map<string, PartyJoin[]>; // event id -> joins（照加入順序）
   scripts: Map<string, PartyScript>; // v4 劇本目錄 by id
+  venues: Map<string, PartyVenue>; // v5 場地目錄 by id
 }
 
 const memory: PartyStore = {
@@ -164,6 +228,7 @@ const memory: PartyStore = {
   byCode: new Map(),
   joins: new Map(),
   scripts: new Map(),
+  venues: new Map(),
 };
 
 type DbModule = typeof import("@workspace/db");
@@ -241,13 +306,57 @@ async function ensureTables(db: Db): Promise<void> {
       await db.execute(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS role_note text NOT NULL DEFAULT ''`,
       );
-      // v4 劇本目錄。
+      // v4 劇本目錄。v5 補 kind/city/studio/source 四欄（地區動態篩選
+      // 與來源標記用）。
       await db.execute(
         sql`CREATE TABLE IF NOT EXISTS party_scripts (
           id text PRIMARY KEY,
           name text NOT NULL,
           players integer NOT NULL DEFAULT 0,
           genres text NOT NULL DEFAULT '',
+          created_at bigint NOT NULL,
+          kind text NOT NULL DEFAULT 'larp',
+          city text NOT NULL DEFAULT '',
+          studio text NOT NULL DEFAULT '',
+          source text NOT NULL DEFAULT '',
+          cover_url text NOT NULL DEFAULT '',
+          cover_file text NOT NULL DEFAULT ''
+        )`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'larp'`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS city text NOT NULL DEFAULT ''`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS studio text NOT NULL DEFAULT ''`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT ''`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS cover_url text NOT NULL DEFAULT ''`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS cover_file text NOT NULL DEFAULT ''`,
+      );
+      // v5：events 也帶封面網址（開團時從目錄劇本複製一份，劇本刪掉後
+      // 公開頁仍顯示；來源存檔路徑只留在 scripts，不進公開頁資料）。
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS cover_url text NOT NULL DEFAULT ''`,
+      );
+      // v5 場地目錄（取代 v4 的 PARTY_VENUES 寫死常數；常數保留為種子
+      // 來源與管理頁靜態退路）。
+      await db.execute(
+        sql`CREATE TABLE IF NOT EXISTS party_venues (
+          id text PRIMARY KEY,
+          name text NOT NULL,
+          city text NOT NULL DEFAULT '',
+          kind text NOT NULL DEFAULT 'larp',
+          district text NOT NULL DEFAULT '',
+          address text NOT NULL DEFAULT '',
+          source text NOT NULL DEFAULT '',
           created_at bigint NOT NULL
         )`,
       );
@@ -281,18 +390,72 @@ async function ensureScriptSeeds(): Promise<void> {
   if (scriptsSeedAttempted) return;
   scriptsSeedAttempted = true;
   if (memory.scripts.size > 0) return;
+  // v5：手寫種子＋抓取種子（party-seed-data.ts）合併；同名同城重複時
+  // 抓取資料覆蓋手寫（抓取 Map 後寫入同 key 即覆蓋）。
+  const merged = new Map<string, PartyScriptSeed>();
+  for (const s of PARTY_SCRIPT_SEEDS) merged.set(`${s.name}|${s.city}`, s);
+  for (const s of PARTY_SCRIPT_SEEDS_WEB) merged.set(`${s.name}|${s.city}`, s);
   const now = Date.now();
-  for (let i = 0; i < PARTY_SCRIPT_SEEDS.length; i++) {
-    const seed = PARTY_SCRIPT_SEEDS[i];
+  let i = 0;
+  for (const seed of merged.values()) {
     const rec: PartyScript = {
       id: randomUUID(),
       name: seed.name,
       players: seed.players,
       genres: seed.genres,
+      kind: seed.kind,
+      city: seed.city,
+      studio: seed.studio,
+      source: seed.source ?? "",
+      coverUrl: seed.coverUrl ?? "",
+      coverFile: seed.coverFile ?? "",
       createdAt: now + i, // 保持種子清單順序
     };
+    i++;
     memory.scripts.set(rec.id, rec);
     await dbInsertScript(rec);
+  }
+}
+
+/**
+ * v5 場地種子：機制同劇本（process 內只植一次、表空才植）。
+ * 來源：PARTY_VENUES 手寫三家（kind=larp、source 空）＋抓取種子
+ * （party-seed-data.ts，含 Larpedia/劇點的 larp 店家與逃脫吧的
+ * escape 工作室）；同名同城重複以抓取資料為準。
+ */
+let venuesSeedAttempted = false;
+async function ensureVenueSeeds(): Promise<void> {
+  if (venuesSeedAttempted) return;
+  venuesSeedAttempted = true;
+  if (memory.venues.size > 0) return;
+  const merged = new Map<string, PartyVenueSeed>();
+  for (const v of PARTY_VENUES) {
+    merged.set(`${v.name}|${v.city}`, {
+      name: v.name,
+      city: v.city,
+      kind: "larp",
+      district: "",
+      address: "",
+      source: "",
+    });
+  }
+  for (const v of PARTY_VENUE_SEEDS_WEB) merged.set(`${v.name}|${v.city}`, v);
+  const now = Date.now();
+  let i = 0;
+  for (const seed of merged.values()) {
+    const rec: PartyVenue = {
+      id: randomUUID(),
+      name: seed.name,
+      city: seed.city,
+      kind: seed.kind,
+      district: seed.district,
+      address: seed.address,
+      source: seed.source,
+      createdAt: now + i,
+    };
+    i++;
+    memory.venues.set(rec.id, rec);
+    await dbInsertVenue(rec);
   }
 }
 
@@ -301,12 +464,13 @@ async function syncFromDb(): Promise<boolean> {
   const mod = await loadDbModule();
   if (!mod) {
     await ensureScriptSeeds();
+    await ensureVenueSeeds();
     return false;
   }
   try {
     await ensureTables(mod.db);
     const evRows = await mod.db.execute(
-      sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note
+      sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url
           FROM party_events ORDER BY created_at DESC`,
     );
     const joinRows = await mod.db.execute(
@@ -314,13 +478,18 @@ async function syncFromDb(): Promise<boolean> {
           FROM party_joins ORDER BY created_at ASC`,
     );
     const scriptRows = await mod.db.execute(
-      sql`SELECT id, name, players, genres, created_at
+      sql`SELECT id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file
           FROM party_scripts ORDER BY created_at ASC`,
+    );
+    const venueRows = await mod.db.execute(
+      sql`SELECT id, name, city, kind, district, address, source, created_at
+          FROM party_venues ORDER BY created_at ASC`,
     );
     memory.events.clear();
     memory.byCode.clear();
     memory.joins.clear();
     memory.scripts.clear();
+    memory.venues.clear();
     for (const r of evRows.rows as Record<string, unknown>[]) {
       const ev = rowToEvent(r);
       memory.events.set(ev.id, ev);
@@ -336,7 +505,12 @@ async function syncFromDb(): Promise<boolean> {
       const s = rowToScript(r);
       memory.scripts.set(s.id, s);
     }
+    for (const r of venueRows.rows as Record<string, unknown>[]) {
+      const v = rowToVenue(r);
+      memory.venues.set(v.id, v);
+    }
     await ensureScriptSeeds();
+    await ensureVenueSeeds();
     return true;
   } catch (err) {
     partyLog({ msg: "db sync failed, memory fallback", err: String(err) });
@@ -344,6 +518,7 @@ async function syncFromDb(): Promise<boolean> {
     // 死埠的冒煙情境）；旗標保證同 process 只植一次，DB 復原後以 DB
     // 內容為準（下次成功 sync 會整表重載）。
     await ensureScriptSeeds();
+    await ensureVenueSeeds();
     return false;
   }
 }
@@ -377,6 +552,7 @@ function rowToEvent(r: Record<string, unknown>): PartyEvent {
     beginnerOk: cleanCount(r.beginner_ok) > 0,
     roleNote: String(r.role_note ?? ""),
     contactNote: String(r.contact_note ?? ""),
+    coverUrl: String(r.cover_url ?? ""),
     hostName: String(r.host_name),
     status: r.status === "closed" ? "closed" : "open",
     createdAt: Number(r.created_at),
@@ -389,6 +565,25 @@ function rowToScript(r: Record<string, unknown>): PartyScript {
     name: String(r.name),
     players: cleanCount(r.players),
     genres: String(r.genres ?? ""),
+    kind: r.kind === "escape" ? "escape" : "larp",
+    city: String(r.city ?? ""),
+    studio: String(r.studio ?? ""),
+    source: String(r.source ?? ""),
+    coverUrl: String(r.cover_url ?? ""),
+    coverFile: String(r.cover_file ?? ""),
+    createdAt: Number(r.created_at),
+  };
+}
+
+function rowToVenue(r: Record<string, unknown>): PartyVenue {
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    city: String(r.city ?? ""),
+    kind: r.kind === "escape" ? "escape" : r.kind === "both" ? "both" : "larp",
+    district: String(r.district ?? ""),
+    address: String(r.address ?? ""),
+    source: String(r.source ?? ""),
     createdAt: Number(r.created_at),
   };
 }
@@ -409,8 +604,8 @@ async function dbInsertEvent(ev: PartyEvent): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note)
-          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote}, ${ev.needMale}, ${ev.needFemale}, ${ev.needAny}, ${ev.canCrossdress ? 1 : 0}, ${ev.beginnerOk ? 1 : 0}, ${ev.roleNote})`,
+      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url)
+          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote}, ${ev.needMale}, ${ev.needFemale}, ${ev.needAny}, ${ev.canCrossdress ? 1 : 0}, ${ev.beginnerOk ? 1 : 0}, ${ev.roleNote}, ${ev.coverUrl})`,
     );
   } catch (err) {
     partyLog({ msg: "event insert failed, memory only", err: String(err) });
@@ -445,6 +640,30 @@ async function dbUpdateStatus(id: string, status: PartyEventStatus): Promise<voi
   }
 }
 
+async function dbUpdateStartsAt(id: string, startsAt: number): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`UPDATE party_events SET starts_at = ${startsAt} WHERE id = ${id}`,
+    );
+  } catch (err) {
+    partyLog({ msg: "starts_at update failed, memory only", err: String(err) });
+  }
+}
+
+async function dbDeleteJoin(joinId: string): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(sql`DELETE FROM party_joins WHERE id = ${joinId}`);
+  } catch (err) {
+    partyLog({ msg: "join delete failed, memory only", err: String(err) });
+  }
+}
+
 async function dbDeleteEvent(id: string): Promise<void> {
   const mod = await loadDbModule();
   if (!mod) return;
@@ -463,12 +682,38 @@ async function dbInsertScript(s: PartyScript): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_scripts (id, name, players, genres, created_at)
-          VALUES (${s.id}, ${s.name}, ${s.players}, ${s.genres}, ${s.createdAt})
+      sql`INSERT INTO party_scripts (id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file)
+          VALUES (${s.id}, ${s.name}, ${s.players}, ${s.genres}, ${s.createdAt}, ${s.kind}, ${s.city}, ${s.studio}, ${s.source}, ${s.coverUrl}, ${s.coverFile})
           ON CONFLICT (id) DO NOTHING`,
     );
   } catch (err) {
     partyLog({ msg: "script insert failed, memory only", err: String(err) });
+  }
+}
+
+async function dbInsertVenue(v: PartyVenue): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`INSERT INTO party_venues (id, name, city, kind, district, address, source, created_at)
+          VALUES (${v.id}, ${v.name}, ${v.city}, ${v.kind}, ${v.district}, ${v.address}, ${v.source}, ${v.createdAt})
+          ON CONFLICT (id) DO NOTHING`,
+    );
+  } catch (err) {
+    partyLog({ msg: "venue insert failed, memory only", err: String(err) });
+  }
+}
+
+async function dbDeleteVenue(id: string): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(sql`DELETE FROM party_venues WHERE id = ${id}`);
+  } catch (err) {
+    partyLog({ msg: "venue delete failed, memory only", err: String(err) });
   }
 }
 
@@ -521,6 +766,8 @@ export interface CreateEventInput {
   /** v4 指定角色（選填） */
   roleNote: string;
   contactNote: string;
+  /** v5 封面圖原始網址（開團選到目錄劇本時帶入），"" = 無 */
+  coverUrl: string;
   hostName: string;
 }
 
@@ -537,6 +784,14 @@ function cleanOptionalText(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
   const t = v.trim();
   if (t.length > max) return null;
+  return t;
+}
+
+/** v5 封面網址：可空；有值必須是 http(s) 開頭（擋 javascript: 等注入）。 */
+function cleanCoverUrl(v: unknown): string | null {
+  const t = cleanOptionalText(v, 500);
+  if (t === null) return null;
+  if (t !== "" && !/^https?:\/\//i.test(t)) return null;
   return t;
 }
 
@@ -603,6 +858,8 @@ export function validateCreateEvent(
   }
   const roleNote = cleanOptionalText(raw.roleNote, 100);
   if (roleNote === null) return { ok: false, error: "roleNote 最多 100 字" };
+  const coverUrl = cleanCoverUrl(raw.coverUrl);
+  if (coverUrl === null) return { ok: false, error: "coverUrl 必須是 http(s) 網址（最多 500 字）" };
   return {
     ok: true,
     value: {
@@ -611,6 +868,7 @@ export function validateCreateEvent(
       venue,
       hostName,
       city,
+      coverUrl,
       needNote,
       needMale,
       needFemale,
@@ -695,6 +953,7 @@ export async function createEvent(input: CreateEventInput): Promise<PartyEvent> 
     beginnerOk: input.beginnerOk,
     roleNote: input.roleNote,
     contactNote: input.contactNote,
+    coverUrl: input.coverUrl,
     hostName: input.hostName,
     status: "open",
     createdAt: Date.now(),
@@ -750,6 +1009,18 @@ export interface CreateScriptInput {
   name: string;
   players: number;
   genres: string;
+  /** v5 分類（預設 larp） */
+  kind: PartyEventType;
+  /** v5 城市（"" = 不限地區） */
+  city: string;
+  /** v5 店家/工作室（"" = 未指定） */
+  studio: string;
+  /** v5 來源標記（管理頁手動新增留空） */
+  source: string;
+  /** v5 封面圖原始網址（選填，貼網址即可） */
+  coverUrl: string;
+  /** v5 封面圖本機存檔相對路徑（抓取管線寫入；管理頁手動新增留空） */
+  coverFile: string;
 }
 
 export function validateCreateScript(
@@ -764,7 +1035,24 @@ export function validateCreateScript(
   }
   const genres = cleanOptionalText(raw.genres, 60);
   if (genres === null) return { ok: false, error: "genres 最多 60 字" };
-  return { ok: true, value: { name, players, genres } };
+  let kind: PartyEventType = "larp";
+  if (raw.kind !== undefined && raw.kind !== null && raw.kind !== "") {
+    if (raw.kind !== "larp" && raw.kind !== "escape") {
+      return { ok: false, error: "kind 必須是 larp（劇本殺）或 escape（密室）" };
+    }
+    kind = raw.kind;
+  }
+  const city = cleanOptionalText(raw.city, 20);
+  if (city === null) return { ok: false, error: "city 最多 20 字" };
+  const studio = cleanOptionalText(raw.studio, 60);
+  if (studio === null) return { ok: false, error: "studio 最多 60 字" };
+  const source = cleanOptionalText(raw.source, 30);
+  if (source === null) return { ok: false, error: "source 最多 30 字" };
+  const coverUrl = cleanCoverUrl(raw.coverUrl);
+  if (coverUrl === null) return { ok: false, error: "coverUrl 必須是 http(s) 網址（最多 500 字）" };
+  const coverFile = cleanOptionalText(raw.coverFile, 300);
+  if (coverFile === null) return { ok: false, error: "coverFile 最多 300 字" };
+  return { ok: true, value: { name, players, genres, kind, city, studio, source, coverUrl, coverFile } };
 }
 
 /** 劇本目錄（照建立順序，種子在最前面）。 */
@@ -780,6 +1068,12 @@ export async function createScript(input: CreateScriptInput): Promise<PartyScrip
     name: input.name,
     players: input.players,
     genres: input.genres,
+    kind: input.kind,
+    city: input.city,
+    studio: input.studio,
+    source: input.source,
+    coverUrl: input.coverUrl,
+    coverFile: input.coverFile,
     createdAt: Date.now(),
   };
   memory.scripts.set(rec.id, rec);
@@ -794,6 +1088,133 @@ export async function deleteScript(id: string): Promise<boolean> {
   memory.scripts.delete(id);
   await dbDeleteScript(id);
   return true;
+}
+
+// ── v5 目錄查詢（地區動態篩選＋彙總） ──────────────────────────
+
+export interface CatalogFilter {
+  kind?: PartyEventType;
+  city?: string;
+}
+
+export interface ScriptCatalog {
+  scripts: PartyScript[];
+  /** 彙總：篩選結果中不重複的 studio 數（有標店家的才算） */
+  studioCount: number;
+  /** 彙總：篩選結果的劇本/主題數 */
+  scriptCount: number;
+  /** 該 kind 底下有資料的城市（動態產生，給地區點選用；不含「不限」） */
+  cities: string[];
+}
+
+/**
+ * 劇本目錄動態查詢：
+ * - kind 有給才篩分類。
+ * - city 有給時，列出 city 相同 **或 city 為空（不限地區）** 的劇本
+ *   ——不限地區的劇本在每個地區都可玩，彙總數字與列表一致。
+ * - cities 只看 kind（不看 city），讓 UI 能列出該分類所有有資料的城市。
+ */
+export async function listScriptsCatalog(filter: CatalogFilter = {}): Promise<ScriptCatalog> {
+  const all = await listScripts();
+  const byKind = filter.kind ? all.filter((s) => s.kind === filter.kind) : all;
+  const cities: string[] = [];
+  for (const s of byKind) {
+    if (s.city && !cities.includes(s.city)) cities.push(s.city);
+  }
+  const scripts = filter.city
+    ? byKind.filter((s) => s.city === filter.city || s.city === "")
+    : byKind;
+  const studios = new Set(scripts.map((s) => s.studio).filter(Boolean));
+  return { scripts, studioCount: studios.size, scriptCount: scripts.length, cities };
+}
+
+// ── v5 場地目錄 CRUD ────────────────────────────────────────────
+
+export interface CreateVenueInput {
+  name: string;
+  city: string;
+  kind: PartyVenueKind;
+  district: string;
+  address: string;
+  source: string;
+}
+
+export function validateCreateVenue(
+  raw: Record<string, unknown>,
+): { ok: true; value: CreateVenueInput } | { ok: false; error: string } {
+  const name = cleanText(raw.name, 60);
+  if (!name) return { ok: false, error: "name 必填（1–60 字）" };
+  const city = cleanText(raw.city, 20);
+  if (!city) return { ok: false, error: "city 必填（1–20 字）" };
+  let kind: PartyVenueKind = "larp";
+  if (raw.kind !== undefined && raw.kind !== null && raw.kind !== "") {
+    if (raw.kind !== "larp" && raw.kind !== "escape" && raw.kind !== "both") {
+      return { ok: false, error: "kind 必須是 larp / escape / both" };
+    }
+    kind = raw.kind;
+  }
+  const district = cleanOptionalText(raw.district, 20);
+  if (district === null) return { ok: false, error: "district 最多 20 字" };
+  const address = cleanOptionalText(raw.address, 120);
+  if (address === null) return { ok: false, error: "address 最多 120 字" };
+  const source = cleanOptionalText(raw.source, 30);
+  if (source === null) return { ok: false, error: "source 最多 30 字" };
+  return { ok: true, value: { name, city, kind, district, address, source } };
+}
+
+/** 場地目錄（照建立順序，種子在最前面）。 */
+export async function listVenues(): Promise<PartyVenue[]> {
+  await syncFromDb();
+  return [...memory.venues.values()].sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export async function createVenue(input: CreateVenueInput): Promise<PartyVenue> {
+  await syncFromDb();
+  const rec: PartyVenue = {
+    id: randomUUID(),
+    name: input.name,
+    city: input.city,
+    kind: input.kind,
+    district: input.district,
+    address: input.address,
+    source: input.source,
+    createdAt: Date.now(),
+  };
+  memory.venues.set(rec.id, rec);
+  await dbInsertVenue(rec);
+  return rec;
+}
+
+/** 刪除目錄裡的一個場地；找不到回 false。 */
+export async function deleteVenue(id: string): Promise<boolean> {
+  await syncFromDb();
+  if (!memory.venues.has(id)) return false;
+  memory.venues.delete(id);
+  await dbDeleteVenue(id);
+  return true;
+}
+
+export interface VenueCatalog {
+  venues: PartyVenue[];
+  /** 該 kind 底下有場地的城市（動態產生；不看 city 篩選） */
+  cities: string[];
+}
+
+/**
+ * 場地動態查詢：kind 有給時列 kind 相同或 both 的場地；city 有給時
+ * 只列該城市。cities 只看 kind，讓 UI 地區清單與劇本端合併使用。
+ */
+export async function listVenuesCatalog(filter: CatalogFilter = {}): Promise<VenueCatalog> {
+  const all = await listVenues();
+  const byKind = filter.kind
+    ? all.filter((v) => v.kind === filter.kind || v.kind === "both")
+    : all;
+  const cities: string[] = [];
+  for (const v of byKind) {
+    if (v.city && !cities.includes(v.city)) cities.push(v.city);
+  }
+  const venues = filter.city ? byKind.filter((v) => v.city === filter.city) : byKind;
+  return { venues, cities };
 }
 
 function withJoins(ev: PartyEvent): PartyEventWithJoins {
@@ -880,11 +1301,63 @@ export async function setEventStatus(
   return withJoins(ev);
 }
 
+/** v6：改時間（主揪在管理頁改 startsAt）。找不到回 null。 */
+export async function updateEventStartsAt(
+  id: string,
+  startsAt: number,
+): Promise<PartyEventWithJoins | null> {
+  await syncFromDb();
+  const ev = memory.events.get(id);
+  if (!ev) return null;
+  ev.startsAt = startsAt;
+  await dbUpdateStartsAt(id, startsAt);
+  return withJoins(ev);
+}
+
+/**
+ * v6：取消整團——先取含名單的快照供通知用，再比照 deleteEvent 刪除
+ * （含名單）。與「截止報名」（closed，團還在、只是停收）不同：取消是
+ * 整團不存在了。找不到回 null。
+ */
+export async function cancelEvent(id: string): Promise<PartyEventWithJoins | null> {
+  await syncFromDb();
+  const ev = memory.events.get(id);
+  if (!ev) return null;
+  const snapshot = withJoins(ev);
+  memory.events.delete(id);
+  memory.byCode.delete(ev.code);
+  memory.joins.delete(id);
+  await dbDeleteEvent(id);
+  return snapshot;
+}
+
+/**
+ * v6：移除單筆報名（主揪在管理頁踢掉測試/誤報的名單）；人數是衍生值
+ * （headcount/spotsLeft 由 joins 即時算），移除後自動重算。事件或該筆
+ * 不存在回 null。
+ */
+export async function removeJoin(
+  eventId: string,
+  joinId: string,
+): Promise<PartyEventWithJoins | null> {
+  await syncFromDb();
+  const ev = memory.events.get(eventId);
+  if (!ev) return null;
+  const list = memory.joins.get(eventId) ?? [];
+  const idx = list.findIndex((j) => j.id === joinId);
+  if (idx < 0) return null;
+  list.splice(idx, 1);
+  memory.joins.set(eventId, list);
+  await dbDeleteJoin(joinId);
+  return withJoins(ev);
+}
+
 export type JoinResult =
   | { kind: "joined"; join: PartyJoin; event: PartyEventWithJoins }
   | { kind: "already"; join: PartyJoin; event: PartyEventWithJoins }
   | { kind: "full"; event: PartyEventWithJoins }
   | { kind: "closed"; event: PartyEventWithJoins }
+  | { kind: "owner"; event: PartyEventWithJoins }
   | { kind: "notfound" };
 
 export async function joinEvent(
@@ -893,6 +1366,14 @@ export async function joinEvent(
 ): Promise<JoinResult> {
   const found = await getEventByCode(code);
   if (!found) return { kind: "notfound" };
+  // v6：主揪本人（OWNER_LINE_USER_ID）不進報名名單——主揪本來就在團裡
+  // （seatsTaken 的概念），自己按加入只會多占一個名額、還會收到自己
+  // 的報名通知。bot 與 web 兩條加入路徑都走這裡，一處擋下即可；
+  // env 未設定時不啟用此判斷。
+  const ownerId = process.env.OWNER_LINE_USER_ID;
+  if (ownerId && input.lineUserId === ownerId) {
+    return { kind: "owner", event: found };
+  }
   const existing = found.joins.find((j) => j.lineUserId === input.lineUserId);
   if (existing) return { kind: "already", join: existing, event: found };
   if (found.status !== "open") return { kind: "closed", event: found };
@@ -957,13 +1438,15 @@ export function ogDescription(ev: PartyEventWithJoins): string {
 }
 
 /**
- * 測試用：清空 in-memory 狀態（含劇本目錄）。
- * 注意：種子旗標 scriptsSeedAttempted 不重置——reset 後目錄保持空，
- * 測試要目錄資料自己 createScript 建（種子行為由 party3 測試專驗）。
+ * 測試用：清空 in-memory 狀態（含劇本目錄與場地目錄）。
+ * 注意：種子旗標 scriptsSeedAttempted／venuesSeedAttempted 不重置——
+ * reset 後目錄保持空，測試要目錄資料自己 create 建（種子行為由
+ * party3／party4 測試專驗）。
  */
 export function __resetPartyMemory(): void {
   memory.events.clear();
   memory.byCode.clear();
   memory.joins.clear();
   memory.scripts.clear();
+  memory.venues.clear();
 }

@@ -118,6 +118,7 @@ function renderEventPage(req: Request, ev: PartyEventWithJoins): string {
   ul li:last-child { border-bottom: none; }
   ul li.empty { color: #9aa7b1; }
   #joinBtn { display: block; width: 100%; min-height: 56px; border: none; border-radius: 14px; background: #f5b942; color: #101418; font-size: 19px; font-weight: 700; cursor: pointer; }
+  .cover { display: block; width: 100%; border-radius: 14px; margin-bottom: 16px; }
   #joinBtn:disabled { background: #39434e; color: #9aa7b1; cursor: default; }
   #joinBtn.joined { background: #2e7d4f; color: #fff; }
   .hint { color: #9aa7b1; font-size: 14px; text-align: center; margin-top: 10px; line-height: 1.6; }
@@ -129,6 +130,7 @@ function renderEventPage(req: Request, ev: PartyEventWithJoins): string {
   <span class="brand">不說揪團</span>
   <h1>《${escapeHtml(ev.title)}》</h1>
   <div class="state${joinable ? "" : " off"}">${escapeHtml(statusLabel(ev))}</div>
+  ${ev.coverUrl ? `<img class="cover" src="${escapeHtml(ev.coverUrl)}" alt="《${escapeHtml(ev.title)}》封面" loading="lazy" onerror="this.remove()">` : ""}
   <div class="card">
     <div class="row"><span class="k">分類</span><span class="v">${escapeHtml(PARTY_TYPE_LABELS[ev.type])}</span></div>
     <div class="row"><span class="k">時間</span><span class="v">${escapeHtml(formatWhen(ev.startsAt))}</span></div>
@@ -259,6 +261,7 @@ const LIST_STYLE = `
   .filters select { flex: 1; min-width: 120px; min-height: 44px; background: #1a2129; border: 1px solid #2b3641; border-radius: 10px; color: #e8edf1; font-size: 16px; padding: 8px; }
   .filters button { min-height: 44px; border: none; border-radius: 10px; background: #39434e; color: #e8edf1; font-size: 16px; font-weight: 700; padding: 0 20px; cursor: pointer; }
   a.card { display: block; background: #1a2129; border: 1px solid #2b3641; border-radius: 14px; padding: 16px 18px; margin-bottom: 12px; text-decoration: none; color: #e8edf1; }
+  .card-cover { display: block; width: 100%; height: 150px; object-fit: cover; border-radius: 10px; margin-bottom: 10px; }
   a.card:active { background: #232d38; }
   .card-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
   .badge { font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: #2b3641; color: #e8edf1; }
@@ -314,6 +317,7 @@ function renderListPage(
             ? `<span class="tags">${badges.map((b) => `<span class="tag">${escapeHtml(b)}</span>`).join("")}</span>`
             : "";
           return `<a class="card" href="/g/${ev.code}">
+      ${ev.coverUrl ? `<img class="card-cover" src="${escapeHtml(ev.coverUrl)}" alt="" loading="lazy" onerror="this.remove()">` : ""}
       <div class="card-top"><span class="badge${ev.type === "escape" ? " escape" : ""}">${escapeHtml(PARTY_TYPE_LABELS[ev.type])}</span>${lack}</div>
       <h2>《${escapeHtml(ev.title)}》</h2>
       <p class="meta">${escapeHtml(formatWhen(ev.startsAt))}・${escapeHtml(place)}<br>${ev.fee > 0 ? `每人 ${ev.fee} 元` : "免費"}・目前 ${ev.headcount}/${ev.seatsTotal} 人${needText ? `<br><span class="need">${escapeHtml(needText)}</span>` : ""}</p>
@@ -426,6 +430,11 @@ router.post("/g/:code/join", async (req, res) => {
     res.status(404).json({ error: "event not found" });
     return;
   }
+  if (result.kind === "owner") {
+    // v6：主揪本人（LIFF 帶入的身分 == OWNER_LINE_USER_ID）不用報名。
+    res.status(409).json({ error: "這是你開的團，不用報名" });
+    return;
+  }
   if (result.kind === "full") {
     res.status(409).json({ error: "本團已額滿", spotsLeft: 0 });
     return;
@@ -503,6 +512,17 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   .dock button { min-height: 48px; flex: none; }
   .dock button:disabled { background: #39434e; color: #9aa7b1; cursor: default; }
   .dockpad { height: 84px; }
+  /* v5 地區動態：城市 chips、目錄彙總行、封面圖、場地管理列 */
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0 2px; }
+  .chip { min-height: 40px; padding: 0 16px; border-radius: 999px; background: #101418; border: 1px solid #2b3641; color: #e8edf1; font-size: 15px; font-weight: 700; cursor: pointer; }
+  .chip.sel { background: #f5b942; color: #101418; border-color: #f5b942; }
+  .summary-line { color: #f5b942; font-size: 14px; margin: 8px 0 2px; min-height: 20px; line-height: 1.5; }
+  .tile-cover { position: relative; overflow: hidden; }
+  .tile-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .pv-tile { position: relative; overflow: hidden; }
+  .pv-tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .venue-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid #232c36; font-size: 14px; }
+  .venue-row button { min-height: 36px; padding: 0 12px; font-size: 13px; flex: none; }
 </style>
 </head>
 <body>
@@ -518,7 +538,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     <div class="card">
       <h2 style="margin-top:0">開新團</h2>
       <div class="preview">
-        <div class="pv-tile" id="pvTile">劇本</div>
+        <div class="pv-tile" id="pvTile">劇本<img id="pvCover" class="hidden" alt="" onerror="this.classList.add('hidden')"></div>
         <div class="pv-info">
           <div class="pv-title" id="pvTitle">選一本劇本</div>
           <div class="pv-sub" id="pvSub">人數・類型</div>
@@ -526,6 +546,11 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           <div class="pv-line"><span id="pvPlace">地點</span><span class="pv-need" id="pvNeed">缺幾位</span></div>
         </div>
       </div>
+      <label>分類</label>
+      <select id="fType"><option value="larp">劇本殺</option><option value="escape">密室逃脫</option></select>
+      <label>地區（點選城市；選「不限」也算選好）</label>
+      <div class="chips" id="cityChips"></div>
+      <p class="summary-line" id="catalogSummary"></p>
       <label>劇本（點一本，或打字搜尋）</label>
       <input id="sSearch" placeholder="打一兩個字找劇本">
       <div class="grid" id="scriptGrid"></div>
@@ -539,12 +564,31 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           <div><label>人數</label><input id="nsPlayers" type="number" min="0" max="99" placeholder="例：6"></div>
           <div><label>類型</label><input id="nsGenres" placeholder="例：情感・歡樂"></div>
         </div>
+        <div class="row2">
+          <div><label>分類</label><select id="nsKind"><option value="larp">劇本殺</option><option value="escape">密室逃脫</option></select></div>
+          <div><label>城市（可空＝不限地區）</label><input id="nsCity" placeholder="例：台北"></div>
+        </div>
+        <label>店家／工作室（可空）</label><input id="nsStudio" placeholder="例：謀殺衛斯理天祥館">
+        <label>封面圖網址（可空，貼圖片網址即可）</label><input id="nsCover" placeholder="https://…">
         <div style="margin-top:10px"><button type="button" class="sub" id="nsAdd">新增到目錄</button></div>
         <p class="msg" id="nsMsg"></p>
         <p class="msg">刪除劇本：點目錄格右上角的 ✕。</p>
       </details>
-      <label>分類</label>
-      <select id="fType"><option value="larp">劇本殺</option><option value="escape">密室逃脫</option></select>
+      <details class="mini">
+        <summary>管理場地（新增／刪除場地）</summary>
+        <label>場地名稱</label><input id="nvName" placeholder="例：某劇本殺店">
+        <div class="row2">
+          <div><label>城市</label><input id="nvCity" placeholder="例：台北"></div>
+          <div><label>適用分類</label><select id="nvKind"><option value="larp">劇本殺</option><option value="escape">密室逃脫</option><option value="both">兩者皆可</option></select></div>
+        </div>
+        <div class="row2">
+          <div><label>行政區（可空）</label><input id="nvDistrict" placeholder="例：中山區"></div>
+          <div><label>地址（可空）</label><input id="nvAddress" placeholder="例：天祥路 35 號 B1"></div>
+        </div>
+        <div style="margin-top:10px"><button type="button" class="sub" id="nvAdd">新增場地</button></div>
+        <p class="msg" id="nvMsg"></p>
+        <div id="nvList"></div>
+      </details>
       <label>主要類型（選劇本後自動帶入，可改）</label>
       <select id="fGenre"><option value="">未選</option><option>推理</option><option>情感</option><option>歡樂</option><option>恐怖</option><option>還原</option><option>機制</option><option>陣營</option><option>現代</option><option>古風</option><option>其他</option></select>
       <div class="row2">
@@ -601,6 +645,12 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   var scripts = [];
   var selected = null; // {kind:"script", script:{...}} 或 {kind:"custom"}
   var needs = { needFemale: 0, needMale: 0, needAny: 0 };
+  // ── v5 地區動態 ────────────────────────────────────────────
+  var selCity = null; // null=未選地區；""=不限；"台北"=指定城市
+  var citiesFromScripts = [];
+  var citiesFromVenues = [];
+  var venuesCache = [];
+  var pendingStudio = ""; // 選到帶 studio 的劇本、等場地清單載完後自動帶入
 
   function tileColor(genres) {
     var g = genres || "";
@@ -615,6 +665,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     var bits = [];
     if (s.players > 0) bits.push(s.players + " 人本");
     if (s.genres) bits.push(s.genres);
+    if (s.studio) bits.push(s.studio);
     return bits.join("・");
   }
   function needSum() { return needs.needFemale + needs.needMale + needs.needAny; }
@@ -640,14 +691,25 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     var q = $("sSearch").value.trim();
     var grid = $("scriptGrid");
     grid.innerHTML = "";
+    var shown = 0;
     scripts.forEach(function (s) {
       if (q && s.name.indexOf(q) < 0 && (s.genres || "").indexOf(q) < 0) return;
+      if (shown >= 120) return; // 目錄可達數百筆，先渲染前 120 格，搜尋縮小範圍
+      shown++;
       var tile = document.createElement("div");
       tile.className = "tile" + (selected && selected.kind === "script" && selected.script.id === s.id ? " sel" : "");
       var cover = document.createElement("div");
       cover.className = "tile-cover";
       cover.style.background = tileColor(s.genres);
       cover.textContent = s.name;
+      if (s.coverUrl) {
+        var img = document.createElement("img");
+        img.src = s.coverUrl;
+        img.alt = "";
+        img.loading = "lazy";
+        img.addEventListener("error", function () { img.remove(); });
+        cover.appendChild(img);
+      }
       var meta = document.createElement("div");
       meta.className = "tile-meta";
       meta.textContent = scriptMeta(s) || "劇本";
@@ -698,15 +760,152 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         if (opts[i].value === first || opts[i].text === first) { $("fGenre").value = opts[i].value; break; }
       }
     }
+    // v5：劇本帶城市 → 地區跟著切（目錄與場地重新抓）；帶 studio →
+    // 場地清單就緒後自動帶入地點。
+    if (s.city && s.city !== selCity) {
+      selCity = s.city;
+      $("fCity").value = s.city;
+      pendingStudio = s.studio || "";
+      renderChips();
+      loadCatalog();
+      loadVenues();
+    } else if (s.studio) {
+      pendingStudio = s.studio;
+      applyStudioVenue();
+    }
     renderGrid(); refresh();
+  }
+  // v5：把 pendingStudio 帶進地點欄：下拉有同名場地就選它，沒有就切
+  // 自訂並填名（站主可再改）。
+  function applyStudioVenue() {
+    if (!pendingStudio) return;
+    var studio = pendingStudio;
+    pendingStudio = "";
+    var sel = $("fVenueSel");
+    for (var i = 0; i < sel.options.length; i++) {
+      if (sel.options[i].value === studio) {
+        sel.value = studio;
+        hide("venueCustomBox");
+        refresh();
+        return;
+      }
+    }
+    sel.value = "__custom__";
+    show("venueCustomBox");
+    $("fVenue").value = studio;
+    refresh();
+  }
+  function renderChips() {
+    var box = $("cityChips");
+    box.innerHTML = "";
+    var cities = [];
+    citiesFromScripts.concat(citiesFromVenues).forEach(function (c) {
+      if (c && cities.indexOf(c) < 0) cities.push(c);
+    });
+    if (selCity && cities.indexOf(selCity) < 0) cities.push(selCity);
+    var defs = [{ v: "", label: "不限" }].concat(cities.map(function (c) { return { v: c, label: c }; }));
+    defs.forEach(function (d) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip" + (selCity === d.v ? " sel" : "");
+      b.textContent = d.label;
+      b.addEventListener("click", function () {
+        selCity = d.v;
+        $("fCity").value = d.v;
+        renderChips();
+        loadCatalog();
+        loadVenues();
+        refresh();
+      });
+      box.appendChild(b);
+    });
+  }
+  function renderSummary(summary) {
+    var kind = $("fType").value;
+    var cityLabel = selCity === null ? "全部地區" : selCity === "" ? "不限地區" : selCity;
+    var text;
+    if (!summary) text = "";
+    else if (kind === "escape") text = cityLabel + " · 密室：" + summary.studioCount + " 家工作室 · " + summary.scriptCount + " 個主題";
+    else text = cityLabel + " · 劇本殺：" + summary.studioCount + " 家店 · " + summary.scriptCount + " 本劇本";
+    $("catalogSummary").textContent = text;
+  }
+  function catalogQuery() {
+    var q = "?kind=" + encodeURIComponent($("fType").value);
+    if (selCity) q += "&city=" + encodeURIComponent(selCity);
+    return q;
+  }
+  function loadCatalog() {
+    fetch("/api/party-admin/scripts" + catalogQuery()).then(function (r) { return r.json(); }).then(function (data) {
+      scripts = data.scripts || [];
+      citiesFromScripts = data.cities || [];
+      renderChips();
+      renderSummary(data.summary);
+      renderGrid(); refresh();
+    }).catch(function () {});
+  }
+  function loadVenues() {
+    fetch("/api/party-admin/venues" + catalogQuery()).then(function (r) { return r.json(); }).then(function (data) {
+      venuesCache = data.venues || [];
+      citiesFromVenues = data.cities || [];
+      renderChips();
+      var sel = $("fVenueSel");
+      var prev = sel.value;
+      sel.innerHTML = "";
+      venuesCache.forEach(function (v) {
+        var o = document.createElement("option");
+        o.value = v.name;
+        o.textContent = v.name;
+        o.setAttribute("data-city", v.city || "");
+        sel.appendChild(o);
+      });
+      var oc = document.createElement("option");
+      oc.value = "__custom__";
+      oc.textContent = "自訂…";
+      sel.appendChild(oc);
+      if (prev && prev !== "__custom__") {
+        for (var i = 0; i < sel.options.length; i++) {
+          if (sel.options[i].value === prev) { sel.value = prev; break; }
+        }
+      }
+      renderVenueList();
+      applyStudioVenue();
+      refresh();
+    }).catch(function () {});
+  }
+  function renderVenueList() {
+    var box = $("nvList");
+    if (!box) return;
+    box.innerHTML = "";
+    venuesCache.forEach(function (v) {
+      var row = document.createElement("div");
+      row.className = "venue-row";
+      var label = document.createElement("span");
+      var kindLabel = v.kind === "escape" ? "密室" : v.kind === "both" ? "兩者" : "劇本殺";
+      label.textContent = v.name + "（" + v.city + "・" + kindLabel + (v.source ? "・來源：" + v.source : "") + "）";
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "sub";
+      del.textContent = "刪除";
+      del.addEventListener("click", function () {
+        if (!confirm("要把場地「" + v.name + "」刪除嗎？")) return;
+        fetch("/api/party-admin/venues/" + v.id, { method: "DELETE" }).then(function () { loadVenues(); });
+      });
+      row.appendChild(label);
+      row.appendChild(del);
+      box.appendChild(row);
+    });
   }
   function refresh() {
     var title = currentTitle();
     var genreText = "";
     if (selected && selected.kind === "script") genreText = scriptMeta(selected.script);
     else genreText = [$("fCap").value ? $("fCap").value + " 人本" : "", $("fGenre").value].filter(Boolean).join("・");
-    $("pvTile").textContent = title || "劇本";
+    $("pvTile").childNodes[0].textContent = title || "劇本";
     $("pvTile").style.background = tileColor(selected && selected.kind === "script" ? selected.script.genres : $("fGenre").value);
+    var pvImg = $("pvCover");
+    var coverUrl = selected && selected.kind === "script" ? selected.script.coverUrl || "" : "";
+    if (coverUrl) { pvImg.src = coverUrl; pvImg.classList.remove("hidden"); }
+    else { pvImg.removeAttribute("src"); pvImg.classList.add("hidden"); }
     $("pvTitle").textContent = title ? "《" + title + "》" : "選一本劇本";
     $("pvSub").textContent = genreText || "人數・類型";
     var whenText = "日期";
@@ -720,6 +919,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     $("pvNeed").textContent = nt || "缺幾位";
     var missing = [];
     if (!title) missing.push("劇本");
+    if (selCity === null) missing.push("地區");
     if (!$("fDate").value) missing.push("日期");
     if (!$("fTime").value) missing.push("時間");
     if (!currentVenue()) missing.push("地點");
@@ -727,14 +927,17 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     $("dockMissing").textContent = missing.length ? "還差：" + missing.join("、") : "都填好了，可以開團";
     $("createBtn").disabled = missing.length > 0;
   }
-  function loadScripts() {
-    fetch("/api/party-admin/scripts").then(function (r) { return r.json(); }).then(function (data) {
-      scripts = data.scripts || [];
-      renderGrid(); refresh();
-    }).catch(function () {});
-  }
+  function loadScripts() { loadCatalog(); }
   function initCreate() {
-    loadScripts();
+    loadCatalog();
+    loadVenues();
+    $("fType").addEventListener("change", function () {
+      selected = null;
+      hide("customTitleBox");
+      loadCatalog();
+      loadVenues();
+      refresh();
+    });
     $("sSearch").addEventListener("input", renderGrid);
     $("fTitle").addEventListener("input", refresh);
     ["fDate", "fTime", "fCity", "fCap", "fGenre", "fVenue"].forEach(function (id) {
@@ -768,15 +971,26 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       });
     });
     $("nsAdd").addEventListener("click", function () {
-      var body = { name: $("nsName").value, players: Number($("nsPlayers").value || 0), genres: $("nsGenres").value };
+      var body = { name: $("nsName").value, players: Number($("nsPlayers").value || 0), genres: $("nsGenres").value, kind: $("nsKind").value, city: $("nsCity").value, studio: $("nsStudio").value, coverUrl: $("nsCover").value };
       fetch("/api/party-admin/scripts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
         .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
         .then(function (res) {
           if (!res.ok) { $("nsMsg").textContent = "新增失敗：" + (res.b.error || ""); return; }
           $("nsMsg").textContent = "已新增《" + res.b.script.name + "》到目錄。";
-          $("nsName").value = ""; $("nsPlayers").value = ""; $("nsGenres").value = "";
-          loadScripts();
+          $("nsName").value = ""; $("nsPlayers").value = ""; $("nsGenres").value = ""; $("nsCity").value = ""; $("nsStudio").value = ""; $("nsCover").value = "";
+          loadCatalog();
         }).catch(function () { $("nsMsg").textContent = "新增失敗：網路不穩。"; });
+    });
+    $("nvAdd").addEventListener("click", function () {
+      var body = { name: $("nvName").value, city: $("nvCity").value, kind: $("nvKind").value, district: $("nvDistrict").value, address: $("nvAddress").value };
+      fetch("/api/party-admin/venues", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
+        .then(function (res) {
+          if (!res.ok) { $("nvMsg").textContent = "新增失敗：" + (res.b.error || ""); return; }
+          $("nvMsg").textContent = "已新增場地「" + res.b.venue.name + "」。";
+          $("nvName").value = ""; $("nvCity").value = ""; $("nvDistrict").value = ""; $("nvAddress").value = "";
+          loadVenues();
+        }).catch(function () { $("nvMsg").textContent = "新增失敗：網路不穩。"; });
     });
     refresh();
   }
@@ -784,7 +998,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     var when = ($("fDate").value && $("fTime").value) ? new Date($("fDate").value + "T" + $("fTime").value).getTime() : 0;
     var total = Number($("fCap").value || 0);
     var sum = needSum();
-    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, city: $("fCity").value, venue: currentVenue(), fee: Number($("fFee").value || 0), seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, hostName: $("fHost").value };
+    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, city: $("fCity").value, venue: currentVenue(), fee: Number($("fFee").value || 0), seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : "" };
     fetch("/api/party-admin/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
       .then(function (res) {
@@ -807,12 +1021,33 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         var headcount = typeof ev.headcount === "number" ? ev.headcount : (ev.seatsTaken || 0) + ev.joins.length;
         var total = ev.seatsTotal || ev.capacity;
         card.innerHTML = "<div class='ev-head'><span class='ev-title'></span><span class='badge" + (ev.status === "closed" ? " closed" : "") + "'>" + (ev.status === "closed" ? "已截止" : "招募中") + "</span></div>" +
-          "<p class='meta'></p><p class='names'></p>" +
-          "<div class='actions'><a target='_blank'>公開頁</a><button class='sub act-status'></button><button class='danger act-del'>刪除</button></div>";
+          "<p class='meta'></p><p class='names'></p><div class='joinrows'></div>" +
+          "<div class='actions'><a target='_blank'>公開頁</a><button class='sub act-status'></button><button class='danger act-del'>刪除</button></div>" +
+          "<div class='actions'><input type='datetime-local' class='act-time' style='flex:1;min-height:44px'><button class='sub act-reschedule'>改時間（通知報名者）</button><button class='danger act-cancel'>取消整團（通知報名者）</button></div>";
         card.querySelector(".ev-title").textContent = "《" + ev.title + "》";
         var needTxt = needTextClient(ev.needFemale || 0, ev.needMale || 0, ev.needAny || 0, !!ev.canCrossdress) || ev.needNote || ev.note || "";
         card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (needTxt ? "・" + needTxt : "") + (ev.beginnerOk ? "・新手可" : "") + (ev.roleNote ? "・指定角色：" + ev.roleNote : "") + (ev.contactNote ? "・主揪的話：" + ev.contactNote : "");
         card.querySelector(".names").textContent = "名單：" + names;
+        // v6：每筆報名一列＋移除鈕（清測試/誤報名單用），人數重載即重算
+        var jbox = card.querySelector(".joinrows");
+        (ev.joins || []).forEach(function (j) {
+          var row = document.createElement("div");
+          row.className = "venue-row";
+          var lab = document.createElement("span");
+          lab.textContent = j.displayName + (j.lineUserId ? "" : "（無 LINE 身分）");
+          var jb = document.createElement("button");
+          jb.type = "button";
+          jb.className = "sub";
+          jb.textContent = "移除";
+          jb.addEventListener("click", function () {
+            if (!confirm("要把「" + j.displayName + "」從《" + ev.title + "》的名單移除嗎？")) return;
+            fetch("/api/party-admin/events/" + ev.id + "/joins/" + j.id, { method: "DELETE" })
+              .then(function () { loadList(); });
+          });
+          row.appendChild(lab);
+          row.appendChild(jb);
+          jbox.appendChild(row);
+        });
         var link = card.querySelector("a"); link.href = "/g/" + ev.code; link.textContent = "打開公開頁 /g/" + ev.code;
         var btn = card.querySelector(".act-status");
         btn.textContent = ev.status === "closed" ? "重新開放" : "截止報名";
@@ -824,6 +1059,27 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           if (!confirm("確定要刪除《" + ev.title + "》這一團嗎？名單會一起刪除，無法復原。")) return;
           fetch("/api/party-admin/events/" + ev.id, { method: "DELETE" })
             .then(function () { loadList(); });
+        });
+        card.querySelector(".act-reschedule").addEventListener("click", function () {
+          var v = card.querySelector(".act-time").value;
+          if (!v) { alert("先選新的日期時間"); return; }
+          var ts = new Date(v).getTime();
+          if (!confirm("要把《" + ev.title + "》改到 " + v.replace("T", " ") + " 嗎？會用 LINE 通知所有有留身分的報名者。")) return;
+          fetch("/api/party-admin/events/" + ev.id + "/reschedule", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ startsAt: ts }) })
+            .then(function (r) { return r.json(); })
+            .then(function (b) {
+              if (b && b.notify) alert("已改時間，通知了 " + b.notify.notified + " 位報名者" + (b.notify.skipped ? "（" + b.notify.skipped + " 位無 LINE 身分未通知）" : "") + "。");
+              loadList();
+            });
+        });
+        card.querySelector(".act-cancel").addEventListener("click", function () {
+          if (!confirm("確定要取消《" + ev.title + "》整團嗎？會先用 LINE 通知報名者，再刪除這一團（無法復原）。")) return;
+          fetch("/api/party-admin/events/" + ev.id + "/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) })
+            .then(function (r) { return r.json(); })
+            .then(function (b) {
+              if (b && b.notify) alert("已取消整團，通知了 " + b.notify.notified + " 位報名者" + (b.notify.skipped ? "（" + b.notify.skipped + " 位無 LINE 身分未通知）" : "") + "。");
+              loadList();
+            });
         });
         box.appendChild(card);
       });

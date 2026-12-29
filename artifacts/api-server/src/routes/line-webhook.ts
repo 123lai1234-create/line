@@ -4,6 +4,7 @@ import { verifyLineSignature, replyMessages, pushMessages, startChatLoading, web
 import { routeMessage, routePostback, routeLocation, mainMenu } from "../lib/services/router";
 import { handleVoiceMessage } from "../lib/services/voice";
 import { charactersWelcome } from "../lib/services/characters";
+import { partyWelcomeMessage } from "../lib/services/party-bot";
 import { randomLoadingCard } from "../lib/services/loading-card";
 import { stockUpdate } from "../lib/services/stock";
 import { ensureProfile, DEFAULT_PROFILE } from "./profile";
@@ -101,7 +102,13 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
       // 「即時快報」stockUpdate() 要現查外部股價,以前跟歡迎訊息綁在同一個
       // reply 裡,查太久會拖到整個回覆逾時;改成移出關鍵路徑:先送歡迎,
       // 股價查到再用 push 補送,逾時或失敗就跳過,不擋新好友的第一則回覆。
-      const base = [...charactersWelcome(ctx.websiteUrl), ...mainMenu(ctx.botName, ctx.websiteUrl)];
+      // v6：歡迎訊息尾巴加揪團段（看缺人團／主揪開團兩個入口＋異動
+      // 通知說明）；follow 只在加好友時觸發一次，不會重複轟炸。
+      const base = [
+        ...charactersWelcome(ctx.websiteUrl),
+        ...mainMenu(ctx.botName, ctx.websiteUrl),
+        partyWelcomeMessage(),
+      ];
       await deliver(replyToken, userId, base, log);
       if (userId) {
         try {

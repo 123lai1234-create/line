@@ -118,7 +118,9 @@ test("劇本目錄種子：未登入 401；登入後自動植入 10 筆種子", 
 
   const { status, body } = await adminJson("/api/party-admin/scripts");
   assert.equal(status, 200);
-  assert.equal(body.scripts.length, 10);
+  // v5 起目錄另含抓取種子（Larpedia/劇點/逃脫吧，見 REPORT-8），總數
+  // 不再恰好 10；手寫 10 筆仍須排在最前面、順序不變（下方 names 斷言）。
+  assert.ok(body.scripts.length >= 10);
   const byName = new Map(body.scripts.map((s) => [s.name, s]));
   const argos = byName.get("阿爾戈斯遺忘循環");
   assert.ok(argos);
@@ -139,6 +141,9 @@ test("劇本目錄種子：未登入 401；登入後自動植入 10 筆種子", 
 });
 
 test("目錄 CRUD：新增 201、驗證 400、刪除後消失、刪不存在 404", async () => {
+  // v5：總數含抓取種子，改以相對數量斷言（新增 +1、刪除回到原數）。
+  const baseList = await adminJson("/api/party-admin/scripts");
+  const baseCount = baseList.body.scripts.length;
   const bad1 = await adminJson("/api/party-admin/scripts", {
     method: "POST",
     body: JSON.stringify({ name: "", players: 6, genres: "推理" }),
@@ -160,7 +165,7 @@ test("目錄 CRUD：新增 201、驗證 400、刪除後消失、刪不存在 404
   const id = created.body.script.id;
 
   const list1 = await adminJson("/api/party-admin/scripts");
-  assert.equal(list1.body.scripts.length, 11);
+  assert.equal(list1.body.scripts.length, baseCount + 1);
   assert.ok(list1.body.scripts.some((s) => s.id === id));
 
   const noAuthDel = await fetch(`${base}/api/party-admin/scripts/${id}`, { method: "DELETE" });
@@ -169,7 +174,7 @@ test("目錄 CRUD：新增 201、驗證 400、刪除後消失、刪不存在 404
   const del = await adminJson(`/api/party-admin/scripts/${id}`, { method: "DELETE" });
   assert.equal(del.status, 200);
   const list2 = await adminJson("/api/party-admin/scripts");
-  assert.equal(list2.body.scripts.length, 10);
+  assert.equal(list2.body.scripts.length, baseCount);
   assert.ok(!list2.body.scripts.some((s) => s.id === id));
 
   const delAgain = await adminJson(`/api/party-admin/scripts/${id}`, { method: "DELETE" });

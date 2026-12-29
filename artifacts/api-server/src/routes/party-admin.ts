@@ -1,16 +1,29 @@
 import { Router, type IRouter } from "express";
 import { requireAuth } from "../lib/auth";
 import {
+  cancelEvent,
   createEvent,
   createScript,
+  createVenue,
   deleteEvent,
   deleteScript,
+  deleteVenue,
   listEvents,
-  listScripts,
+  listScriptsCatalog,
+  listVenuesCatalog,
+  removeJoin,
   setEventStatus,
+  updateEventStartsAt,
   validateCreateEvent,
   validateCreateScript,
+  validateCreateVenue,
+  type CatalogFilter,
+  type PartyEventType,
 } from "../lib/services/party";
+import {
+  notifyEventCancelled,
+  notifyEventTimeChanged,
+} from "../lib/services/party-bot";
 
 // ════════════════════════════════════════════════════════════════════════
 // 揪團系統 — 主揪管理 API（掛在 /api 下，全部走既有 admin session）
@@ -18,18 +31,71 @@ import {
 //   POST   /party-admin/events             開新團
 //   POST   /party-admin/events/:id/status  截止 / 重開一團 {status}
 //   DELETE /party-admin/events/:id         v2：刪除一團（含公開開的團）
+//   POST   /party-admin/events/:id/reschedule  v6：改時間 {startsAt}＋通知
+//   POST   /party-admin/events/:id/cancel      v6：取消整團（先通知再刪）
+//   DELETE /party-admin/events/:id/joins/:joinId  v6：移除單筆報名
 //   GET    /party-admin/scripts            v4：劇本目錄列表
+//                                          v5：支援 ?kind=larp|escape&city=
+//                                          篩選，附 summary（店家數/劇本數）
+//                                          與 cities（有資料的城市）
 //   POST   /party-admin/scripts            v4：新增一本劇本到目錄
 //   DELETE /party-admin/scripts/:id        v4：從目錄刪除一本劇本
+//   GET    /party-admin/venues             v5：場地目錄（同樣支援篩選）
+//   POST   /party-admin/venues             v5：新增場地
+//   DELETE /party-admin/venues/:id         v5：刪除場地
 // 認證沿用 lib/auth 的 requireAuth（/line-admin 同一套密碼 session），
 // 不另外發明驗證方式。管理頁殼在 routes/party.ts 的 GET /party-admin。
 // ════════════════════════════════════════════════════════════════════════
 
 const router: IRouter = Router();
 
-router.get("/party-admin/scripts", requireAuth, async (_req, res) => {
-  const scripts = await listScripts();
-  res.json({ scripts });
+/** v5 目錄篩選 query：kind 只認 larp/escape、city 去空白，爛值視為未給。 */
+function parseCatalogFilter(query: Record<string, unknown>): CatalogFilter {
+  const filter: CatalogFilter = {};
+  const kind = query.kind;
+  if (kind === "larp" || kind === "escape") filter.kind = kind as PartyEventType;
+  const city = query.city;
+  if (typeof city === "string" && city.trim()) filter.city = city.trim();
+  return filter;
+}
+
+router.get("/party-admin/scripts", requireAuth, async (req, res) => {
+  const catalog = await listScriptsCatalog(
+    parseCatalogFilter(req.query as Record<string, unknown>),
+  );
+  res.json({
+    scripts: catalog.scripts,
+    summary: { studioCount: catalog.studioCount, scriptCount: catalog.scriptCount },
+    cities: catalog.cities,
+  });
+});
+
+router.get("/party-admin/venues", requireAuth, async (req, res) => {
+  const catalog = await listVenuesCatalog(
+    parseCatalogFilter(req.query as Record<string, unknown>),
+  );
+  res.json({ venues: catalog.venues, cities: catalog.cities });
+});
+
+router.post("/party-admin/venues", requireAuth, async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const parsed = validateCreateVenue(body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  const venue = await createVenue(parsed.value);
+  res.status(201).json({ venue });
+});
+
+router.delete("/party-admin/venues/:id", requireAuth, async (req, res) => {
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const ok = await deleteVenue(id);
+  if (!ok) {
+    res.status(404).json({ error: "venue not found" });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 router.post("/party-admin/scripts", requireAuth, async (req, res) => {
@@ -67,6 +133,48 @@ router.post("/party-admin/events", requireAuth, async (req, res) => {
   }
   const event = await createEvent(parsed.value);
   res.status(201).json({ event });
+});
+
+// v6：改時間——更新 startsAt 後 push 通知有 LINE 身分的報名者與站主
+// （通知在 party-bot，失敗只記 log、不擋操作；回應附 notified/skipped）。
+router.post("/party-admin/events/:id/reschedule", requireAuth, async (req, res) => {
+  const startsAt = Number((req.body as Record<string, unknown> | undefined)?.startsAt);
+  if (!Number.isFinite(startsAt) || startsAt <= 0) {
+    res.status(400).json({ error: "startsAt 必須是 epoch ms" });
+    return;
+  }
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const event = await updateEventStartsAt(id, Math.floor(startsAt));
+  if (!event) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  const notify = await notifyEventTimeChanged(event);
+  res.json({ event, notify });
+});
+
+// v6：取消整團——先取快照通知報名者，再刪除整團（含名單）。
+router.post("/party-admin/events/:id/cancel", requireAuth, async (req, res) => {
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const snapshot = await cancelEvent(id);
+  if (!snapshot) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  const notify = await notifyEventCancelled(snapshot);
+  res.json({ ok: true, notify });
+});
+
+// v6：移除單筆報名（主揪清掉測試/誤報名單）；人數即時重算。
+router.delete("/party-admin/events/:id/joins/:joinId", requireAuth, async (req, res) => {
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const joinId = Array.isArray(req.params.joinId) ? req.params.joinId[0] : req.params.joinId;
+  const event = await removeJoin(id, joinId);
+  if (!event) {
+    res.status(404).json({ error: "event or join not found" });
+    return;
+  }
+  res.json({ event });
 });
 
 router.post("/party-admin/events/:id/status", requireAuth, async (req, res) => {

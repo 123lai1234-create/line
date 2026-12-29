@@ -53,6 +53,29 @@ export function hasPartyKeyword(text: string): boolean {
   return text.includes("揪團");
 }
 
+/**
+ * v6：加好友歡迎訊息裡的揪團段（line-webhook 的 follow 分支附加在
+ * 既有歡迎訊息後一起 reply）。文案自寫：兩個入口（看缺人團／主揪
+ * 開團）＋異動通知說明。開團目前限主揪本人，/party-admin 對非站主
+ * 只會看到登入頁，文案照實註明。
+ */
+export function partyWelcomeMessage(): LineMessage {
+  const base = partyPublicBaseUrl();
+  return textMessage(
+    [
+      "歡迎來到不說小幫手 🙌 這裡可以揪劇本殺和密室逃脫的團，缺人、找團都先來看看：",
+      "",
+      "🎲 看哪些團缺人",
+      `${base}/party`,
+      "",
+      "🛠 主揪開團（限主揪本人）",
+      `${base}/party-admin`,
+      "",
+      "之後只要你報名的團有異動（改時間或取消），或是你開的團有人報名，我都會在這裡通知你，不怕漏訊息。",
+    ].join("\n"),
+  );
+}
+
 const MAX_CARDS = 10;
 
 function partyBubble(ev: PartyEventWithJoins, baseUrl: string): LineMessage {
@@ -146,6 +169,81 @@ async function notifyOwnerOfJoin(ev: PartyEventWithJoins, displayName: string): 
   }
 }
 
+/**
+ * v6：異動通知的收件人篩選——只有留了 LINE userId 的報名者推得到；
+ * userId 空字串的（早期網頁報名或手動資料）跳過。回傳 {targets, skipped}。
+ */
+export function notifiableJoins(ev: PartyEventWithJoins): {
+  targets: { lineUserId: string; displayName: string }[];
+  skipped: number;
+} {
+  const targets: { lineUserId: string; displayName: string }[] = [];
+  let skipped = 0;
+  for (const j of ev.joins) {
+    if (j.lineUserId && j.lineUserId.trim()) {
+      targets.push({ lineUserId: j.lineUserId, displayName: j.displayName });
+    } else {
+      skipped++;
+    }
+  }
+  return { targets, skipped };
+}
+
+/** push 一則文字給單一使用者；失敗只記 log，回 true/false。 */
+async function pushText(userId: string, text: string): Promise<boolean> {
+  try {
+    const { pushMessages } = await lineApi();
+    await pushMessages(userId, [{ type: "text", text }]);
+    return true;
+  } catch (err) {
+    partyBotLog({ msg: "party push failed", err: String(err) });
+    return false;
+  }
+}
+
+/**
+ * v6：改時間通知——推給該團所有有 userId 的報名者，再推一則完成
+ * 通知給站主（附實際通知到幾人）。push 失敗只記 log，不擋管理操作。
+ */
+export async function notifyEventTimeChanged(
+  ev: PartyEventWithJoins,
+): Promise<{ notified: number; skipped: number }> {
+  const { targets, skipped } = notifiableJoins(ev);
+  const text = `《${ev.title}》時間改為 ${formatWhen(ev.startsAt)}\n📍 ${ev.city ? `${ev.city}・` : ""}${ev.venue}\n到時見 🙏`;
+  let notified = 0;
+  for (const t of targets) {
+    if (await pushText(t.lineUserId, text)) notified++;
+  }
+  const owner = process.env.OWNER_LINE_USER_ID;
+  if (owner) {
+    await pushText(
+      owner,
+      `《${ev.title}》時間已改為 ${formatWhen(ev.startsAt)}，已通知 ${notified} 位報名者${skipped ? `（${skipped} 位無 LINE 身分未通知）` : ""}。`,
+    );
+  }
+  return { notified, skipped };
+}
+
+/** v6：取消整團通知——同改時間，文案換成已取消。ev 是刪除前的快照。 */
+export async function notifyEventCancelled(
+  ev: PartyEventWithJoins,
+): Promise<{ notified: number; skipped: number }> {
+  const { targets, skipped } = notifiableJoins(ev);
+  const text = `《${ev.title}》已取消 🙏\n原定 ${formatWhen(ev.startsAt)} 的這團取消了，抱歉！傳「揪團」看看其他還缺人的團。`;
+  let notified = 0;
+  for (const t of targets) {
+    if (await pushText(t.lineUserId, text)) notified++;
+  }
+  const owner = process.env.OWNER_LINE_USER_ID;
+  if (owner) {
+    await pushText(
+      owner,
+      `《${ev.title}》已取消，已通知 ${notified} 位報名者${skipped ? `（${skipped} 位無 LINE 身分未通知）` : ""}。`,
+    );
+  }
+  return { notified, skipped };
+}
+
 function notFoundReply(): LineMessage[] {
   return [textMessage("找不到這團了，可能已經被主揪刪除 🙏 傳「揪團」看目前還缺人的團。")];
 }
@@ -191,6 +289,15 @@ export async function partyJoinReply(
       return [
         textMessage(
           `你已經報名了 🙏\n《${ev.title}》\n👥 目前 ${ev.headcount}/${ev.seatsTotal} 人，還缺 ${ev.spotsLeft} 人`,
+        ),
+      ];
+    }
+    case "owner": {
+      // v6：主揪本人按了自己團的「加入」——不建報名、不通知，只回現況。
+      const ev = result.event;
+      return [
+        textMessage(
+          `這是你開的團，不用報名 🙏\n《${ev.title}》目前 ${ev.headcount}/${ev.seatsTotal} 人，還缺 ${ev.spotsLeft} 人`,
         ),
       ];
     }
