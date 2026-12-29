@@ -1,7 +1,7 @@
 import { randomUUID, randomBytes } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { PARTY_SCRIPT_SEEDS_WEB, PARTY_VENUE_SEEDS_WEB } from "./party-seed-data";
-import { PARTY_SCRIPT_ENRICH } from "./party-enrich-data";
+import { PARTY_SCRIPT_ENRICH, PARTY_ESCAPE_ENRICH, PARTY_VENUE_ENRICH } from "./party-enrich-data";
 
 /** v5 種子形狀（手寫種子與抓取種子共用；抓取種子在 party-seed-data.ts）。 */
 export interface PartyScriptSeed {
@@ -548,6 +548,49 @@ export async function ensureScriptEnrichment(): Promise<void> {
     if (s.female === 0 && e.female > 0) { s.female = e.female; changed = true; }
     if (!s.intro && e.intro) { s.intro = e.intro; changed = true; }
     if (changed) await dbUpdateScriptEnrich(s);
+  }
+  const escByName = new Map<string, (typeof PARTY_ESCAPE_ENRICH)[number]>();
+  for (const e of PARTY_ESCAPE_ENRICH) escByName.set(e.name, e);
+  for (const s of memory.scripts.values()) {
+    if (s.kind !== "escape") continue;
+    const e = escByName.get(s.name);
+    if (!e) continue;
+    let changed = false;
+    if (!s.durationText && e.durationText) { s.durationText = e.durationText; changed = true; }
+    if (!s.genres && e.genres) { s.genres = e.genres; changed = true; }
+    if (!s.intro && e.intro) { s.intro = e.intro; changed = true; }
+    if (changed) await dbUpdateScriptEnrich(s);
+  }
+  await ensureVenueEnrichment();
+}
+
+let venueEnrichApplied = false;
+
+async function dbUpdateVenueEnrich(v: PartyVenue): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`UPDATE party_venues SET district = ${v.district}, address = ${v.address} WHERE id = ${v.id}`,
+    );
+  } catch (err) {
+    partyLog({ msg: "venue enrich update failed, memory only", err: String(err) });
+  }
+}
+
+export async function ensureVenueEnrichment(): Promise<void> {
+  if (venueEnrichApplied) return;
+  venueEnrichApplied = true;
+  const byName = new Map<string, (typeof PARTY_VENUE_ENRICH)[number]>();
+  for (const e of PARTY_VENUE_ENRICH) byName.set(e.name, e);
+  for (const v of memory.venues.values()) {
+    const e = byName.get(v.name);
+    if (!e) continue;
+    let changed = false;
+    if (!v.district && e.district) { v.district = e.district; changed = true; }
+    if (!v.address && e.address) { v.address = e.address; changed = true; }
+    if (changed) await dbUpdateVenueEnrich(v);
   }
 }
 
