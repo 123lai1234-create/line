@@ -2,7 +2,7 @@
 // 由 ~/workspace/party-system/script-enrich/ 與 escape-enrich/ 的 JSON 產生，勿手改。
 export interface PartyScriptEnrich { name: string; durationText: string; male: number; female: number; intro: string }
 export interface PartyEscapeEnrich { name: string; durationText: string; genres: string; intro: string }
-export interface PartyVenueEnrich { name: string; district: string; address: string }
+export interface PartyVenueEnrich { name: string; city: string; district: string; address: string }
 export const PARTY_SCRIPT_ENRICH: PartyScriptEnrich[] = [
  {
   "name": "Action",
@@ -6195,301 +6195,397 @@ export const PARTY_ESCAPE_ENRICH: PartyEscapeEnrich[] = [
 export const PARTY_VENUE_ENRICH: PartyVenueEnrich[] = [
  {
   "name": "笨蛋工作室",
-  "district": "西區",
-  "address": "台中市西區美村路一段36號B1"
+  "city": "台北",
+  "district": "松山區",
+  "address": "台北市松山區南京東路五段399號九樓"
  },
  {
   "name": "Miss GAME",
+  "city": "台北",
   "district": "中山區",
   "address": "台北市中山區民權東路二段62號2樓"
  },
  {
   "name": "LOST Taiwan 迷の密失",
+  "city": "台北",
   "district": "萬華區",
   "address": "台北市萬華區成都路4號6樓"
  },
  {
   "name": "逃生門工作室",
+  "city": "台北",
   "district": "士林區",
   "address": "台北市士林區承德路五段55號"
  },
  {
   "name": "Througher 穿越者",
+  "city": "台北",
   "district": "中正區",
   "address": "台北市中正區中華路一段59號B1"
  },
  {
   "name": "智慧獵人",
+  "city": "台北",
   "district": "中山區",
   "address": "台北市中山區明水路"
  },
  {
   "name": "FunLock 放樂工作室",
-  "district": "西區",
-  "address": "台中市西區公益路130號3樓"
+  "city": "台北",
+  "district": "中山區",
+  "address": "台北市中山區中山北路二段112號7樓之4"
  },
  {
   "name": "不想工作室",
+  "city": "台北",
   "district": "中正區",
   "address": "台北市中正區延平南路21號4樓"
  },
  {
   "name": "開溜製造所",
+  "city": "台北",
   "district": "士林區",
   "address": "台北市士林區中山北路五段685號B1"
  },
  {
   "name": "夢遊王國",
+  "city": "台北",
   "district": "大同區",
   "address": "台北市大同區延平北路二段202號3樓"
  },
  {
   "name": "頂級豬排遊戲工作室",
+  "city": "台北",
   "district": "萬華區",
   "address": "台北市萬華區康定路64號2樓"
  },
  {
   "name": "覔見實境遊戲",
+  "city": "台北",
   "district": "萬華區",
   "address": "台北市萬華區長沙街二段50號，萊爾富超商店外 (集合地點)"
  },
  {
   "name": "頭癮創意遊戲",
+  "city": "台北",
   "district": "士林區",
   "address": "台北市士林區文林路661巷39弄23號1樓"
  },
  {
   "name": "QhAt帽子烤密室工廠",
-  "district": "台北市",
+  "city": "台北",
+  "district": "大安區",
   "address": "台北市大安區和平東路一段238號7樓"
  },
  {
   "name": "塊陶阿工作室",
+  "city": "台北",
   "district": "中山區",
   "address": "台北市中山區新生北路三段82巷37號地下一樓"
  },
  {
   "name": "月蝕謎願",
+  "city": "台北",
   "district": "中正區",
   "address": "100台北市中正區漢口街一段19號B1"
  },
  {
   "name": "玩笑實驗室 Plab.",
-  "district": "西區",
+  "city": "台北",
+  "district": "台中市",
   "address": "台中市西區臺灣大道二段406號B1"
  },
  {
   "name": "覓徑娛樂工作室",
+  "city": "台北",
   "district": "中正區",
   "address": "台北市中正區重慶南路1段141號2樓"
  },
  {
+  "name": "QhAt帽子烤密室工廠",
+  "city": "台中",
+  "district": "台北市",
+  "address": "台北市大安區和平東路一段238號7樓"
+ },
+ {
   "name": "神不在場實境遊戲",
+  "city": "台中",
   "district": "中區",
   "address": "台中市中區平等街32號"
  },
  {
   "name": "神話密室脫逃工坊",
+  "city": "台中",
   "district": "南區",
   "address": "台中市南區復興路三段388號7樓"
  },
  {
   "name": "爆謎花密室逃脫工作室",
+  "city": "台中",
   "district": "北區",
   "address": "台中市北區梅亭東街20號B1"
  },
  {
   "name": "LOST真人",
+  "city": "台中",
   "district": "西區",
   "address": "台中市西區台灣大道二段186號4樓"
  },
  {
   "name": "Loop迴圈工作室",
+  "city": "台中",
   "district": "北屯區",
   "address": "台中市北屯區文心路四段81號17樓"
  },
  {
   "name": "勃根地桌遊休閒館",
+  "city": "台中",
   "district": "西區",
   "address": "台中市西區大忠街21號"
  },
  {
   "name": "少一根筋實境遊戲工作室",
+  "city": "台中",
   "district": "西屯區",
   "address": "台中市西屯區大墩十九街225號2樓"
  },
  {
   "name": "BGLOCK推理解謎館",
+  "city": "台中",
   "district": "東區",
   "address": "台中市東區東光園路602號"
  },
  {
   "name": "AngeLost真人實境密室",
+  "city": "台中",
   "district": "北區",
   "address": "台中市北區中清路一段100號B棟14樓"
  },
  {
   "name": "X ROOM工作室",
+  "city": "台中",
   "district": "臺中市",
   "address": "臺中市西區臺灣大道二段16號11之 1"
  },
  {
   "name": "說故事工作室",
+  "city": "台中",
   "district": "北區",
   "address": "台中市北區山西路一段51號B1"
  },
  {
   "name": "許多門實境解謎",
-  "district": "左營區",
-  "address": "高雄市左營區站前北路1號3F"
+  "city": "台中",
+  "district": "西區",
+  "address": "台中市西區公益路155巷9號2樓"
  },
  {
   "name": "麗寶樂園",
+  "city": "台中",
   "district": "后里區",
   "address": "台中市后里區福容路8號"
  },
  {
   "name": "你我他",
-  "district": "前鎮",
-  "address": "高雄市前鎮區中華五路789號2F"
+  "city": "台中",
+  "district": "后里區",
+  "address": "台中市后里區福容路200號2樓A區2108"
  },
  {
   "name": "哇沙謎創意工作室",
+  "city": "台中",
   "district": "北區",
   "address": "台中市北區永興街370號B1-4"
  },
  {
   "name": "Escer異世客密室逃脫工作室",
+  "city": "台中",
   "district": "南區",
   "address": "台中市南區忠明南路758號4樓"
  },
  {
   "name": "玩有引力創意工作室",
+  "city": "台中",
   "district": "北區",
   "address": "台中市北區永興街370號B1-5"
  },
  {
+  "name": "笨蛋工作室",
+  "city": "台中",
+  "district": "西區",
+  "address": "台中市西區美村路一段36號B1"
+ },
+ {
+  "name": "FunLock 放樂工作室",
+  "city": "台中",
+  "district": "西區",
+  "address": "台中市西區公益路130號3樓"
+ },
+ {
   "name": "Mr.Myth謎先生",
+  "city": "台中",
   "district": "西區",
   "address": "台中市西區市府路39號10樓"
  },
  {
   "name": "黃色起司",
+  "city": "台中",
   "district": "中區",
   "address": "台中市中區綠川西街85號12樓之1"
  },
  {
   "name": "鎮冥工作室",
+  "city": "台中",
   "district": "大里區",
   "address": "台中市大里區國光路二段500號12F"
  },
  {
   "name": "謎宇宙Myverse",
+  "city": "台中",
   "district": "北區",
   "address": "台中市北區健行路795號"
  },
  {
   "name": "梅林的鬍子遊戲工作室",
+  "city": "台中",
   "district": "中區",
   "address": "台中市中區平等街32號"
  },
  {
   "name": "ROOMIN台中密室逃脫工作室",
+  "city": "台中",
   "district": "西區",
   "address": "台中市西區市府路39號10樓"
  },
  {
+  "name": "玩笑實驗室 Plab.",
+  "city": "台中",
+  "district": "西區",
+  "address": "台中市西區臺灣大道二段406號B1"
+ },
+ {
   "name": "謎因創意工作室",
+  "city": "台中",
   "district": "西區",
   "address": "台中市西區民權路175-1號3樓"
  },
  {
   "name": "密謎情報局",
+  "city": "台中",
   "district": "西區",
   "address": "台中市西區臺灣大道二段186號11樓之5"
  },
  {
   "name": "百室達密室脫逃工作室",
+  "city": "台中",
   "district": "大里區",
   "address": "台中市大里區國光路二段500號11樓之2"
  },
  {
   "name": "山裏工作室",
+  "city": "台中",
   "district": "臺中市",
   "address": "臺中市太平區中山路四段135號2樓"
  },
  {
   "name": "玩出計劃創意工作室",
+  "city": "高雄",
   "district": "左營區",
   "address": "高雄市左營區忠貞街54號"
  },
  {
   "name": "癮密In-me密室逃脫工作室",
+  "city": "高雄",
   "district": "鼓山區",
   "address": "高雄市鼓山區中華一路306號"
  },
  {
   "name": "1798真人實境遊戲",
+  "city": "高雄",
   "district": "鹽埕區",
   "address": "高雄市鹽埕區河西路103號B1F"
  },
  {
   "name": "Mystoto Escape Games",
+  "city": "高雄",
   "district": "苓雅區",
   "address": "高雄市苓雅區中華四路2號B1"
  },
  {
   "name": "夢罟",
+  "city": "高雄",
   "district": "三民區",
   "address": "高雄市三民區長明街311號"
  },
  {
   "name": "CANPASS",
+  "city": "高雄",
   "district": "三民區",
   "address": "高雄市三民區長明街311號"
  },
  {
   "name": "爆炸先生密室逃脫工作室",
+  "city": "高雄",
   "district": "三民區",
   "address": "高雄市三民區建國三路46巷3號"
  },
  {
+  "name": "許多門實境解謎",
+  "city": "高雄",
+  "district": "左營區",
+  "address": "高雄市左營區站前北路1號3F"
+ },
+ {
   "name": "逃出香港",
+  "city": "高雄",
   "district": "新興區",
   "address": "高雄市新興區新田路155號3F"
  },
  {
   "name": "獵時者遊戲工作室",
+  "city": "高雄",
   "district": "新興區",
   "address": "高雄市新興區文橫二路147號2樓 ​​"
  },
  {
   "name": "Escapeholics 密室逃脫 EPIC",
+  "city": "高雄",
   "district": "三民區",
   "address": "高雄市三民區建國三路213號"
  },
  {
+  "name": "你我他",
+  "city": "高雄",
+  "district": "前鎮",
+  "address": "高雄市前鎮區中華五路789號2F"
+ },
+ {
   "name": "宮月城沉浸劇本殺",
+  "city": "台北",
   "district": "大安區",
   "address": ""
  },
  {
   "name": "福爾謀殺LARP",
+  "city": "新竹",
   "district": "北區",
   "address": ""
  },
  {
   "name": "BGLARP 實境推理館",
+  "city": "台中",
   "district": "北區",
   "address": ""
  },
  {
   "name": "LARP 茶裡貓工作室",
+  "city": "台中",
   "district": "中區",
   "address": ""
  },
  {
   "name": "劇光燈台中館",
+  "city": "台中",
   "district": "中區",
   "address": ""
  }

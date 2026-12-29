@@ -582,14 +582,28 @@ async function dbUpdateVenueEnrich(v: PartyVenue): Promise<void> {
 export async function ensureVenueEnrichment(): Promise<void> {
   if (venueEnrichApplied) return;
   venueEnrichApplied = true;
-  const byName = new Map<string, (typeof PARTY_VENUE_ENRICH)[number]>();
-  for (const e of PARTY_VENUE_ENRICH) byName.set(e.name, e);
+  // v13.1：場地回填必須 name+city 一起對（同名多分店只對名會把台中地址
+  // 填進台北店，實測出過這個包）。另外若現值正好是「同名別城」的回填
+  // 地址，視為先前誤填、用本城的值修正。
+  const byNameCity = new Map<string, (typeof PARTY_VENUE_ENRICH)[number]>();
+  const addressesByName = new Map<string, Set<string>>();
+  for (const e of PARTY_VENUE_ENRICH) {
+    byNameCity.set(e.name + "|" + e.city, e);
+    const set = addressesByName.get(e.name) ?? new Set<string>();
+    if (e.address) set.add(e.address);
+    addressesByName.set(e.name, set);
+  }
   for (const v of memory.venues.values()) {
-    const e = byName.get(v.name);
+    const e = byNameCity.get(v.name + "|" + v.city);
     if (!e) continue;
     let changed = false;
     if (!v.district && e.district) { v.district = e.district; changed = true; }
     if (!v.address && e.address) { v.address = e.address; changed = true; }
+    else if (v.address && e.address && v.address !== e.address && addressesByName.get(v.name)?.has(v.address)) {
+      v.address = e.address;
+      if (e.district) v.district = e.district;
+      changed = true;
+    }
     if (changed) await dbUpdateVenueEnrich(v);
   }
 }
