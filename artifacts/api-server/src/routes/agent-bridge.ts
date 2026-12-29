@@ -14,6 +14,7 @@ import {
   agentBridgeQueueStats,
   type AgentTask,
 } from "../lib/services/agent-bridge";
+import { getUserMediaFile } from "../lib/services/media-inbox";
 
 // LINE 執行橋的桌機 client 端點(2026-12-26):
 // 桌機智能體在 NAT 後面,雲端連不進去,改由桌機主動連出領任務:
@@ -153,6 +154,24 @@ router.post("/agent-bridge/progress", async (req, res) => {
 router.get("/agent-bridge/queue", async (req, res) => {
   if (!requireBridge(req, res)) return;
   res.json(await agentBridgeQueueStats());
+});
+
+// 媒體檔案下載(2026-12-30):版主在 LINE 傳的影片/照片存在
+// media-inbox,媒體處理任務的文字裡附這支連結,桌機智能體自己下載。
+// 這支刻意不用 x-bridge-key:智能體只拿到「這一筆」的連結,連結裡的
+// t 是每筆隨機的能力 token(見 services/media-inbox.ts),對不上就
+// 404,拿不到其他檔案或端點。
+router.get("/agent-bridge/media/:id", async (req, res) => {
+  const t = typeof req.query.t === "string" ? req.query.t : "";
+  const file = await getUserMediaFile(req.params.id, t);
+  if (!file) {
+    res.status(404).json({ error: "media not found" });
+    return;
+  }
+  const ext = file.kind === "video" ? "mp4" : "jpg";
+  res.setHeader("Content-Type", file.contentType);
+  res.setHeader("Content-Disposition", `attachment; filename="line-media-${req.params.id.slice(0, 8)}.${ext}"`);
+  res.send(file.bytes);
 });
 
 export default router;

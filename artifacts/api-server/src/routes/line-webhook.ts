@@ -3,6 +3,8 @@ import type { Logger } from "pino";
 import { verifyLineSignature, replyMessages, pushMessages, startChatLoading, webhookEventDeduper } from "../lib/line";
 import { routeMessage, routePostback, routeLocation, mainMenu } from "../lib/services/router";
 import { handleVoiceMessage } from "../lib/services/voice";
+import { stashLineMedia } from "../lib/services/media-inbox";
+import { isAgentBridgeOwner } from "../lib/services/agent-bridge";
 import { charactersWelcome } from "../lib/services/characters";
 import { partyWelcomeMessage } from "../lib/services/party-bot";
 import { randomLoadingCard } from "../lib/services/loading-card";
@@ -168,6 +170,22 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
         routeLocation(event.message.latitude, event.message.longitude, userId, event.message.address),
         EVENT_TIMEOUT_MS,
       );
+    } else if (
+      event.type === "message" &&
+      (event.message?.type === "video" || event.message?.type === "image") &&
+      event.message.id
+    ) {
+      // 版主傳的影片/照片:先收進 media-inbox(不回覆),等他下媒體
+      // 處理指令(「幫我去浮水印」等)時連檔案一起交辦桌機執行橋。
+      // 非版主的媒體照舊不處理(不下載、不回覆)。下載慢不擋 webhook:
+      // 逾時就放棄這筆,他的文字指令屆時會得到「先傳檔案」的提示。
+      if (userId && isAgentBridgeOwner(userId)) {
+        await withTimeout(stashLineMedia(userId, event.message.id, event.message.type), EVENT_TIMEOUT_MS).catch(
+          () => null,
+        );
+      }
+      if (cardTimer) clearTimeout(cardTimer);
+      return;
     } else if (event.type === "postback" && event.postback?.data) {
       messages = await withTimeout(routePostback(event.postback.data, ctx, userId), EVENT_TIMEOUT_MS);
     } else {

@@ -37,6 +37,7 @@ import {
   isAgentBridgeEnabled,
   isAgentBridgeOwner,
   enqueueAgentTask,
+  parseMediaTaskCommand,
   parseAgentProgressQuery,
   getLatestAgentTask,
   findAgentTaskByPrefix,
@@ -45,6 +46,7 @@ import {
   getRecentAgentTasks,
   formatAgentTaskList,
 } from "./agent-bridge";
+import { getLatestUserMedia, mediaDownloadUrl } from "./media-inbox";
 
 // 主選單(兩層設計):交通各項(火車/捷運/YouBike/停車場/國道/航班/高鐵/公車/客運/問路)
 // 收成一顆「🚆 交通查詢」,點開才展開 TRANSPORT_MENU_ITEMS 子選單。
@@ -607,6 +609,38 @@ export async function routeMessage(
     return withMenu([
       textMessage(
         `收到，已交辦桌機智能體 ✅\n任務：${preview}\n（智能體做事比較慢，完成後我會把結果傳回來給你）\n任務編號：${task.id.slice(0, 8)}`,
+      ),
+    ]);
+  }
+  // 媒體處理交辦:「幫我去浮水印」「處理這支影片」→ 連同他剛傳的
+  // 影片/照片一起交辦桌機(檔案走 media-inbox)。一定要排在 nav
+  // 之前:nav 的「去○○」句型會把「去浮水印」誤攔成問路目的地
+  // (2026-12-30 版主實測)。一樣只有版主能用(收的檔案是版主傳的)。
+  const mediaCmd = parseMediaTaskCommand(text);
+  if (mediaCmd !== null) {
+    if (!isAgentBridgeOwner(userId)) {
+      return withMenu([textMessage("叫桌機智能體處理檔案是版主專屬功能 🙏 其他服務可以照常用下面的選單問我。")]);
+    }
+    if (!isAgentBridgeEnabled()) {
+      return withMenu([textMessage("桌機執行橋還沒完成設定，暫時不能交辦 🙏")]);
+    }
+    // 只認 30 分鐘內傳的檔案,避免拿很久以前的舊檔誤交辦。
+    const media = await getLatestUserMedia(userId as string, 30 * 60_000);
+    if (!media) {
+      return withMenu([
+        textMessage("好——先把要處理的影片或照片傳給我，再下指令（例如「幫我去浮水印」），我會連檔案一起交辦桌機。"),
+      ]);
+    }
+    const kindLabel = media.kind === "video" ? "影片" : "照片";
+    const instruction =
+      `使用者在 LINE 傳了一個${kindLabel}並交辦：「${mediaCmd}」。\n` +
+      `檔案下載（一次性連結）：${mediaDownloadUrl(media)}\n` +
+      `請先把檔案下載存到 C:\\Tools\\line-bridge\\inbox\\ 再照交辦內容處理，處理完把成品路徑與結果照常回報。`;
+    const task = await enqueueAgentTask(instruction, source, userId as string);
+    const preview = mediaCmd.length > 60 ? `${mediaCmd.slice(0, 60)}…` : mediaCmd;
+    return withMenu([
+      textMessage(
+        `收到，已連同你剛傳的${kindLabel}一起交辦桌機智能體 ✅\n任務：${preview}\n（智能體做事比較慢，完成後我會把結果傳回來給你）\n任務編號：${task.id.slice(0, 8)}`,
       ),
     ]);
   }

@@ -65,6 +65,26 @@ export function parseAgentCommand(text: string): string | null {
   return text.slice(m[0].length).trim();
 }
 
+// 媒體處理交辦:「幫我去浮水印」「處理這支影片」「幫影片加字幕」這類
+// ——對象是使用者剛傳進 LINE 的影片/照片,要連檔案一起交辦桌機
+// (檔案走 services/media-inbox.ts)。以前這類句子會被 nav 的「去○○」
+// 句型誤攔成問路(2026-12-30 版主實測:傳影片+「幫我去浮水印」被回
+// 「找不到這個地方」),所以 router 把它排在 nav 之前判斷。
+// 回傳:不是媒體處理指令 → null;是 → 原句(即交辦內容)。
+const MEDIA_TASK_PATTERNS: RegExp[] = [
+  /(去|移除|拿掉|消掉|消除|刪除|清掉).{0,4}(浮水印|水印)/,
+  /(浮水印|水印).{0,3}(去掉|移除|拿掉|消除)/,
+  /(幫我)?(處理|剪輯|編輯|剪|修|改|轉檔|壓縮|裁切|合併).{0,6}(影片|視頻|短片|照片|相片|圖片|圖|音檔|錄音|檔案)/,
+  /(影片|視頻|短片).{0,4}(轉檔|壓縮|裁切|合併|剪輯|編輯)/,
+  /(幫我)?(加|加上|上).{0,2}字幕/,
+];
+
+export function parseMediaTaskCommand(text: string): string | null {
+  const t = text.trim();
+  if (!t) return null;
+  return MEDIA_TASK_PATTERNS.some((re) => re.test(t)) ? t : null;
+}
+
 export type AgentTaskSource = "text" | "voice";
 export type AgentTaskStatus = "pending" | "claimed" | "done" | "failed" | "expired";
 

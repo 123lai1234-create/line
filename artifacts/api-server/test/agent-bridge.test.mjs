@@ -47,7 +47,8 @@ await build({
     contents:
       'export { default } from "./src/routes/agent-bridge.ts";\n' +
       'export * from "./src/lib/services/agent-bridge.ts";\n' +
-      'export { routeMessage } from "./src/lib/services/router.ts";',
+      'export { routeMessage } from "./src/lib/services/router.ts";\n' +
+      'export * from "./src/lib/services/media-inbox.ts";',
     resolveDir: artifactDir,
     loader: "ts",
   },
@@ -484,4 +485,64 @@ test("任務清單:解析、列表格式與 routeMessage 流程", async () => {
   assert.match(replyText(msgs), /打開記事本/);
   const other = await routeMessage("任務清單", CTX, OTHER);
   assert.match(replyText(other), /版主專屬功能/);
+});
+
+// ── 媒體處理交辦(2026-12-30):去浮水印不再被 nav 誤攔 ──────────────
+test("parseMediaTaskCommand:媒體處理句型與非媒體句", () => {
+  const { parseMediaTaskCommand } = mod;
+  assert.equal(parseMediaTaskCommand("幫我去浮水印"), "幫我去浮水印");
+  assert.equal(parseMediaTaskCommand("去浮水印"), "去浮水印");
+  assert.equal(parseMediaTaskCommand("移除影片的水印"), "移除影片的水印");
+  assert.equal(parseMediaTaskCommand("處理這支影片"), "處理這支影片");
+  assert.equal(parseMediaTaskCommand("幫我剪輯這個影片"), "幫我剪輯這個影片");
+  assert.equal(parseMediaTaskCommand("幫影片加字幕"), "幫影片加字幕");
+  assert.equal(parseMediaTaskCommand("去台北車站怎麼走"), null);
+  assert.equal(parseMediaTaskCommand("台北天氣"), null);
+  assert.equal(parseMediaTaskCommand("揪團"), null);
+  assert.equal(parseMediaTaskCommand(""), null);
+});
+
+test("routeMessage:去浮水印(無媒體)→ 提示先傳檔案,不被 nav 誤攔", async () => {
+  const msgs = await routeMessage("幫我去浮水印", CTX, OWNER);
+  const text = replyText(msgs);
+  assert.match(text, /先把要處理的影片或照片傳給我/);
+  assert.doesNotMatch(text, /找不到/);
+});
+
+test("routeMessage:去浮水印(非版主)→ 版主專屬婉拒", async () => {
+  const msgs = await routeMessage("幫我去浮水印", CTX, OTHER);
+  assert.match(replyText(msgs), /版主專屬/);
+});
+
+test("media-inbox → 交辦:先收影片再下指令,任務附下載連結且可下載", async () => {
+  resetAgentBridgeState();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.startsWith("https://api-data.line.me/")) {
+      return new Response(new Uint8Array([1, 2, 3, 4]), {
+        status: 200,
+        headers: { "Content-Type": "video/mp4" },
+      });
+    }
+    return prevFetch(url, init);
+  };
+  try {
+    assert.equal(await mod.stashLineMedia(OWNER, "MSG_VIDEO_1", "video"), true);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+  const msgs = await routeMessage("幫我去浮水印", CTX, OWNER);
+  assert.match(replyText(msgs), /連同你剛傳的影片一起交辦/);
+  const res = await post("/api/agent-bridge/poll", { waitMs: 0 }, KEY);
+  const claimed = (await res.json()).task;
+  assert.ok(claimed, "應該有一件待領任務");
+  assert.match(claimed.text, /去浮水印/);
+  const m = claimed.text.match(/\/api\/agent-bridge\/media\/([0-9a-f-]+)\?t=([0-9a-f]+)/);
+  assert.ok(m, "任務文字應附媒體下載連結");
+  const dl = await realFetch(`${base}/api/agent-bridge/media/${m[1]}?t=${m[2]}`);
+  assert.equal(dl.status, 200);
+  assert.equal((await dl.arrayBuffer()).byteLength, 4);
+  const bad = await realFetch(`${base}/api/agent-bridge/media/${m[1]}?t=deadbeef`);
+  assert.equal(bad.status, 404);
 });
