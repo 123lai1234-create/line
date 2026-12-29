@@ -389,7 +389,13 @@ let scriptsSeedAttempted = false;
 async function ensureScriptSeeds(): Promise<void> {
   if (scriptsSeedAttempted) return;
   scriptsSeedAttempted = true;
-  if (memory.scripts.size > 0) return;
+  // v7 補植修正：舊版邏輯是「目錄非空就不植」，導致 v4 先植入的 10 本
+  // 手寫種子擋住 v5 抓取種子（1,095 筆）永遠進不了已上線的 DB——站主
+  // 在管理頁只看得到那 10 本。改為逐筆比對 name|city、缺的才補植，
+  // 既有列（含站主自建）不動。
+  const existing = new Set(
+    [...memory.scripts.values()].map((s) => `${s.name}|${s.city}`),
+  );
   // v5：手寫種子＋抓取種子（party-seed-data.ts）合併；同名同城重複時
   // 抓取資料覆蓋手寫（抓取 Map 後寫入同 key 即覆蓋）。
   const merged = new Map<string, PartyScriptSeed>();
@@ -398,6 +404,7 @@ async function ensureScriptSeeds(): Promise<void> {
   const now = Date.now();
   let i = 0;
   for (const seed of merged.values()) {
+    if (existing.has(`${seed.name}|${seed.city}`)) continue;
     const rec: PartyScript = {
       id: randomUUID(),
       name: seed.name,
@@ -427,7 +434,10 @@ let venuesSeedAttempted = false;
 async function ensureVenueSeeds(): Promise<void> {
   if (venuesSeedAttempted) return;
   venuesSeedAttempted = true;
-  if (memory.venues.size > 0) return;
+  // v7 補植修正：同劇本，改逐筆比對 name|city、缺的才補植。
+  const existingVenues = new Set(
+    [...memory.venues.values()].map((v) => `${v.name}|${v.city}`),
+  );
   const merged = new Map<string, PartyVenueSeed>();
   for (const v of PARTY_VENUES) {
     merged.set(`${v.name}|${v.city}`, {
@@ -443,6 +453,7 @@ async function ensureVenueSeeds(): Promise<void> {
   const now = Date.now();
   let i = 0;
   for (const seed of merged.values()) {
+    if (existingVenues.has(`${seed.name}|${seed.city}`)) continue;
     const rec: PartyVenue = {
       id: randomUUID(),
       name: seed.name,
