@@ -1,6 +1,7 @@
 import { randomUUID, randomBytes } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { PARTY_SCRIPT_SEEDS_WEB, PARTY_VENUE_SEEDS_WEB } from "./party-seed-data";
+import { PARTY_SCRIPT_ENRICH } from "./party-enrich-data";
 
 /** v5 種子形狀（手寫種子與抓取種子共用；抓取種子在 party-seed-data.ts）。 */
 export interface PartyScriptSeed {
@@ -379,6 +380,36 @@ async function ensureTables(db: Db): Promise<void> {
       await db.execute(
         sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS intro text NOT NULL DEFAULT ''`,
       );
+      // v11：劇本殺與密室逃脫是兩種娛樂，分表存放（使用者指示）。
+      // party_scripts 只放劇本（larp）；密室主題獨立 party_escape_themes。
+      await db.execute(
+        sql`CREATE TABLE IF NOT EXISTS party_escape_themes (
+          id text PRIMARY KEY,
+          name text NOT NULL,
+          players integer NOT NULL DEFAULT 0,
+          genres text NOT NULL DEFAULT '',
+          created_at bigint NOT NULL,
+          kind text NOT NULL DEFAULT 'escape',
+          city text NOT NULL DEFAULT '',
+          studio text NOT NULL DEFAULT '',
+          source text NOT NULL DEFAULT '',
+          cover_url text NOT NULL DEFAULT '',
+          cover_file text NOT NULL DEFAULT '',
+          duration_text text NOT NULL DEFAULT '',
+          male integer NOT NULL DEFAULT 0,
+          female integer NOT NULL DEFAULT 0,
+          intro text NOT NULL DEFAULT ''
+        )`,
+      );
+      await db.execute(
+        sql`INSERT INTO party_escape_themes (id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro)
+            SELECT id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro
+            FROM party_scripts WHERE kind = 'escape'
+            ON CONFLICT (id) DO NOTHING`,
+      );
+      await db.execute(
+        sql`DELETE FROM party_scripts WHERE kind = 'escape'`,
+      );
       // v5：events 也帶封面網址（開團時從目錄劇本複製一份，劇本刪掉後
       // 公開頁仍顯示；來源存檔路徑只留在 scripts，不進公開頁資料）。
       await db.execute(
@@ -476,6 +507,50 @@ async function ensureScriptSeeds(): Promise<void> {
  * escape 工作室）；同名同城重複以抓取資料為準。
  */
 let venuesSeedAttempted = false;
+
+// ── v12：劇本詳細資料回填（Larpedia 補抓） ─────────────────────
+// 種子只有基本欄位；詳細頁抓回的時長/男女比/簡介放在
+// party-enrich-data.ts，啟動同步時逐筆把「還空著」的欄位補上，
+// 已有值（站主手改）不覆蓋。每 process 只跑一次。
+let enrichApplied = false;
+
+async function dbUpdateScriptEnrich(s: PartyScript): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    const table = s.kind === "escape" ? "party_escape_themes" : "party_scripts";
+    if (table === "party_escape_themes") {
+      await mod.db.execute(
+        sql`UPDATE party_escape_themes SET duration_text = ${s.durationText}, male = ${s.male}, female = ${s.female}, intro = ${s.intro} WHERE id = ${s.id}`,
+      );
+    } else {
+      await mod.db.execute(
+        sql`UPDATE party_scripts SET duration_text = ${s.durationText}, male = ${s.male}, female = ${s.female}, intro = ${s.intro} WHERE id = ${s.id}`,
+      );
+    }
+  } catch (err) {
+    partyLog({ msg: "script enrich update failed, memory only", err: String(err) });
+  }
+}
+
+export async function ensureScriptEnrichment(): Promise<void> {
+  if (enrichApplied) return;
+  enrichApplied = true;
+  const byName = new Map<string, (typeof PARTY_SCRIPT_ENRICH)[number]>();
+  for (const e of PARTY_SCRIPT_ENRICH) byName.set(e.name, e);
+  for (const s of memory.scripts.values()) {
+    const e = byName.get(s.name);
+    if (!e) continue;
+    let changed = false;
+    if (!s.durationText && e.durationText) { s.durationText = e.durationText; changed = true; }
+    if (s.male === 0 && e.male > 0) { s.male = e.male; changed = true; }
+    if (s.female === 0 && e.female > 0) { s.female = e.female; changed = true; }
+    if (!s.intro && e.intro) { s.intro = e.intro; changed = true; }
+    if (changed) await dbUpdateScriptEnrich(s);
+  }
+}
+
 async function ensureVenueSeeds(): Promise<void> {
   if (venuesSeedAttempted) return;
   venuesSeedAttempted = true;
@@ -538,6 +613,10 @@ async function syncFromDb(): Promise<boolean> {
       sql`SELECT id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro
           FROM party_scripts ORDER BY created_at ASC`,
     );
+    const escapeRows = await mod.db.execute(
+      sql`SELECT id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro
+          FROM party_escape_themes ORDER BY created_at ASC`,
+    );
     const venueRows = await mod.db.execute(
       sql`SELECT id, name, city, kind, district, address, source, created_at, org_type
           FROM party_venues ORDER BY created_at ASC`,
@@ -562,12 +641,17 @@ async function syncFromDb(): Promise<boolean> {
       const s = rowToScript(r);
       memory.scripts.set(s.id, s);
     }
+    for (const r of escapeRows.rows as Record<string, unknown>[]) {
+      const s = rowToScript(r);
+      memory.scripts.set(s.id, s);
+    }
     for (const r of venueRows.rows as Record<string, unknown>[]) {
       const v = rowToVenue(r);
       memory.venues.set(v.id, v);
     }
     await ensureScriptSeeds();
     await ensureVenueSeeds();
+    await ensureScriptEnrichment();
     return true;
   } catch (err) {
     partyLog({ msg: "db sync failed, memory fallback", err: String(err) });
@@ -743,11 +827,19 @@ async function dbInsertScript(s: PartyScript): Promise<void> {
   if (!mod) return;
   try {
     await ensureTables(mod.db);
-    await mod.db.execute(
-      sql`INSERT INTO party_scripts (id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro)
-          VALUES (${s.id}, ${s.name}, ${s.players}, ${s.genres}, ${s.createdAt}, ${s.kind}, ${s.city}, ${s.studio}, ${s.source}, ${s.coverUrl}, ${s.coverFile}, ${s.durationText}, ${s.male}, ${s.female}, ${s.intro})
-          ON CONFLICT (id) DO NOTHING`,
-    );
+    if (s.kind === "escape") {
+      await mod.db.execute(
+        sql`INSERT INTO party_escape_themes (id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro)
+            VALUES (${s.id}, ${s.name}, ${s.players}, ${s.genres}, ${s.createdAt}, ${s.kind}, ${s.city}, ${s.studio}, ${s.source}, ${s.coverUrl}, ${s.coverFile}, ${s.durationText}, ${s.male}, ${s.female}, ${s.intro})
+            ON CONFLICT (id) DO NOTHING`,
+      );
+    } else {
+      await mod.db.execute(
+        sql`INSERT INTO party_scripts (id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro)
+            VALUES (${s.id}, ${s.name}, ${s.players}, ${s.genres}, ${s.createdAt}, ${s.kind}, ${s.city}, ${s.studio}, ${s.source}, ${s.coverUrl}, ${s.coverFile}, ${s.durationText}, ${s.male}, ${s.female}, ${s.intro})
+            ON CONFLICT (id) DO NOTHING`,
+      );
+    }
   } catch (err) {
     partyLog({ msg: "script insert failed, memory only", err: String(err) });
   }
@@ -785,6 +877,7 @@ async function dbDeleteScript(id: string): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(sql`DELETE FROM party_scripts WHERE id = ${id}`);
+    await mod.db.execute(sql`DELETE FROM party_escape_themes WHERE id = ${id}`);
   } catch (err) {
     partyLog({ msg: "script delete failed, memory only", err: String(err) });
   }
