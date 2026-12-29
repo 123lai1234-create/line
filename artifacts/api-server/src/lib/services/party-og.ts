@@ -122,12 +122,15 @@ export function buildOgSvg(ev: PartyEventWithJoins): string {
     ev.status !== "open" ? "已截止" : ev.spotsLeft <= 0 ? "已額滿" : `缺 ${ev.spotsLeft} 人`;
   const stateFill = ev.status === "open" && ev.spotsLeft > 0 ? "#f5b942" : "#9aa7b1";
 
-  const meta = `${formatWhen(ev.startsAt)}・${ev.venue}`;
+  const meta = `${formatWhen(ev.startsAt)}・${ev.city ? `${ev.city} ` : ""}${ev.venue}`;
+  const head =
+    typeof ev.headcount === "number" ? ev.headcount : (ev.seatsTaken ?? 0) + ev.joins.length;
+  const total = typeof ev.seatsTotal === "number" ? ev.seatsTotal : ev.capacity;
   const sub = [
     ev.fee > 0 ? `每人 ${ev.fee} 元` : "免費",
-    ev.note,
+    ev.needNote ?? ev.note,
     `主揪 ${ev.hostName}`,
-    `目前 ${ev.joins.length}/${ev.capacity} 人`,
+    `目前 ${head}/${total} 人`,
   ]
     .filter(Boolean)
     .join("　｜　");
@@ -160,7 +163,7 @@ const pngCache = new Map<string, Buffer>();
 
 /** 產生（或取快取）某團的 OG PNG；任何失敗退回共用靜態圖，再不行回 null。 */
 export async function renderOgPng(ev: PartyEventWithJoins): Promise<Buffer | null> {
-  const cacheKey = `${ev.code}:${ev.status}:${ev.spotsLeft}:${ev.joins.length}:${ev.startsAt}`;
+  const cacheKey = `${ev.code}:${ev.status}:${ev.spotsLeft}:${ev.headcount}:${ev.startsAt}:${ev.type}:${ev.city}`;
   const hit = pngCache.get(cacheKey);
   if (hit) return hit;
   try {

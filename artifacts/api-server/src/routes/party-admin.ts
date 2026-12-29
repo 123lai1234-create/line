@@ -2,16 +2,18 @@ import { Router, type IRouter } from "express";
 import { requireAuth } from "../lib/auth";
 import {
   createEvent,
+  deleteEvent,
   listEvents,
   setEventStatus,
   validateCreateEvent,
 } from "../lib/services/party";
 
 // ════════════════════════════════════════════════════════════════════════
-// 揪團系統 v1 — 主揪管理 API（掛在 /api 下，全部走既有 admin session）
-//   GET  /party-admin/events             列出所有團（含名單）
-//   POST /party-admin/events             開新團
-//   POST /party-admin/events/:id/status  截止 / 重開一團 {status}
+// 揪團系統 — 主揪管理 API（掛在 /api 下，全部走既有 admin session）
+//   GET    /party-admin/events             列出所有團（含名單）
+//   POST   /party-admin/events             開新團
+//   POST   /party-admin/events/:id/status  截止 / 重開一團 {status}
+//   DELETE /party-admin/events/:id         v2：刪除一團（含公開開的團）
 // 認證沿用 lib/auth 的 requireAuth（/line-admin 同一套密碼 session），
 // 不另外發明驗證方式。管理頁殼在 routes/party.ts 的 GET /party-admin。
 // ════════════════════════════════════════════════════════════════════════
@@ -47,6 +49,16 @@ router.post("/party-admin/events/:id/status", requireAuth, async (req, res) => {
     return;
   }
   res.json({ event });
+});
+
+router.delete("/party-admin/events/:id", requireAuth, async (req, res) => {
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const ok = await deleteEvent(id);
+  if (!ok) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 export default router;

@@ -22,19 +22,54 @@ import { sql } from "drizzle-orm";
 
 export type PartyEventStatus = "open" | "closed";
 
+/** v2 分類：larp = 劇本殺、escape = 密室逃脫（仿 que1go 兩大分類）。 */
+export type PartyEventType = "larp" | "escape";
+
+export const PARTY_TYPE_LABELS: Record<PartyEventType, string> = {
+  larp: "劇本殺",
+  escape: "密室逃脫",
+};
+
+/** 開團表單給的常用城市（city 本身是自由文字，這只是建議清單）。 */
+export const COMMON_CITIES = [
+  "台北",
+  "新北",
+  "桃園",
+  "台中",
+  "台南",
+  "高雄",
+  "基隆",
+  "新竹",
+  "嘉義",
+  "其他",
+];
+
 export interface PartyEvent {
   id: string;
   code: string;
+  /** v2：分類（舊資料一律 larp） */
+  type: PartyEventType;
   /** 劇本名／活動標題 */
   title: string;
   /** epoch ms */
   startsAt: number;
+  /** v2：城市（自由文字，可空） */
+  city: string;
   venue: string;
   /** 新台幣元，0 = 免費 */
   fee: number;
+  /** v2 新名：總名額。與 capacity 同值（capacity 是 v1 相容別名，DB 存 capacity 欄位）。 */
+  seatsTotal: number;
+  /** v1 相容別名（= seatsTotal），勿單獨修改。 */
   capacity: number;
-  /** 需求備註，例如「缺 3 女」「男女不限」 */
+  /** v2：開團當下就已卡位的人數（主揪先登記的朋友），名單人數在此之上累加。 */
+  seatsTaken: number;
+  /** v2 新名：需求備註，例如「缺 3 女」「男女不限」。與 note 同值（note 是 v1 相容別名，DB 存 note 欄位）。 */
+  needNote: string;
+  /** v1 相容別名（= needNote），勿單獨修改。 */
   note: string;
+  /** v2：主揪聯絡備註，例如「加我 LINE：xxx」，可空。 */
+  contactNote: string;
   hostName: string;
   status: PartyEventStatus;
   createdAt: number;
@@ -50,7 +85,10 @@ export interface PartyJoin {
 
 export interface PartyEventWithJoins extends PartyEvent {
   joins: PartyJoin[];
+  /** 缺額 = seatsTotal − seatsTaken − joins 數（v2 公式）。 */
   spotsLeft: number;
+  /** 目前總人數 = seatsTaken + joins 數。 */
+  headcount: number;
 }
 
 function partyLog(fields: Record<string, unknown>): void {
@@ -98,8 +136,27 @@ async function ensureTables(db: Db): Promise<void> {
           note text NOT NULL DEFAULT '',
           host_name text NOT NULL,
           status text NOT NULL DEFAULT 'open',
-          created_at bigint NOT NULL
+          created_at bigint NOT NULL,
+          type text NOT NULL DEFAULT 'larp',
+          city text NOT NULL DEFAULT '',
+          seats_taken integer NOT NULL DEFAULT 0,
+          contact_note text NOT NULL DEFAULT ''
         )`,
+      );
+      // v2 新欄位：既有 DB 用 ADD COLUMN IF NOT EXISTS 補上（向後相容）。
+      // seats_total／need_note 語意與 v1 的 capacity／note 欄位相同，直接
+      // 沿用舊欄位儲存，不另開重複欄位，避免雙欄位分歧。
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS type text NOT NULL DEFAULT 'larp'`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS city text NOT NULL DEFAULT ''`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS seats_taken integer NOT NULL DEFAULT 0`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS contact_note text NOT NULL DEFAULT ''`,
       );
       await db.execute(
         sql`CREATE TABLE IF NOT EXISTS party_joins (
@@ -126,7 +183,7 @@ async function syncFromDb(): Promise<boolean> {
   try {
     await ensureTables(mod.db);
     const evRows = await mod.db.execute(
-      sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at
+      sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note
           FROM party_events ORDER BY created_at DESC`,
     );
     const joinRows = await mod.db.execute(
@@ -155,15 +212,24 @@ async function syncFromDb(): Promise<boolean> {
 }
 
 function rowToEvent(r: Record<string, unknown>): PartyEvent {
+  const seatsTotal = Number(r.capacity);
+  const needNote = String(r.note ?? "");
+  const seatsTakenRaw = Number(r.seats_taken ?? 0);
   return {
     id: String(r.id),
     code: String(r.code),
+    type: r.type === "escape" ? "escape" : "larp",
     title: String(r.title),
     startsAt: Number(r.starts_at),
+    city: String(r.city ?? ""),
     venue: String(r.venue),
     fee: Number(r.fee),
-    capacity: Number(r.capacity),
-    note: String(r.note ?? ""),
+    seatsTotal,
+    capacity: seatsTotal,
+    seatsTaken: Number.isFinite(seatsTakenRaw) && seatsTakenRaw > 0 ? Math.floor(seatsTakenRaw) : 0,
+    needNote,
+    note: needNote,
+    contactNote: String(r.contact_note ?? ""),
     hostName: String(r.host_name),
     status: r.status === "closed" ? "closed" : "open",
     createdAt: Number(r.created_at),
@@ -186,8 +252,8 @@ async function dbInsertEvent(ev: PartyEvent): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at)
-          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.capacity}, ${ev.note}, ${ev.hostName}, ${ev.status}, ${ev.createdAt})`,
+      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note)
+          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote})`,
     );
   } catch (err) {
     partyLog({ msg: "event insert failed, memory only", err: String(err) });
@@ -222,6 +288,18 @@ async function dbUpdateStatus(id: string, status: PartyEventStatus): Promise<voi
   }
 }
 
+async function dbDeleteEvent(id: string): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(sql`DELETE FROM party_joins WHERE event_id = ${id}`);
+    await mod.db.execute(sql`DELETE FROM party_events WHERE id = ${id}`);
+  } catch (err) {
+    partyLog({ msg: "event delete failed, memory only", err: String(err) });
+  }
+}
+
 // ── 短碼 ────────────────────────────────────────────────────────
 
 // 去掉易混字元（0/o、1/l/i）的短碼字母表，仿 que1go 的 /g/<code> 形式。
@@ -240,12 +318,16 @@ export function generateCode(): string {
 // ── 驗證 ────────────────────────────────────────────────────────
 
 export interface CreateEventInput {
+  type: PartyEventType;
   title: string;
   startsAt: number;
+  city: string;
   venue: string;
   fee: number;
-  capacity: number;
-  note?: string;
+  seatsTotal: number;
+  seatsTaken: number;
+  needNote: string;
+  contactNote: string;
   hostName: string;
 }
 
@@ -253,6 +335,15 @@ function cleanText(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
   const t = v.trim();
   if (t.length === 0 || t.length > max) return null;
+  return t;
+}
+
+/** 可空文字欄位：undefined/null 視為 ""，非字串或超長回 null。 */
+function cleanOptionalText(v: unknown, max: number): string | null {
+  if (v === undefined || v === null) return "";
+  if (typeof v !== "string") return null;
+  const t = v.trim();
+  if (t.length > max) return null;
   return t;
 }
 
@@ -265,9 +356,19 @@ export function validateCreateEvent(
   if (!venue) return { ok: false, error: "venue 必填（1–100 字）" };
   const hostName = cleanText(raw.hostName, 30);
   if (!hostName) return { ok: false, error: "hostName 必填（1–30 字）" };
-  const noteRaw = raw.note === undefined || raw.note === null ? "" : raw.note;
-  if (typeof noteRaw !== "string" || noteRaw.trim().length > 100) {
-    return { ok: false, error: "note 最多 100 字" };
+  // v2 欄位：新名優先，v1 舊名（note）仍接受。
+  const needNote = cleanOptionalText(raw.needNote ?? raw.note, 100);
+  if (needNote === null) return { ok: false, error: "needNote 最多 100 字" };
+  const contactNote = cleanOptionalText(raw.contactNote, 200);
+  if (contactNote === null) return { ok: false, error: "contactNote 最多 200 字" };
+  const city = cleanOptionalText(raw.city, 20);
+  if (city === null) return { ok: false, error: "city 最多 20 字" };
+  let type: PartyEventType = "larp";
+  if (raw.type !== undefined && raw.type !== null && raw.type !== "") {
+    if (raw.type !== "larp" && raw.type !== "escape") {
+      return { ok: false, error: "type 必須是 larp（劇本殺）或 escape（密室）" };
+    }
+    type = raw.type;
   }
   const startsAt = Number(raw.startsAt);
   if (!Number.isFinite(startsAt) || startsAt <= 0) {
@@ -277,20 +378,32 @@ export function validateCreateEvent(
   if (!Number.isInteger(fee) || fee < 0 || fee > 100000) {
     return { ok: false, error: "fee 必須是 0–100000 的整數" };
   }
-  const capacity = Number(raw.capacity);
-  if (!Number.isInteger(capacity) || capacity < 1 || capacity > 99) {
-    return { ok: false, error: "capacity 必須是 1–99 的整數" };
+  // v2 欄位：seatsTotal 優先，v1 的 capacity 仍接受。
+  const seatsTotal = Number(raw.seatsTotal ?? raw.capacity);
+  if (!Number.isInteger(seatsTotal) || seatsTotal < 1 || seatsTotal > 99) {
+    return { ok: false, error: "seatsTotal 必須是 1–99 的整數" };
+  }
+  const seatsTaken = Number(raw.seatsTaken ?? 0);
+  if (!Number.isInteger(seatsTaken) || seatsTaken < 0 || seatsTaken > 99) {
+    return { ok: false, error: "seatsTaken 必須是 0–99 的整數" };
+  }
+  if (seatsTaken > seatsTotal) {
+    return { ok: false, error: "seatsTaken 不可大於總名額 seatsTotal" };
   }
   return {
     ok: true,
     value: {
+      type,
       title,
       venue,
       hostName,
-      note: noteRaw.trim(),
+      city,
+      needNote,
+      contactNote,
       startsAt: Math.floor(startsAt),
       fee,
-      capacity,
+      seatsTotal,
+      seatsTaken,
     },
   };
 }
@@ -318,12 +431,18 @@ export async function createEvent(input: CreateEventInput): Promise<PartyEvent> 
   const ev: PartyEvent = {
     id: randomUUID(),
     code,
+    type: input.type,
     title: input.title,
     startsAt: input.startsAt,
+    city: input.city,
     venue: input.venue,
     fee: input.fee,
-    capacity: input.capacity,
-    note: input.note ?? "",
+    seatsTotal: input.seatsTotal,
+    capacity: input.seatsTotal,
+    seatsTaken: input.seatsTaken,
+    needNote: input.needNote,
+    note: input.needNote,
+    contactNote: input.contactNote,
     hostName: input.hostName,
     status: "open",
     createdAt: Date.now(),
@@ -337,7 +456,9 @@ export async function createEvent(input: CreateEventInput): Promise<PartyEvent> 
 
 function withJoins(ev: PartyEvent): PartyEventWithJoins {
   const joins = [...(memory.joins.get(ev.id) ?? [])].sort((a, b) => a.createdAt - b.createdAt);
-  return { ...ev, joins, spotsLeft: Math.max(0, ev.capacity - joins.length) };
+  // v2 缺額公式：總名額 − 開團已卡位 − 線上加入數。
+  const spotsLeft = Math.max(0, ev.seatsTotal - ev.seatsTaken - joins.length);
+  return { ...ev, joins, spotsLeft, headcount: ev.seatsTaken + joins.length };
 }
 
 export async function getEventByCode(code: string): Promise<PartyEventWithJoins | null> {
@@ -359,6 +480,50 @@ export async function listEvents(): Promise<PartyEventWithJoins[]> {
   return [...memory.events.values()]
     .sort((a, b) => b.createdAt - a.createdAt)
     .map(withJoins);
+}
+
+export interface PublicEventFilter {
+  type?: PartyEventType | "all";
+  city?: string;
+}
+
+/**
+ * 公開首頁用：只列 open 且尚未開始（未過期）的團，依開始時間近→遠。
+ * filter.type / filter.city 有給才篩。
+ */
+export async function listPublicEvents(
+  filter: PublicEventFilter = {},
+): Promise<PartyEventWithJoins[]> {
+  await syncFromDb();
+  const now = Date.now();
+  return [...memory.events.values()]
+    .filter((ev) => ev.status === "open" && ev.startsAt > now)
+    .filter((ev) => !filter.type || filter.type === "all" || ev.type === filter.type)
+    .filter((ev) => !filter.city || ev.city === filter.city)
+    .sort((a, b) => a.startsAt - b.startsAt)
+    .map(withJoins);
+}
+
+/** 公開列表中實際出現的城市（給首頁篩選下拉用），依首次出現順序。 */
+export async function listPublicCities(): Promise<string[]> {
+  const evs = await listPublicEvents();
+  const seen: string[] = [];
+  for (const ev of evs) {
+    if (ev.city && !seen.includes(ev.city)) seen.push(ev.city);
+  }
+  return seen;
+}
+
+/** 刪除一團（含名單）；管理頁用。找不到回 false。 */
+export async function deleteEvent(id: string): Promise<boolean> {
+  await syncFromDb();
+  const ev = memory.events.get(id);
+  if (!ev) return false;
+  memory.events.delete(id);
+  memory.byCode.delete(ev.code);
+  memory.joins.delete(id);
+  await dbDeleteEvent(id);
+  return true;
 }
 
 export async function setEventStatus(
@@ -433,12 +598,18 @@ export function ogTitle(ev: PartyEventWithJoins): string {
 }
 
 export function ogDescription(ev: PartyEventWithJoins): string {
+  // seatsTotal/headcount 是 v2 欄位；舊形狀的物件（v1 測試假物件）退回
+  // capacity 與 joins 數計算，行為不變。
+  const total = typeof ev.seatsTotal === "number" ? ev.seatsTotal : ev.capacity;
+  const head =
+    typeof ev.headcount === "number" ? ev.headcount : (ev.seatsTaken ?? 0) + ev.joins.length;
+  const place = ev.city ? `${ev.city}・${ev.venue}` : ev.venue;
   const bits = [
-    `${formatWhen(ev.startsAt)}・${ev.venue}`,
+    `${PARTY_TYPE_LABELS[ev.type ?? "larp"]}・${formatWhen(ev.startsAt)}・${place}`,
     ev.fee > 0 ? `每人 ${ev.fee} 元` : "免費",
-    ev.note,
+    ev.needNote ?? ev.note,
     `主揪：${ev.hostName}`,
-    `目前 ${ev.joins.length}/${ev.capacity} 人`,
+    `目前 ${head}/${total} 人`,
   ].filter(Boolean);
   return bits.join("｜");
 }
