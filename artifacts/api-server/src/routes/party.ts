@@ -1,11 +1,14 @@
 import { Router, type IRouter, type Request } from "express";
 import {
   PARTY_TYPE_LABELS,
+  PARTY_VENUES,
+  formatNeed,
   formatWhen,
   getEventByCode,
   joinEvent,
   listPublicCities,
   listPublicEvents,
+  needBadges,
   ogDescription,
   ogTitle,
   validateJoinInput,
@@ -75,6 +78,11 @@ function renderEventPage(req: Request, ev: PartyEventWithJoins): string {
         ? ""
         : `<li class="empty">還沒有人加入，快來卡位</li>`);
   const joinable = ev.status === "open" && ev.spotsLeft > 0;
+  const needText = formatNeed(ev);
+  const badges = needBadges(ev);
+  const badgeRow = badges.length
+    ? `<div class="badges">${badges.map((b) => `<span class="tag">${escapeHtml(b)}</span>`).join("")}</div>`
+    : "";
 
   return `<!DOCTYPE html>
 <html lang="zh-Hant">
@@ -102,6 +110,8 @@ function renderEventPage(req: Request, ev: PartyEventWithJoins): string {
   .row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; font-size: 16px; }
   .row .k { color: #9aa7b1; flex: none; }
   .row .v { text-align: right; word-break: break-all; }
+  .badges { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .tag { font-size: 13px; font-weight: 700; padding: 4px 12px; border-radius: 999px; background: #6b4e16; color: #ffd97a; }
   h2 { font-size: 17px; margin-bottom: 10px; }
   ul { list-style: none; }
   ul li { padding: 8px 0; border-bottom: 1px solid #232c36; font-size: 16px; }
@@ -125,8 +135,10 @@ function renderEventPage(req: Request, ev: PartyEventWithJoins): string {
     ${ev.city ? `<div class="row"><span class="k">城市</span><span class="v">${escapeHtml(ev.city)}</span></div>` : ""}
     <div class="row"><span class="k">地點</span><span class="v">${escapeHtml(ev.venue)}</span></div>
     <div class="row"><span class="k">費用</span><span class="v">${ev.fee > 0 ? `每人 ${ev.fee} 元` : "免費"}</span></div>
-    ${ev.needNote ? `<div class="row"><span class="k">需求</span><span class="v">${escapeHtml(ev.needNote)}</span></div>` : ""}
-    ${ev.contactNote ? `<div class="row"><span class="k">聯絡</span><span class="v">${escapeHtml(ev.contactNote)}</span></div>` : ""}
+    ${needText ? `<div class="row"><span class="k">需求</span><span class="v">${escapeHtml(needText)}</span></div>` : ""}
+    ${ev.roleNote ? `<div class="row"><span class="k">指定角色</span><span class="v">${escapeHtml(ev.roleNote)}</span></div>` : ""}
+    ${ev.contactNote ? `<div class="row"><span class="k">主揪的話</span><span class="v">${escapeHtml(ev.contactNote)}</span></div>` : ""}
+    ${badgeRow}
     <div class="row"><span class="k">主揪</span><span class="v">${escapeHtml(ev.hostName)}</span></div>
     <div class="row"><span class="k">人數</span><span class="v">${ev.headcount} / ${ev.seatsTotal} 人</span></div>
   </div>
@@ -256,6 +268,8 @@ const LIST_STYLE = `
   .card h2 { font-size: 21px; line-height: 1.35; margin-bottom: 8px; }
   .meta { color: #9aa7b1; font-size: 15px; line-height: 1.75; }
   .meta .need { color: #e8edf1; }
+  .tags { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .tags .tag { font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: #6b4e16; color: #ffd97a; }
   .empty-box { background: #1a2129; border: 1px solid #2b3641; border-radius: 14px; padding: 28px 18px; text-align: center; color: #9aa7b1; font-size: 16px; line-height: 1.7; }
 `;
 
@@ -294,10 +308,16 @@ function renderListPage(
               ? `<span class="lack">缺 ${ev.spotsLeft} 人</span>`
               : `<span class="lack full">已額滿</span>`;
           const place = [ev.city, ev.venue].filter(Boolean).join("・");
+          const needText = formatNeed(ev);
+          const badges = needBadges(ev);
+          const tags = badges.length
+            ? `<span class="tags">${badges.map((b) => `<span class="tag">${escapeHtml(b)}</span>`).join("")}</span>`
+            : "";
           return `<a class="card" href="/g/${ev.code}">
       <div class="card-top"><span class="badge${ev.type === "escape" ? " escape" : ""}">${escapeHtml(PARTY_TYPE_LABELS[ev.type])}</span>${lack}</div>
       <h2>《${escapeHtml(ev.title)}》</h2>
-      <p class="meta">${escapeHtml(formatWhen(ev.startsAt))}・${escapeHtml(place)}<br>${ev.fee > 0 ? `每人 ${ev.fee} 元` : "免費"}・目前 ${ev.headcount}/${ev.seatsTotal} 人${ev.needNote ? `<br><span class="need">${escapeHtml(ev.needNote)}</span>` : ""}</p>
+      <p class="meta">${escapeHtml(formatWhen(ev.startsAt))}・${escapeHtml(place)}<br>${ev.fee > 0 ? `每人 ${ev.fee} 元` : "免費"}・目前 ${ev.headcount}/${ev.seatsTotal} 人${needText ? `<br><span class="need">${escapeHtml(needText)}</span>` : ""}</p>
+      ${tags}
     </a>`;
         })
         .join("\n")
@@ -454,6 +474,35 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   .actions { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
   a { color: #f5b942; }
   .hidden { display: none; }
+  /* v4 點選式開團 */
+  .preview { display: flex; gap: 12px; background: #101418; border: 1px solid #2b3641; border-radius: 12px; padding: 12px; margin-bottom: 4px; }
+  .pv-tile { flex: none; width: 92px; min-height: 92px; border-radius: 8px; display: flex; align-items: center; justify-content: center; text-align: center; font-weight: 700; font-size: 15px; padding: 6px; color: #fff; line-height: 1.4; background: #2b3641; }
+  .pv-info { flex: 1; min-width: 0; }
+  .pv-title { font-size: 19px; font-weight: 700; line-height: 1.35; }
+  .pv-sub { color: #9aa7b1; font-size: 13px; margin: 2px 0 8px; }
+  .pv-line { font-size: 14px; color: #9aa7b1; display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; }
+  .pv-need { color: #f5b942; font-weight: 700; flex: none; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 6px; }
+  .tile { background: #101418; border: 2px solid #2b3641; border-radius: 12px; padding: 8px; cursor: pointer; position: relative; }
+  .tile.sel { border-color: #f5b942; }
+  .tile-cover { border-radius: 8px; min-height: 62px; display: flex; align-items: center; justify-content: center; text-align: center; font-weight: 700; font-size: 16px; padding: 8px; color: #fff; line-height: 1.35; }
+  .tile-meta { color: #9aa7b1; font-size: 13px; margin-top: 6px; text-align: center; }
+  .tile-del { position: absolute; top: 4px; right: 4px; width: 32px; min-height: 32px; padding: 0; background: #39434e; color: #e8edf1; border-radius: 8px; font-size: 13px; line-height: 1; }
+  .row2 { display: flex; gap: 10px; }
+  .row2 > div { flex: 1; }
+  .stepper { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; }
+  .stepper .step { flex: none; width: 52px; min-height: 44px; font-size: 20px; padding: 0; }
+  .stepper .step-val { flex: 1; text-align: center; font-size: 17px; font-weight: 700; }
+  .checks { display: flex; gap: 22px; margin: 12px 0 2px; }
+  .chk { display: flex; align-items: center; gap: 8px; font-size: 16px; color: #e8edf1; margin: 0; }
+  .chk input { width: 24px; height: 24px; min-height: 24px; flex: none; }
+  details.mini { margin: 12px 0; }
+  details.mini summary { cursor: pointer; color: #9aa7b1; font-size: 14px; padding: 6px 0; }
+  .dock { position: fixed; left: 50%; transform: translateX(-50%); bottom: 0; width: 100%; max-width: 640px; background: #1a2129; border-top: 1px solid #2b3641; padding: 10px 16px; display: flex; align-items: center; gap: 12px; z-index: 5; }
+  .dock-missing { flex: 1; font-size: 14px; color: #9aa7b1; line-height: 1.5; }
+  .dock button { min-height: 48px; flex: none; }
+  .dock button:disabled { background: #39434e; color: #9aa7b1; cursor: default; }
+  .dockpad { height: 84px; }
 </style>
 </head>
 <body>
@@ -468,23 +517,71 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   <div id="mainBox" class="hidden">
     <div class="card">
       <h2 style="margin-top:0">開新團</h2>
+      <div class="preview">
+        <div class="pv-tile" id="pvTile">劇本</div>
+        <div class="pv-info">
+          <div class="pv-title" id="pvTitle">選一本劇本</div>
+          <div class="pv-sub" id="pvSub">人數・類型</div>
+          <div class="pv-line"><span id="pvWhen">日期</span></div>
+          <div class="pv-line"><span id="pvPlace">地點</span><span class="pv-need" id="pvNeed">缺幾位</span></div>
+        </div>
+      </div>
+      <label>劇本（點一本，或打字搜尋）</label>
+      <input id="sSearch" placeholder="打一兩個字找劇本">
+      <div class="grid" id="scriptGrid"></div>
+      <div id="customTitleBox" class="hidden">
+        <label>自訂劇本名／標題</label><input id="fTitle" placeholder="例：無盡夏的謊言">
+      </div>
+      <details class="mini">
+        <summary>管理劇本目錄（新增／刪除劇本）</summary>
+        <label>劇本名</label><input id="nsName" placeholder="例：新劇本">
+        <div class="row2">
+          <div><label>人數</label><input id="nsPlayers" type="number" min="0" max="99" placeholder="例：6"></div>
+          <div><label>類型</label><input id="nsGenres" placeholder="例：情感・歡樂"></div>
+        </div>
+        <div style="margin-top:10px"><button type="button" class="sub" id="nsAdd">新增到目錄</button></div>
+        <p class="msg" id="nsMsg"></p>
+        <p class="msg">刪除劇本：點目錄格右上角的 ✕。</p>
+      </details>
       <label>分類</label>
       <select id="fType"><option value="larp">劇本殺</option><option value="escape">密室逃脫</option></select>
-      <label>劇本名／標題</label><input id="fTitle" placeholder="例：無盡夏的謊言">
-      <label>日期時間</label><input id="fWhen" type="datetime-local">
-      <label>城市</label><input id="fCity" placeholder="例：台北">
-      <label>場地</label><input id="fVenue" placeholder="例：優雅謀殺工作室">
+      <label>主要類型（選劇本後自動帶入，可改）</label>
+      <select id="fGenre"><option value="">未選</option><option>推理</option><option>情感</option><option>歡樂</option><option>恐怖</option><option>還原</option><option>機制</option><option>陣營</option><option>現代</option><option>古風</option><option>其他</option></select>
+      <div class="row2">
+        <div><label>日期</label><input id="fDate" type="date"></div>
+        <div><label>時間</label><input id="fTime" type="time"></div>
+      </div>
+      <label>地點</label>
+      <select id="fVenueSel">${PARTY_VENUES.map((v) => `<option value="${escapeHtml(v.name)}" data-city="${escapeHtml(v.city)}">${escapeHtml(v.name)}</option>`).join("")}<option value="__custom__">自訂…</option></select>
+      <div id="venueCustomBox" class="hidden">
+        <label>自訂地點</label><input id="fVenue" placeholder="例：某桌遊店">
+      </div>
+      <label>城市</label><input id="fCity" value="台北" placeholder="例：台北">
+      <label>總名額（選劇本後自動帶入人數，可改）</label><input id="fCap" type="number" min="1" max="99" value="6">
+      <label>缺幾位（用 + / − 調整）</label>
+      <div class="stepper" data-need="needFemale"><button type="button" class="step minus">−</button><span class="step-val">缺 0 女</span><button type="button" class="step plus">＋</button></div>
+      <div class="stepper" data-need="needMale"><button type="button" class="step minus">−</button><span class="step-val">缺 0 男</span><button type="button" class="step plus">＋</button></div>
+      <div class="stepper" data-need="needAny"><button type="button" class="step minus">−</button><span class="step-val">不限 0 位</span><button type="button" class="step plus">＋</button></div>
+      <div class="checks">
+        <label class="chk"><input type="checkbox" id="fCross">可以反串</label>
+        <label class="chk"><input type="checkbox" id="fBeginner">新手可</label>
+      </div>
+      <label>指定角色（可以不填）</label><input id="fRole" placeholder="例：想玩醫生角">
       <label>每人費用（元，0 = 免費）</label><input id="fFee" type="number" min="0" value="0">
-      <label>總名額</label><input id="fCap" type="number" min="1" max="99" value="6">
-      <label>已經先卡位的人數</label><input id="fTaken" type="number" min="0" max="99" value="0">
-      <label>需求備註</label><input id="fNote" placeholder="例：缺 3 女／男女不限">
-      <label>主揪聯絡備註</label><input id="fContact" placeholder="例：加我 LINE：xxx">
-      <label>主揪顯示名</label><input id="fHost" placeholder="例：不說">
-      <div style="margin-top:14px"><button id="createBtn">建立並取得連結</button></div>
+      <details class="mini">
+        <summary>說明・給成員的話</summary>
+        <textarea id="fContact" rows="3" placeholder="例：加我 LINE：xxx／請提早 10 分鐘到"></textarea>
+      </details>
+      <label>主揪顯示名</label><input id="fHost" value="不說">
       <p class="msg" id="createMsg"></p>
+    </div>
+    <div class="dock">
+      <span class="dock-missing" id="dockMissing">還差：劇本、日期、時間、地點、缺幾位</span>
+      <button id="createBtn" disabled>完成</button>
     </div>
     <h2>全部的團</h2>
     <div id="list"></div>
+    <div class="dockpad"></div>
   </div>
 </div>
 <script>
@@ -493,16 +590,201 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   function show(id) { $(id).classList.remove("hidden"); }
   function hide(id) { $(id).classList.add("hidden"); }
   fetch("/api/auth/me").then(function (r) { return r.json(); }).then(function (me) {
-    if (me && me.authenticated) { show("mainBox"); loadList(); } else { show("loginBox"); }
+    if (me && me.authenticated) { show("mainBox"); loadList(); initCreate(); } else { show("loginBox"); }
   }).catch(function () { show("loginBox"); });
   $("loginBtn").addEventListener("click", function () {
     fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("pw").value }) })
       .then(function (r) { if (!r.ok) throw new Error("bad"); location.reload(); })
       .catch(function () { $("loginMsg").textContent = "密碼不對或登入失敗。"; });
   });
+  // ── v4 點選式開團 ──────────────────────────────────────────
+  var scripts = [];
+  var selected = null; // {kind:"script", script:{...}} 或 {kind:"custom"}
+  var needs = { needFemale: 0, needMale: 0, needAny: 0 };
+
+  function tileColor(genres) {
+    var g = genres || "";
+    if (g.indexOf("推理") >= 0 || g.indexOf("還原") >= 0) return "#33526b";
+    if (g.indexOf("情感") >= 0) return "#7a4a3a";
+    if (g.indexOf("歡樂") >= 0) return "#8a6d2f";
+    if (g.indexOf("恐怖") >= 0 || g.indexOf("驚悚") >= 0) return "#3d434e";
+    if (g.indexOf("機制") >= 0 || g.indexOf("陣營") >= 0) return "#4a5d3a";
+    return "#2b3641";
+  }
+  function scriptMeta(s) {
+    var bits = [];
+    if (s.players > 0) bits.push(s.players + " 人本");
+    if (s.genres) bits.push(s.genres);
+    return bits.join("・");
+  }
+  function needSum() { return needs.needFemale + needs.needMale + needs.needAny; }
+  function needTextClient(f, m, a, cross) {
+    if (f + m + a <= 0) return "";
+    var segs = [];
+    if (f > 0) segs.push("缺 " + f + " 女");
+    if (m > 0) segs.push(f > 0 ? m + " 男" : "缺 " + m + " 男");
+    if (a > 0) segs.push("不限 " + a + " 位");
+    if (cross) segs.push("可反串");
+    return segs.join("・");
+  }
+  function currentTitle() {
+    if (selected && selected.kind === "script") return selected.script.name;
+    if (selected && selected.kind === "custom") return $("fTitle").value.trim();
+    return "";
+  }
+  function currentVenue() {
+    if ($("fVenueSel").value === "__custom__") return $("fVenue").value.trim();
+    return $("fVenueSel").value;
+  }
+  function renderGrid() {
+    var q = $("sSearch").value.trim();
+    var grid = $("scriptGrid");
+    grid.innerHTML = "";
+    scripts.forEach(function (s) {
+      if (q && s.name.indexOf(q) < 0 && (s.genres || "").indexOf(q) < 0) return;
+      var tile = document.createElement("div");
+      tile.className = "tile" + (selected && selected.kind === "script" && selected.script.id === s.id ? " sel" : "");
+      var cover = document.createElement("div");
+      cover.className = "tile-cover";
+      cover.style.background = tileColor(s.genres);
+      cover.textContent = s.name;
+      var meta = document.createElement("div");
+      meta.className = "tile-meta";
+      meta.textContent = scriptMeta(s) || "劇本";
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "tile-del";
+      del.textContent = "✕";
+      del.addEventListener("click", function (e) {
+        e.stopPropagation();
+        if (!confirm("要把《" + s.name + "》從目錄刪除嗎？")) return;
+        fetch("/api/party-admin/scripts/" + s.id, { method: "DELETE" }).then(function () {
+          if (selected && selected.kind === "script" && selected.script.id === s.id) selected = null;
+          loadScripts();
+        });
+      });
+      tile.addEventListener("click", function () { selectScript(s); });
+      tile.appendChild(cover);
+      tile.appendChild(meta);
+      tile.appendChild(del);
+      grid.appendChild(tile);
+    });
+    var ct = document.createElement("div");
+    ct.className = "tile" + (selected && selected.kind === "custom" ? " sel" : "");
+    var cc = document.createElement("div");
+    cc.className = "tile-cover";
+    cc.style.background = "#2b3641";
+    cc.textContent = "＋ 自訂劇本";
+    var cm = document.createElement("div");
+    cm.className = "tile-meta";
+    cm.textContent = "目錄裡沒有的自己填";
+    ct.addEventListener("click", function () {
+      selected = { kind: "custom" };
+      show("customTitleBox");
+      renderGrid(); refresh();
+    });
+    ct.appendChild(cc);
+    ct.appendChild(cm);
+    grid.appendChild(ct);
+  }
+  function selectScript(s) {
+    selected = { kind: "script", script: s };
+    hide("customTitleBox");
+    if (s.players > 0) $("fCap").value = s.players;
+    var first = (s.genres || "").split("・")[0];
+    if (first) {
+      var opts = $("fGenre").options;
+      for (var i = 0; i < opts.length; i++) {
+        if (opts[i].value === first || opts[i].text === first) { $("fGenre").value = opts[i].value; break; }
+      }
+    }
+    renderGrid(); refresh();
+  }
+  function refresh() {
+    var title = currentTitle();
+    var genreText = "";
+    if (selected && selected.kind === "script") genreText = scriptMeta(selected.script);
+    else genreText = [$("fCap").value ? $("fCap").value + " 人本" : "", $("fGenre").value].filter(Boolean).join("・");
+    $("pvTile").textContent = title || "劇本";
+    $("pvTile").style.background = tileColor(selected && selected.kind === "script" ? selected.script.genres : $("fGenre").value);
+    $("pvTitle").textContent = title ? "《" + title + "》" : "選一本劇本";
+    $("pvSub").textContent = genreText || "人數・類型";
+    var whenText = "日期";
+    if ($("fDate").value || $("fTime").value) {
+      var dp = $("fDate").value ? $("fDate").value.split("-") : [];
+      whenText = (dp.length === 3 ? Number(dp[1]) + "/" + Number(dp[2]) : "日期") + " " + ($("fTime").value || "時間");
+    }
+    $("pvWhen").textContent = whenText;
+    $("pvPlace").textContent = currentVenue() || "地點";
+    var nt = needTextClient(needs.needFemale, needs.needMale, needs.needAny, $("fCross").checked);
+    $("pvNeed").textContent = nt || "缺幾位";
+    var missing = [];
+    if (!title) missing.push("劇本");
+    if (!$("fDate").value) missing.push("日期");
+    if (!$("fTime").value) missing.push("時間");
+    if (!currentVenue()) missing.push("地點");
+    if (needSum() <= 0) missing.push("缺幾位");
+    $("dockMissing").textContent = missing.length ? "還差：" + missing.join("、") : "都填好了，可以開團";
+    $("createBtn").disabled = missing.length > 0;
+  }
+  function loadScripts() {
+    fetch("/api/party-admin/scripts").then(function (r) { return r.json(); }).then(function (data) {
+      scripts = data.scripts || [];
+      renderGrid(); refresh();
+    }).catch(function () {});
+  }
+  function initCreate() {
+    loadScripts();
+    $("sSearch").addEventListener("input", renderGrid);
+    $("fTitle").addEventListener("input", refresh);
+    ["fDate", "fTime", "fCity", "fCap", "fGenre", "fVenue"].forEach(function (id) {
+      $(id).addEventListener("input", refresh);
+      $(id).addEventListener("change", refresh);
+    });
+    $("fCross").addEventListener("change", refresh);
+    $("fVenueSel").addEventListener("change", function () {
+      var opt = $("fVenueSel").options[$("fVenueSel").selectedIndex];
+      if ($("fVenueSel").value === "__custom__") { show("venueCustomBox"); }
+      else {
+        hide("venueCustomBox");
+        var city = opt.getAttribute("data-city");
+        if (city) $("fCity").value = city;
+      }
+      refresh();
+    });
+    document.querySelectorAll(".stepper").forEach(function (row) {
+      var key = row.getAttribute("data-need");
+      var val = row.querySelector(".step-val");
+      function label() {
+        if (key === "needFemale") return "缺 " + needs[key] + " 女";
+        if (key === "needMale") return "缺 " + needs[key] + " 男";
+        return "不限 " + needs[key] + " 位";
+      }
+      row.querySelector(".minus").addEventListener("click", function () {
+        needs[key] = Math.max(0, needs[key] - 1); val.textContent = label(); refresh();
+      });
+      row.querySelector(".plus").addEventListener("click", function () {
+        needs[key] = Math.min(99, needs[key] + 1); val.textContent = label(); refresh();
+      });
+    });
+    $("nsAdd").addEventListener("click", function () {
+      var body = { name: $("nsName").value, players: Number($("nsPlayers").value || 0), genres: $("nsGenres").value };
+      fetch("/api/party-admin/scripts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
+        .then(function (res) {
+          if (!res.ok) { $("nsMsg").textContent = "新增失敗：" + (res.b.error || ""); return; }
+          $("nsMsg").textContent = "已新增《" + res.b.script.name + "》到目錄。";
+          $("nsName").value = ""; $("nsPlayers").value = ""; $("nsGenres").value = "";
+          loadScripts();
+        }).catch(function () { $("nsMsg").textContent = "新增失敗：網路不穩。"; });
+    });
+    refresh();
+  }
   $("createBtn").addEventListener("click", function () {
-    var when = $("fWhen").value ? new Date($("fWhen").value).getTime() : 0;
-    var body = { type: $("fType").value, title: $("fTitle").value, startsAt: when, city: $("fCity").value, venue: $("fVenue").value, fee: Number($("fFee").value || 0), seatsTotal: Number($("fCap").value || 0), seatsTaken: Number($("fTaken").value || 0), needNote: $("fNote").value, contactNote: $("fContact").value, hostName: $("fHost").value };
+    var when = ($("fDate").value && $("fTime").value) ? new Date($("fDate").value + "T" + $("fTime").value).getTime() : 0;
+    var total = Number($("fCap").value || 0);
+    var sum = needSum();
+    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, city: $("fCity").value, venue: currentVenue(), fee: Number($("fFee").value || 0), seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, hostName: $("fHost").value };
     fetch("/api/party-admin/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
       .then(function (res) {
@@ -528,7 +810,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           "<p class='meta'></p><p class='names'></p>" +
           "<div class='actions'><a target='_blank'>公開頁</a><button class='sub act-status'></button><button class='danger act-del'>刪除</button></div>";
         card.querySelector(".ev-title").textContent = "《" + ev.title + "》";
-        card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (ev.needNote || ev.note ? "・" + (ev.needNote || ev.note) : "") + (ev.contactNote ? "・聯絡：" + ev.contactNote : "");
+        var needTxt = needTextClient(ev.needFemale || 0, ev.needMale || 0, ev.needAny || 0, !!ev.canCrossdress) || ev.needNote || ev.note || "";
+        card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (needTxt ? "・" + needTxt : "") + (ev.beginnerOk ? "・新手可" : "") + (ev.roleNote ? "・指定角色：" + ev.roleNote : "") + (ev.contactNote ? "・主揪的話：" + ev.contactNote : "");
         card.querySelector(".names").textContent = "名單：" + names;
         var link = card.querySelector("a"); link.href = "/g/" + ev.code; link.textContent = "打開公開頁 /g/" + ev.code;
         var btn = card.querySelector(".act-status");

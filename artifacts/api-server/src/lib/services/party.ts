@@ -44,6 +44,48 @@ export const COMMON_CITIES = [
   "其他",
 ];
 
+/**
+ * v4：開團點選流程的種子場地（下拉選單用；venue 本身仍是自由文字，
+ * 選單之外可選「自訂」手填）。city 是選了場地後自動帶入的預設值，
+ * 站主可再改。新增常去的店家往這裡加一筆即可。
+ */
+export const PARTY_VENUES: { name: string; city: string }[] = [
+  { name: "謀殺衛斯理天祥館", city: "台北" },
+  { name: "優雅謀殺工作室", city: "台北" },
+  { name: "常望火劇本工作室", city: "台北" },
+];
+
+// ── v4：劇本目錄（開團第一步點選用） ────────────────────────────
+
+export interface PartyScript {
+  id: string;
+  /** 劇本名 */
+  name: string;
+  /** 人數（幾人本），0 = 未標示 */
+  players: number;
+  /** 類型字串，例「推理」「情感・歡樂・現代」 */
+  genres: string;
+  createdAt: number;
+}
+
+/**
+ * 種子劇本：目錄第一次建立（表是空的）時植入，之後站主在管理頁
+ * 可自由新增/刪除。人數/類型是合理預設，未查證者以常見值給，
+ * 站主發現不對在管理頁刪掉重加即可（見 REPORT-7）。
+ */
+export const PARTY_SCRIPT_SEEDS: { name: string; players: number; genres: string }[] = [
+  { name: "阿爾戈斯遺忘循環", players: 3, genres: "推理" },
+  { name: "LIFE AGAIN 歸書", players: 6, genres: "情感" },
+  { name: "一方煙火", players: 6, genres: "情感・歡樂・現代" },
+  { name: "厲害了我的國", players: 8, genres: "" },
+  { name: "無盡夏的謊言", players: 6, genres: "" },
+  { name: "法徒", players: 7, genres: "推理" },
+  { name: "北國之春", players: 6, genres: "情感" },
+  { name: "布杜拉島", players: 6, genres: "" },
+  { name: "皮下之芳", players: 6, genres: "" },
+  { name: "高天原", players: 6, genres: "" },
+];
+
 export interface PartyEvent {
   id: string;
   code: string;
@@ -64,11 +106,24 @@ export interface PartyEvent {
   capacity: number;
   /** v2：開團當下就已卡位的人數（主揪先登記的朋友），名單人數在此之上累加。 */
   seatsTaken: number;
-  /** v2 新名：需求備註，例如「缺 3 女」「男女不限」。與 note 同值（note 是 v1 相容別名，DB 存 note 欄位）。 */
+  /** v2 新名：需求備註，例如「缺 3 女」「男女不限」。與 note 同值（note 是 v1 相容別名，DB 存 note 欄位）。
+   * v4：用步進器開團且 needNote 未填時，createEvent 會自動存入 formatNeed 組字。 */
   needNote: string;
   /** v1 相容別名（= needNote），勿單獨修改。 */
   note: string;
-  /** v2：主揪聯絡備註，例如「加我 LINE：xxx」，可空。 */
+  /** v4：缺額步進器三組（缺男）。三者皆 0 = 沒有分組資料，顯示退回 needNote。 */
+  needMale: number;
+  /** v4：缺額步進器三組（缺女）。 */
+  needFemale: number;
+  /** v4：缺額步進器三組（不限男女）。 */
+  needAny: number;
+  /** v4：可反串（性別不限角）。 */
+  canCrossdress: boolean;
+  /** v4：新手可。 */
+  beginnerOk: boolean;
+  /** v4：指定角色（選填），例「想玩醫生角」。 */
+  roleNote: string;
+  /** v2：主揪聯絡備註，例如「加我 LINE：xxx」，可空。v4 開團 UI 的「說明・給成員的話」也存這裡。 */
   contactNote: string;
   hostName: string;
   status: PartyEventStatus;
@@ -101,12 +156,14 @@ interface PartyStore {
   events: Map<string, PartyEvent>; // by id
   byCode: Map<string, string>; // code -> event id
   joins: Map<string, PartyJoin[]>; // event id -> joins（照加入順序）
+  scripts: Map<string, PartyScript>; // v4 劇本目錄 by id
 }
 
 const memory: PartyStore = {
   events: new Map(),
   byCode: new Map(),
   joins: new Map(),
+  scripts: new Map(),
 };
 
 type DbModule = typeof import("@workspace/db");
@@ -140,7 +197,13 @@ async function ensureTables(db: Db): Promise<void> {
           type text NOT NULL DEFAULT 'larp',
           city text NOT NULL DEFAULT '',
           seats_taken integer NOT NULL DEFAULT 0,
-          contact_note text NOT NULL DEFAULT ''
+          contact_note text NOT NULL DEFAULT '',
+          need_male integer NOT NULL DEFAULT 0,
+          need_female integer NOT NULL DEFAULT 0,
+          need_any integer NOT NULL DEFAULT 0,
+          can_crossdress integer NOT NULL DEFAULT 0,
+          beginner_ok integer NOT NULL DEFAULT 0,
+          role_note text NOT NULL DEFAULT ''
         )`,
       );
       // v2 新欄位：既有 DB 用 ADD COLUMN IF NOT EXISTS 補上（向後相容）。
@@ -157,6 +220,36 @@ async function ensureTables(db: Db): Promise<void> {
       );
       await db.execute(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS contact_note text NOT NULL DEFAULT ''`,
+      );
+      // v4 新欄位：缺額步進器三組＋可反串/新手可（整數 0/1 存、TS 轉 boolean）
+      // ＋指定角色。
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS need_male integer NOT NULL DEFAULT 0`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS need_female integer NOT NULL DEFAULT 0`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS need_any integer NOT NULL DEFAULT 0`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS can_crossdress integer NOT NULL DEFAULT 0`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS beginner_ok integer NOT NULL DEFAULT 0`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS role_note text NOT NULL DEFAULT ''`,
+      );
+      // v4 劇本目錄。
+      await db.execute(
+        sql`CREATE TABLE IF NOT EXISTS party_scripts (
+          id text PRIMARY KEY,
+          name text NOT NULL,
+          players integer NOT NULL DEFAULT 0,
+          genres text NOT NULL DEFAULT '',
+          created_at bigint NOT NULL
+        )`,
       );
       await db.execute(
         sql`CREATE TABLE IF NOT EXISTS party_joins (
@@ -176,23 +269,58 @@ async function ensureTables(db: Db): Promise<void> {
   return ensurePromise;
 }
 
+/**
+ * v4 劇本目錄種子：process 內只嘗試一次；目錄是空的才植入
+ * PARTY_SCRIPT_SEEDS（DB 模式寫進 DB、memory 模式只進記憶體）。
+ * 站主把劇本全刪光後，重啟會再補回種子——視為「目錄重置」可接受；
+ * 同一 process 內刪掉的不會被復活（旗標已設）。__resetPartyMemory
+ * 不重置此旗標（測試預期 reset 後目錄為空、自己建資料）。
+ */
+let scriptsSeedAttempted = false;
+async function ensureScriptSeeds(): Promise<void> {
+  if (scriptsSeedAttempted) return;
+  scriptsSeedAttempted = true;
+  if (memory.scripts.size > 0) return;
+  const now = Date.now();
+  for (let i = 0; i < PARTY_SCRIPT_SEEDS.length; i++) {
+    const seed = PARTY_SCRIPT_SEEDS[i];
+    const rec: PartyScript = {
+      id: randomUUID(),
+      name: seed.name,
+      players: seed.players,
+      genres: seed.genres,
+      createdAt: now + i, // 保持種子清單順序
+    };
+    memory.scripts.set(rec.id, rec);
+    await dbInsertScript(rec);
+  }
+}
+
 /** DB 可用回傳 true 並把資料同步進 memory 快取；不可用回傳 false 走純 memory。 */
 async function syncFromDb(): Promise<boolean> {
   const mod = await loadDbModule();
-  if (!mod) return false;
+  if (!mod) {
+    await ensureScriptSeeds();
+    return false;
+  }
   try {
     await ensureTables(mod.db);
     const evRows = await mod.db.execute(
-      sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note
+      sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note
           FROM party_events ORDER BY created_at DESC`,
     );
     const joinRows = await mod.db.execute(
       sql`SELECT id, event_id, line_user_id, display_name, created_at
           FROM party_joins ORDER BY created_at ASC`,
     );
+    const scriptRows = await mod.db.execute(
+      sql`SELECT id, name, players, genres, created_at
+          FROM party_scripts ORDER BY created_at ASC`,
+    );
     memory.events.clear();
     memory.byCode.clear();
     memory.joins.clear();
+    memory.scripts.clear();
     for (const r of evRows.rows as Record<string, unknown>[]) {
       const ev = rowToEvent(r);
       memory.events.set(ev.id, ev);
@@ -204,17 +332,30 @@ async function syncFromDb(): Promise<boolean> {
       list.push(j);
       memory.joins.set(j.eventId, list);
     }
+    for (const r of scriptRows.rows as Record<string, unknown>[]) {
+      const s = rowToScript(r);
+      memory.scripts.set(s.id, s);
+    }
+    await ensureScriptSeeds();
     return true;
   } catch (err) {
     partyLog({ msg: "db sync failed, memory fallback", err: String(err) });
+    // DB 暫時不可用走 memory 退路時，目錄種子也要能植入（冷啟動＋DB
+    // 死埠的冒煙情境）；旗標保證同 process 只植一次，DB 復原後以 DB
+    // 內容為準（下次成功 sync 會整表重載）。
+    await ensureScriptSeeds();
     return false;
   }
+}
+
+function cleanCount(v: unknown): number {
+  const n = Number(v ?? 0);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
 function rowToEvent(r: Record<string, unknown>): PartyEvent {
   const seatsTotal = Number(r.capacity);
   const needNote = String(r.note ?? "");
-  const seatsTakenRaw = Number(r.seats_taken ?? 0);
   return {
     id: String(r.id),
     code: String(r.code),
@@ -226,12 +367,28 @@ function rowToEvent(r: Record<string, unknown>): PartyEvent {
     fee: Number(r.fee),
     seatsTotal,
     capacity: seatsTotal,
-    seatsTaken: Number.isFinite(seatsTakenRaw) && seatsTakenRaw > 0 ? Math.floor(seatsTakenRaw) : 0,
+    seatsTaken: cleanCount(r.seats_taken),
     needNote,
     note: needNote,
+    needMale: cleanCount(r.need_male),
+    needFemale: cleanCount(r.need_female),
+    needAny: cleanCount(r.need_any),
+    canCrossdress: cleanCount(r.can_crossdress) > 0,
+    beginnerOk: cleanCount(r.beginner_ok) > 0,
+    roleNote: String(r.role_note ?? ""),
     contactNote: String(r.contact_note ?? ""),
     hostName: String(r.host_name),
     status: r.status === "closed" ? "closed" : "open",
+    createdAt: Number(r.created_at),
+  };
+}
+
+function rowToScript(r: Record<string, unknown>): PartyScript {
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    players: cleanCount(r.players),
+    genres: String(r.genres ?? ""),
     createdAt: Number(r.created_at),
   };
 }
@@ -252,8 +409,8 @@ async function dbInsertEvent(ev: PartyEvent): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note)
-          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote})`,
+      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note)
+          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote}, ${ev.needMale}, ${ev.needFemale}, ${ev.needAny}, ${ev.canCrossdress ? 1 : 0}, ${ev.beginnerOk ? 1 : 0}, ${ev.roleNote})`,
     );
   } catch (err) {
     partyLog({ msg: "event insert failed, memory only", err: String(err) });
@@ -300,6 +457,32 @@ async function dbDeleteEvent(id: string): Promise<void> {
   }
 }
 
+async function dbInsertScript(s: PartyScript): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`INSERT INTO party_scripts (id, name, players, genres, created_at)
+          VALUES (${s.id}, ${s.name}, ${s.players}, ${s.genres}, ${s.createdAt})
+          ON CONFLICT (id) DO NOTHING`,
+    );
+  } catch (err) {
+    partyLog({ msg: "script insert failed, memory only", err: String(err) });
+  }
+}
+
+async function dbDeleteScript(id: string): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(sql`DELETE FROM party_scripts WHERE id = ${id}`);
+  } catch (err) {
+    partyLog({ msg: "script delete failed, memory only", err: String(err) });
+  }
+}
+
 // ── 短碼 ────────────────────────────────────────────────────────
 
 // 去掉易混字元（0/o、1/l/i）的短碼字母表，仿 que1go 的 /g/<code> 形式。
@@ -327,6 +510,16 @@ export interface CreateEventInput {
   seatsTotal: number;
   seatsTaken: number;
   needNote: string;
+  /** v4 缺額步進器三組 */
+  needMale: number;
+  needFemale: number;
+  needAny: number;
+  /** v4 可反串 */
+  canCrossdress: boolean;
+  /** v4 新手可 */
+  beginnerOk: boolean;
+  /** v4 指定角色（選填） */
+  roleNote: string;
   contactNote: string;
   hostName: string;
 }
@@ -383,13 +576,33 @@ export function validateCreateEvent(
   if (!Number.isInteger(seatsTotal) || seatsTotal < 1 || seatsTotal > 99) {
     return { ok: false, error: "seatsTotal 必須是 1–99 的整數" };
   }
-  const seatsTaken = Number(raw.seatsTaken ?? 0);
+  let seatsTaken = Number(raw.seatsTaken ?? 0);
   if (!Number.isInteger(seatsTaken) || seatsTaken < 0 || seatsTaken > 99) {
     return { ok: false, error: "seatsTaken 必須是 0–99 的整數" };
   }
-  if (seatsTaken > seatsTotal) {
+  // v4 缺額步進器：needMale/needFemale/needAny 任一有給才啟用新邏輯。
+  // 缺額總數 > 0 時以它為準反推 seatsTaken = seatsTotal − 缺額總數
+  // （維持 spotsLeft = seatsTotal − seatsTaken − joins 的既有公式：
+  // 開團當下 spotsLeft 就等於步進器設的缺額），此時 raw 的 seatsTaken
+  // 不再單獨驗上限（會被反推值覆寫）。needSum = 0 或沒給 need 欄位
+  // 時走 v1–v3 舊邏輯：seatsTaken 照 raw、上限照驗。
+  const needMale = parseNeedCount(raw.needMale);
+  if (needMale === null) return { ok: false, error: "needMale 必須是 0–99 的整數" };
+  const needFemale = parseNeedCount(raw.needFemale);
+  if (needFemale === null) return { ok: false, error: "needFemale 必須是 0–99 的整數" };
+  const needAny = parseNeedCount(raw.needAny);
+  if (needAny === null) return { ok: false, error: "needAny 必須是 0–99 的整數" };
+  const needSum = needMale + needFemale + needAny;
+  if (needSum > 0) {
+    if (needSum > seatsTotal) {
+      return { ok: false, error: "缺額總數（缺男+缺女+不限）不可大於總名額 seatsTotal" };
+    }
+    seatsTaken = seatsTotal - needSum;
+  } else if (seatsTaken > seatsTotal) {
     return { ok: false, error: "seatsTaken 不可大於總名額 seatsTotal" };
   }
+  const roleNote = cleanOptionalText(raw.roleNote, 100);
+  if (roleNote === null) return { ok: false, error: "roleNote 最多 100 字" };
   return {
     ok: true,
     value: {
@@ -399,6 +612,12 @@ export function validateCreateEvent(
       hostName,
       city,
       needNote,
+      needMale,
+      needFemale,
+      needAny,
+      canCrossdress: parseBool(raw.canCrossdress),
+      beginnerOk: parseBool(raw.beginnerOk),
+      roleNote,
       contactNote,
       startsAt: Math.floor(startsAt),
       fee,
@@ -406,6 +625,19 @@ export function validateCreateEvent(
       seatsTaken,
     },
   };
+}
+
+/** v4 步進器欄位：undefined/null 視為 0；非 0–99 整數回 null。 */
+function parseNeedCount(v: unknown): number | null {
+  if (v === undefined || v === null || v === "") return 0;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n > 99) return null;
+  return n;
+}
+
+/** v4 布林欄位：true/1/"true"/"1" 才算 true，其餘（含未給）一律 false。 */
+function parseBool(v: unknown): boolean {
+  return v === true || v === 1 || v === "true" || v === "1";
 }
 
 const LINE_USER_ID_RE = /^[A-Za-z0-9_-]{5,64}$/;
@@ -428,6 +660,20 @@ export async function createEvent(input: CreateEventInput): Promise<PartyEvent> 
   await syncFromDb();
   let code = generateCode();
   for (let i = 0; i < 5 && memory.byCode.has(code); i++) code = generateCode();
+  // v4：用步進器開團（needSum > 0）且沒另填 needNote 時，自動把組字存進
+  // needNote，讓 OG 海報等只讀 needNote 的舊消費者也顯示正確缺額。
+  const needSum = input.needMale + input.needFemale + input.needAny;
+  const needNote =
+    input.needNote ||
+    (needSum > 0
+      ? formatNeed({
+          needMale: input.needMale,
+          needFemale: input.needFemale,
+          needAny: input.needAny,
+          canCrossdress: input.canCrossdress,
+          needNote: "",
+        })
+      : "");
   const ev: PartyEvent = {
     id: randomUUID(),
     code,
@@ -440,8 +686,14 @@ export async function createEvent(input: CreateEventInput): Promise<PartyEvent> 
     seatsTotal: input.seatsTotal,
     capacity: input.seatsTotal,
     seatsTaken: input.seatsTaken,
-    needNote: input.needNote,
-    note: input.needNote,
+    needNote,
+    note: needNote,
+    needMale: input.needMale,
+    needFemale: input.needFemale,
+    needAny: input.needAny,
+    canCrossdress: input.canCrossdress,
+    beginnerOk: input.beginnerOk,
+    roleNote: input.roleNote,
     contactNote: input.contactNote,
     hostName: input.hostName,
     status: "open",
@@ -452,6 +704,96 @@ export async function createEvent(input: CreateEventInput): Promise<PartyEvent> 
   memory.joins.set(ev.id, []);
   await dbInsertEvent(ev);
   return ev;
+}
+
+/**
+ * v4 缺額顯示組字（各顯示面共用）：
+ * - 步進器三組有值（總和 > 0）→「缺 2 女・1 男・不限 3 位」式組字
+ *   （女→男→不限的順序；只有第一組帶「缺」字），勾了可反串加註
+ *   「・可反串」。
+ * - 三組皆 0（舊資料/自訂路徑）→ 退回 needNote 自由文字（v1 相容）。
+ * 型別故意放寬：v1 測試的假物件沒有新欄位，undefined 一律當 0/""。
+ */
+export function formatNeed(ev: {
+  needMale?: number;
+  needFemale?: number;
+  needAny?: number;
+  canCrossdress?: boolean;
+  needNote?: string;
+  note?: string;
+}): string {
+  const f = ev.needFemale ?? 0;
+  const m = ev.needMale ?? 0;
+  const a = ev.needAny ?? 0;
+  if (f + m + a > 0) {
+    const segs: string[] = [];
+    if (f > 0) segs.push(`缺 ${f} 女`);
+    if (m > 0) segs.push(f > 0 ? `${m} 男` : `缺 ${m} 男`);
+    if (a > 0) segs.push(`不限 ${a} 位`);
+    if (ev.canCrossdress) segs.push("可反串");
+    return segs.join("・");
+  }
+  return ev.needNote ?? ev.note ?? "";
+}
+
+/** v4 徽章字串（顯示面用）：可反串 / 新手可，有哪個列哪個。 */
+export function needBadges(ev: { canCrossdress?: boolean; beginnerOk?: boolean }): string[] {
+  const out: string[] = [];
+  if (ev.canCrossdress) out.push("可反串");
+  if (ev.beginnerOk) out.push("新手可");
+  return out;
+}
+
+// ── v4 劇本目錄 CRUD ────────────────────────────────────────────
+
+export interface CreateScriptInput {
+  name: string;
+  players: number;
+  genres: string;
+}
+
+export function validateCreateScript(
+  raw: Record<string, unknown>,
+): { ok: true; value: CreateScriptInput } | { ok: false; error: string } {
+  const name = cleanText(raw.name, 60);
+  if (!name) return { ok: false, error: "name 必填（1–60 字）" };
+  const playersRaw = raw.players ?? 0;
+  const players = Number(playersRaw);
+  if (!Number.isInteger(players) || players < 0 || players > 99) {
+    return { ok: false, error: "players 必須是 0–99 的整數" };
+  }
+  const genres = cleanOptionalText(raw.genres, 60);
+  if (genres === null) return { ok: false, error: "genres 最多 60 字" };
+  return { ok: true, value: { name, players, genres } };
+}
+
+/** 劇本目錄（照建立順序，種子在最前面）。 */
+export async function listScripts(): Promise<PartyScript[]> {
+  await syncFromDb();
+  return [...memory.scripts.values()].sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export async function createScript(input: CreateScriptInput): Promise<PartyScript> {
+  await syncFromDb();
+  const rec: PartyScript = {
+    id: randomUUID(),
+    name: input.name,
+    players: input.players,
+    genres: input.genres,
+    createdAt: Date.now(),
+  };
+  memory.scripts.set(rec.id, rec);
+  await dbInsertScript(rec);
+  return rec;
+}
+
+/** 刪除目錄裡的一本劇本；找不到回 false。 */
+export async function deleteScript(id: string): Promise<boolean> {
+  await syncFromDb();
+  if (!memory.scripts.has(id)) return false;
+  memory.scripts.delete(id);
+  await dbDeleteScript(id);
+  return true;
 }
 
 function withJoins(ev: PartyEvent): PartyEventWithJoins {
@@ -607,16 +949,21 @@ export function ogDescription(ev: PartyEventWithJoins): string {
   const bits = [
     `${PARTY_TYPE_LABELS[ev.type ?? "larp"]}・${formatWhen(ev.startsAt)}・${place}`,
     ev.fee > 0 ? `每人 ${ev.fee} 元` : "免費",
-    ev.needNote ?? ev.note,
+    formatNeed(ev),
     `主揪：${ev.hostName}`,
     `目前 ${head}/${total} 人`,
   ].filter(Boolean);
   return bits.join("｜");
 }
 
-/** 測試用：清空 in-memory 狀態。 */
+/**
+ * 測試用：清空 in-memory 狀態（含劇本目錄）。
+ * 注意：種子旗標 scriptsSeedAttempted 不重置——reset 後目錄保持空，
+ * 測試要目錄資料自己 createScript 建（種子行為由 party3 測試專驗）。
+ */
 export function __resetPartyMemory(): void {
   memory.events.clear();
   memory.byCode.clear();
   memory.joins.clear();
+  memory.scripts.clear();
 }

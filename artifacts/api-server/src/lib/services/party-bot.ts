@@ -3,7 +3,9 @@ import {
   listPublicEvents,
   getEventByCode,
   joinEvent,
+  formatNeed,
   formatWhen,
+  needBadges,
   PARTY_TYPE_LABELS,
   type PartyEventWithJoins,
 } from "./party";
@@ -70,8 +72,13 @@ function partyBubble(ev: PartyEventWithJoins, baseUrl: string): LineMessage {
       wrap: true,
     },
   ];
-  if (ev.needNote) {
-    lines.push({ type: "text", text: `🎯 ${ev.needNote}`, size: "xs", color: "#64748B", margin: "xs", wrap: true });
+  const needText = formatNeed(ev);
+  if (needText) {
+    lines.push({ type: "text", text: `🎯 ${needText}`, size: "xs", color: "#64748B", margin: "xs", wrap: true });
+  }
+  const badges = needBadges(ev);
+  if (badges.length) {
+    lines.push({ type: "text", text: `🏷 ${badges.join("・")}`, size: "xs", color: "#64748B", margin: "xs", wrap: true });
   }
   if (ev.fee > 0) {
     lines.push({ type: "text", text: `💰 每人 ${ev.fee} 元`, size: "xs", color: "#64748B", margin: "xs", wrap: true });

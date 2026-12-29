@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { formatWhen, type PartyEventWithJoins } from "./party";
+import { formatNeed, formatWhen, type PartyEventWithJoins } from "./party";
 
 // ════════════════════════════════════════════════════════════════════════
 // 揪團 OG 海報圖（1200×630 PNG）
@@ -128,7 +128,7 @@ export function buildOgSvg(ev: PartyEventWithJoins): string {
   const total = typeof ev.seatsTotal === "number" ? ev.seatsTotal : ev.capacity;
   const sub = [
     ev.fee > 0 ? `每人 ${ev.fee} 元` : "免費",
-    ev.needNote ?? ev.note,
+    formatNeed(ev),
     `主揪 ${ev.hostName}`,
     `目前 ${head}/${total} 人`,
   ]
