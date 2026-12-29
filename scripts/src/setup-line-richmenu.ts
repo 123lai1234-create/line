@@ -565,14 +565,25 @@ function token(): string {
 //
 // LINE Messaging API **沒有「更新 rich menu」的端點**(POST /v2/bot/richmenu/{id} → 405),
 //   所以 areas 一旦要改(例如 tab bar 由 3 格變 4 格)就只能「新建一頁 + 把 alias 改指向」。
-//   圖可以重傳(POST /richmenu/{id}/content),alias 也可以改指向(POST /richmenu/alias/{aliasId})。
+//   alias 可以改指向(POST /richmenu/alias/{aliasId})。
+//
+// ⚠️ 圖**不能**重傳:對已經有圖的 rich menu 再 POST /richmenu/{id}/content 會回
+//   400 {"message":"An image has already been uploaded to the richmenu"}
+//   (2026-12-29 實測,workflow run 52523320893 就死在 [keep] 路徑的重傳)。
+//   所以圖要換也只能整頁重建,不能原地換圖。反過來說,areas 與圖都沒變的頁
+//   就完全不用碰 —— 下載線上圖比對 bytes 就知道圖有沒有變(workflow 的
+//   SHA256 驗證步證明 LINE 回傳的圖與上傳 bytes 完全一致,比對可靠)。
 //
 // 刪舊頁安不安全?顯示優先序是 per-user(API 設定) → API 預設頁 → OA Manager 預設頁。
 //   這個 bot 從沒用過 per-user 端點,所以使用者看的都是預設頁 → 刪掉舊頁不會開天窗。
 //
 // 現在的規則:
-//   • 別人的頁(沒有我們的 alias)一律不碰、不刪
-//   • 我們自己的頁:areas 相同 → 留著、只換圖;areas 不同 → 新建 + alias 改指向,再刪舊頁
+//   • 別人的頁(名稱不是 menuName() 產生的格式)一律不碰、不刪
+//   • 我們自己的頁:areas 與圖都相同 → 原樣保留,不做任何寫入(冪等,重跑安全);
+//     任一不同 → 新建 + alias 改指向
+//   • 發布尾聲全域掃除:名稱是我們的格式、又不在這次最終頁面集合裡的
+//     (被取代的舊頁、先前失敗執行留下的孤兒),在預設頁改設完成後一律刪掉,
+//     不讓孤兒越積越多
 interface AliasInfo {
   richMenuAliasId: string;
   richMenuId: string;
@@ -624,6 +635,25 @@ async function uploadContent(auth: Record<string, string>, richMenuId: string, p
   if (!res.ok) throw new Error(`upload content ${richMenuId} failed ${res.status}: ${await res.text()}`);
 }
 
+/** 下載既有頁目前線上的圖;讀不到(API/網路失敗)回 null,呼叫端把 null 當「圖不同」處理。 */
+async function downloadContent(auth: Record<string, string>, richMenuId: string): Promise<Buffer | null> {
+  const res = await fetch(`${LINE_DATA}/richmenu/${richMenuId}/content`, { headers: auth });
+  if (!res.ok) return null;
+  return Buffer.from(await res.arrayBuffer());
+}
+
+/** 我們自己頁面的命名格式(menuName() 產生);符合這個格式才算是「我們的頁」。 */
+const OUR_NAME_RE = /^不說助手 \d+\/\d+ - /;
+
+/**
+ * 找出「我們的頁、但不在存活集合裡」的孤兒:被取代的舊頁、之前執行中途
+ * 失敗留下的半成品頁。別人的頁(名稱格式不同)永遠不會進這個清單。
+ */
+async function findOrphans(auth: Record<string, string>, survivors: Set<string>): Promise<RichMenuInfo[]> {
+  const list = await apiGet<{ richmenus?: RichMenuInfo[] }>("/richmenu/list", auth);
+  return (list.richmenus ?? []).filter((m) => OUR_NAME_RE.test(m.name) && !survivors.has(m.richMenuId));
+}
+
 async function publishRichMenus(images: Buffer[]): Promise<void> {
   if (images.length !== TABS.length) throw new Error(`expected ${TABS.length} images, got ${images.length}`);
   const auth = { Authorization: `Bearer ${token()}` };
@@ -634,32 +664,38 @@ async function publishRichMenus(images: Buffer[]): Promise<void> {
   const aliasToId = new Map((aliasList.aliases ?? []).map((a) => [a.richMenuAliasId, a.richMenuId]));
 
   const ids: string[] = [];
-  const replaced: string[] = [];
+  /** 這次原樣保留、會活下來的既有頁(plan 模式推演尾聲掃除時的存活集合) */
+  const keepIds: string[] = [];
 
   for (let i = 0; i < TABS.length; i++) {
     const tab = TABS[i];
     const desired = areasFor(i);
     const existing = aliasToId.get(tab.alias);
 
-    // 既有頁的 areas 已經一樣 → 留著(richMenuId 不變),只把圖換成最新版本
+    // 既有頁 areas 相同 **而且** 線上圖與這次 render 完全相同 → 原樣保留。
+    // 已有圖的頁不能再傳圖(400),所以 keep 的條件必須連圖一起比;
+    // 只有文字/配色變(areas 不變、圖變)時,一樣要走下面的重建路徑。
     if (existing) {
       const info = await apiGet<RichMenuInfo>(`/richmenu/${existing}`, auth);
       if (sameAreas(info.areas, desired)) {
-        ids.push(existing);
-        console.log(`[keep]    ${tab.label} → ${existing} (areas 相同,只換圖)`);
-        if (!planOnly) await uploadContent(auth, existing, images[i]);
-        continue;
+        const current = await downloadContent(auth, existing);
+        if (current && current.equals(images[i])) {
+          ids.push(existing);
+          keepIds.push(existing);
+          console.log(`[keep]    ${tab.label} → ${existing} (areas 與圖都相同,不動)`);
+          continue;
+        }
+        console.log(`[note]    ${tab.label} 線上圖與新版不同${current ? "" : "(或讀不到)"},改走重建`);
       }
     }
 
     if (planOnly) {
-      console.log(`[replace] ${tab.label} → 新建一頁(alias ${tab.alias},舊頁 ${existing ?? "無"} 的 areas 與新版不同)`);
-      replaced.push(existing ?? "");
+      console.log(`[replace] ${tab.label} → 新建一頁(alias ${tab.alias},舊頁 ${existing ?? "無"} 將被取代)`);
       ids.push("<new>");
       continue;
     }
 
-    // areas 不同(或頁不存在)→ 只能新建:LINE 沒有更新 rich menu 的端點
+    // areas 或圖不同(或頁不存在)→ 只能新建:LINE 沒有更新 rich menu 的端點,也不能原地換圖
     const res = await apiSend("/richmenu", auth, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -683,8 +719,7 @@ async function publishRichMenus(images: Buffer[]): Promise<void> {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ richMenuId }),
       });
-      replaced.push(existing);
-      console.log(`[replace] ${tab.label} → ${richMenuId} (alias ${tab.alias} 已改指向,舊頁 ${existing})`);
+      console.log(`[replace] ${tab.label} → ${richMenuId} (alias ${tab.alias} 已改指向,舊頁 ${existing} 待尾聲掃除)`);
     } else {
       await apiSend("/richmenu/alias", auth, {
         method: "POST",
@@ -698,7 +733,10 @@ async function publishRichMenus(images: Buffer[]): Promise<void> {
 
   if (planOnly) {
     console.log(`[plan]    預設頁會設為第 1 頁(${TABS[0].label})`);
-    if (replaced.length) console.log(`[plan]    發布後會刪掉被取代的舊頁:${replaced.filter(Boolean).join(", ")}`);
+    const orphans = await findOrphans(auth, new Set(keepIds));
+    if (orphans.length) {
+      console.log(`[plan]    發布尾聲會掃除這些我們的舊頁/孤兒:${orphans.map((o) => `${o.richMenuId}(${o.name})`).join(", ")}`);
+    }
     return;
   }
 
@@ -706,10 +744,15 @@ async function publishRichMenus(images: Buffer[]): Promise<void> {
   await apiSend(`/user/all/richmenu/${ids[0]}`, auth, { method: "POST" });
   console.log(`Default rich menu → ${TABS[0].label} (${ids[0]}) ✅`);
 
-  // 清理:只刪「我們自己換下來」的舊頁;別人(外部發布)的頁一律不碰
-  for (const old of replaced) {
-    await apiSend(`/richmenu/${old}`, auth, { method: "DELETE" });
-    console.log(`[cleanup] 舊頁 ${old} 已刪除`);
+  // 尾聲掃除:名稱是我們的格式、又不在最終頁面集合裡的,一律刪掉 ——
+  // 包含這次被取代的舊頁,以及之前失敗執行留下的孤兒(例如 alias 已改指向、
+  // 但預設頁還沒改設就中斷,留下的未上線新頁與無人指向的舊預設頁)。
+  // 預設頁已在上一步改成 ids[0],掃除不會刪到正在顯示的頁;
+  // 別人的頁名稱格式不同,永遠不在名單內。
+  const orphans = await findOrphans(auth, new Set(ids));
+  for (const o of orphans) {
+    await apiSend(`/richmenu/${o.richMenuId}`, auth, { method: "DELETE" });
+    console.log(`[cleanup] 孤兒頁 ${o.richMenuId}(${o.name})已刪除`);
   }
 }
 
