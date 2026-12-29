@@ -162,7 +162,7 @@ async function handleEvent(event: LineWebhookEvent, ctx: ProfileCtx, log: Logger
         EVENT_TIMEOUT_MS,
       );
     } else if (event.type === "postback" && event.postback?.data) {
-      messages = await withTimeout(routePostback(event.postback.data, ctx), EVENT_TIMEOUT_MS);
+      messages = await withTimeout(routePostback(event.postback.data, ctx, userId), EVENT_TIMEOUT_MS);
     } else {
       // 不回覆的事件:計時器若還掛著先清掉,不要讓卡片憑空冒出來。
       if (cardTimer) clearTimeout(cardTimer);

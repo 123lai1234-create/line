@@ -30,6 +30,7 @@ import { hasGarbageKeyword, garbageReply } from "./garbage";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 import { parseDrawIntent, hasDrawKeyword, drawReply, DRAW_GUIDE_TEXT } from "./draw";
 import { parseVideoIntent, hasVideoKeyword, videoReply, VIDEO_GUIDE_TEXT } from "./video";
+import { hasPartyKeyword, partyCarouselReply, partyJoinReply } from "./party-bot";
 import { brainFallback } from "./brain";
 import {
   parseAgentCommand,
@@ -560,6 +561,7 @@ export const FALLBACK_GUIDE_TEXT = [
   "・音樂欣賞：音樂欣賞",
   "・蛋白質設計：蛋白質設計",
   "・人偶：人偶",
+  "・揪團：揪團",
   "・惜食特價：惜食特價",
   "・觀光活動：最近有什麼活動",
   "・專案介紹：專案介紹",
@@ -995,6 +997,13 @@ export async function routeMessage(
     return withMenu(charactersCarousel(ctx.websiteUrl));
   }
 
+  // 揪團:傳「揪團」列出目前還缺人的團(Flex 卡片),卡片上可直接
+  // 報名或開網頁看詳情(services/party-bot.ts)。開團是站主專屬
+  // (網站 /party-admin),聊天裡只有查團與加入;加入走 postback。
+  if (hasPartyKeyword(text)) {
+    return withMenu(await partyCarouselReply());
+  }
+
   // 惜食特價:超商即期品折扣時段(7-11 i珍食 / 全家友善食光 / 萊爾富惜福食堂 / OK 午後6折)
   // 時段盡量抓官方公告(food-source.ts),抓不到退回常態時段。
   if (/惜食|特價|折扣|food|rescue/i.test(text)) {
@@ -1095,7 +1104,11 @@ export async function routeLocation(
   return withMenu(messages);
 }
 
-export async function routePostback(data: string, ctx: RouteContext): Promise<LineMessage[]> {
+export async function routePostback(
+  data: string,
+  ctx: RouteContext,
+  userId?: string,
+): Promise<LineMessage[]> {
   const params = new URLSearchParams(data);
   const svc = params.get("s");
 
@@ -1122,6 +1135,16 @@ export async function routePostback(data: string, ctx: RouteContext): Promise<Li
   if (svc === "char") {
     const id = params.get("id");
     return withMenu(id ? characterDetail(id, ctx.websiteUrl) : charactersCarousel(ctx.websiteUrl));
+  }
+
+  // 揪團:卡片「加入」鈕 → 用 webhook 事件的 userId 直接報名
+  // (services/party-bot.ts);沒帶 act/code 時回到揪團列表。
+  if (svc === "party") {
+    const code = params.get("code");
+    if (params.get("act") === "join" && code) {
+      return withMenu(await partyJoinReply(code, userId));
+    }
+    return withMenu(await partyCarouselReply());
   }
 
   // 切換主選單樣式(色塊 / 導覽 / 分段清單),分段清單另帶 tab

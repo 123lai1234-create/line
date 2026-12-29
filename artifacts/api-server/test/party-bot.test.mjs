@@ -1,0 +1,230 @@
+// 揪團 × LINE 機器人整合(services/party-bot.ts + router.ts 揪團入口 +
+// line-webhook 傳 userId 給 routePostback)的測試:
+//   node --test test/party-bot.test.mjs
+// 重點:
+//  - 傳「揪團」→ Flex carousel 列 open/未過期/未額滿的團(上限 10),
+//    卡片含 [加入] postback 與 [看詳情] /g 連結;沒團回友善文字。
+//  - postback 加入:用 webhook userId + LINE profile 顯示名寫進
+//    party_joins(走 party service);成功回人數、重複回「已經報名」,
+//    滿團/截止/過期/不存在各有明確訊息。
+//  - 加入成功 → push 通知站主(OWNER_LINE_USER_ID),格式照規格;
+//    重複加入不重複通知。
+// LINE API 全用 fetch stub 攔截(profile 查名、push 紀錄),不打真 LINE。
+// DB:刻意不設 DATABASE_URL,走 party service 的 in-memory 退路。
+import test, { beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+
+process.env.NODE_ENV = "production"; // 讓 lib/logger 不要啟 pino-pretty transport
+process.env.OWNER_LINE_USER_ID = "U_OWNER_TEST";
+process.env.LINE_CHANNEL_ACCESS_TOKEN = ["test", "token"].join("-");
+delete process.env.DATABASE_URL;
+delete process.env.PUBLIC_URL; // /g 連結退回正式網域預設值
+
+const OWNER = "U_OWNER_TEST";
+const AMIN = "U_AMIN";
+const BOB = "U_BOB";
+
+// ── fetch stub:只攔 LINE API(profile/push),其餘一律 404 ─────────
+const pushCalls = [];
+const PROFILE_NAMES = { [AMIN]: "阿明", [BOB]: "小寶" };
+globalThis.fetch = async (url, init) => {
+  const u = String(url);
+  if (u.startsWith("https://api.line.me/v2/bot/profile/")) {
+    const uid = decodeURIComponent(u.slice("https://api.line.me/v2/bot/profile/".length));
+    const name = PROFILE_NAMES[uid];
+    if (!name) {
+      return new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } });
+    }
+    return Response.json({ displayName: name, userId: uid });
+  }
+  if (u === "https://api.line.me/v2/bot/message/push") {
+    pushCalls.push(JSON.parse(init?.body ?? "{}"));
+    return Response.json({});
+  }
+  if (u.startsWith("https://api.line.me/")) return Response.json({});
+  return new Response("", { status: 404, headers: { "Content-Type": "text/plain" } });
+};
+
+const artifactDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+// bundle 要放在 artifact 目錄內,external 的 pino 等套件才解析得到
+// node_modules(放 os.tmpdir() 會 ERR_MODULE_NOT_FOUND,比照 agent-bridge.test)。
+const bundlePath = path.join(artifactDir, `.party-bot-test-${process.pid}.mjs`);
+await build({
+  stdin: {
+    contents:
+      'export { routeMessage, routePostback } from "./src/lib/services/router.ts";\n' +
+      'export { hasPartyKeyword } from "./src/lib/services/party-bot.ts";\n' +
+      'export * as party from "./src/lib/services/party.ts";\n',
+    resolveDir: artifactDir,
+    loader: "ts",
+  },
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  outfile: bundlePath,
+  // pino 不能 bundle(正式 build 用 esbuild-plugin-pino 處理);
+  // 測試改 external,從 node_modules 載真品(比照 agent-bridge.test)。
+  external: ["express", "drizzle-orm", "@workspace/db", "pino", "pino-http", "thread-stream"],
+  logLevel: "silent",
+});
+const { routeMessage, routePostback, hasPartyKeyword, party } = await import(
+  pathToFileURL(bundlePath).href
+);
+
+const CTX = { botName: "測試機器人", introMessage: "intro", websiteUrl: "https://example.com" };
+const FUTURE = Date.now() + 7 * 24 * 3600 * 1000;
+
+function makeEvent(over = {}) {
+  return party.createEvent({
+    type: "larp",
+    title: "無盡夏的謊言",
+    startsAt: FUTURE,
+    city: "台北",
+    venue: "優雅謀殺",
+    fee: 900,
+    seatsTotal: 6,
+    seatsTaken: 3,
+    needNote: "缺 3 女",
+    contactNote: "",
+    hostName: "不說",
+    ...over,
+  });
+}
+
+function textOf(msgs) {
+  return msgs.map((m) => m.text ?? "").join("\n");
+}
+
+beforeEach(() => {
+  party.__resetPartyMemory();
+  pushCalls.length = 0;
+});
+
+test("關鍵字:含「揪團」才成立", () => {
+  assert.equal(hasPartyKeyword("揪團"), true);
+  assert.equal(hasPartyKeyword("這週末有揪團嗎"), true);
+  assert.equal(hasPartyKeyword("揪人打球"), false);
+  assert.equal(hasPartyKeyword("今天天氣如何"), false);
+});
+
+test("查團:沒有團時回友善文字", async () => {
+  const msgs = await routeMessage("揪團", CTX, AMIN);
+  assert.equal(msgs.length, 1);
+  assert.match(textOf(msgs), /目前沒有缺人的團/);
+});
+
+test("查團:Flex carousel 卡片內容與兩顆鈕", async () => {
+  const ev = await makeEvent();
+  const msgs = await routeMessage("揪團", CTX, AMIN);
+  assert.equal(msgs.length, 1);
+  const flex = msgs[0];
+  assert.equal(flex.type, "flex");
+  assert.equal(flex.contents.type, "carousel");
+  assert.equal(flex.contents.contents.length, 1);
+  const bubble = flex.contents.contents[0];
+  const bubbleJson = JSON.stringify(bubble);
+  assert.match(bubbleJson, /無盡夏的謊言/);
+  assert.match(bubbleJson, /劇本殺/);
+  assert.match(bubbleJson, /目前 3\/6 人・還缺 3 人/);
+  assert.match(bubbleJson, /缺 3 女/);
+  const [joinBtn, detailBtn] = bubble.footer.contents;
+  assert.equal(joinBtn.action.type, "postback");
+  assert.equal(joinBtn.action.data, `s=party&act=join&code=${ev.code}`);
+  assert.equal(detailBtn.action.type, "uri");
+  assert.equal(detailBtn.action.uri, `https://line-bot-api-sxhz.onrender.com/g/${ev.code}`);
+});
+
+test("查團:額滿的團不列,過期的團不列", async () => {
+  await makeEvent({ title: "額滿團", seatsTotal: 2, seatsTaken: 2 });
+  await makeEvent({ title: "過期團", startsAt: Date.now() - 3600 * 1000 });
+  const msgs = await routeMessage("揪團", CTX, AMIN);
+  assert.match(textOf(msgs), /目前沒有缺人的團/);
+});
+
+test("查團:carousel 上限 10 張", async () => {
+  for (let i = 0; i < 12; i++) {
+    await makeEvent({ title: `測試團 ${i}` });
+  }
+  const msgs = await routeMessage("揪團", CTX, AMIN);
+  assert.equal(msgs[0].contents.contents.length, 10);
+});
+
+test("postback s=party(無 act)回到揪團列表", async () => {
+  await makeEvent();
+  const msgs = await routePostback("s=party", CTX, AMIN);
+  assert.equal(msgs[0].type, "flex");
+  assert.equal(msgs[0].contents.type, "carousel");
+});
+
+test("加入:成功回確認+人數,並 push 通知站主", async () => {
+  const ev = await makeEvent();
+  const msgs = await routePostback(`s=party&act=join&code=${ev.code}`, CTX, AMIN);
+  const text = textOf(msgs);
+  assert.match(text, /報名成功/);
+  assert.match(text, /目前 4\/6 人/);
+  assert.match(text, /還缺 2 人/);
+  // 名單真的寫進 party service
+  const after = await party.getEventByCode(ev.code);
+  assert.equal(after.joins.length, 1);
+  assert.equal(after.joins[0].lineUserId, AMIN);
+  assert.equal(after.joins[0].displayName, "阿明");
+  // 站主通知:一則 push、對象與格式照規格
+  assert.equal(pushCalls.length, 1);
+  assert.equal(pushCalls[0].to, OWNER);
+  assert.equal(
+    pushCalls[0].messages[0].text,
+    "《無盡夏的謊言》新增報名：阿明，目前 4/6 人，還缺 2 人",
+  );
+});
+
+test("加入:重複加入回「已經報名」,不重複通知站主", async () => {
+  const ev = await makeEvent();
+  const data = `s=party&act=join&code=${ev.code}`;
+  await routePostback(data, CTX, AMIN);
+  const msgs = await routePostback(data, CTX, AMIN);
+  assert.match(textOf(msgs), /你已經報名了/);
+  const after = await party.getEventByCode(ev.code);
+  assert.equal(after.joins.length, 1);
+  assert.equal(pushCalls.length, 1);
+});
+
+test("加入:滿團回額滿訊息", async () => {
+  const ev = await makeEvent({ seatsTotal: 2, seatsTaken: 1 });
+  const data = `s=party&act=join&code=${ev.code}`;
+  const first = await routePostback(data, CTX, AMIN);
+  assert.match(textOf(first), /報名成功/);
+  const second = await routePostback(data, CTX, BOB);
+  assert.match(textOf(second), /已經額滿/);
+  assert.equal(pushCalls.length, 1); // 只有成功那次有通知
+});
+
+test("加入:已截止(closed)回截止訊息", async () => {
+  const ev = await makeEvent();
+  await party.setEventStatus(ev.id, "closed");
+  const msgs = await routePostback(`s=party&act=join&code=${ev.code}`, CTX, AMIN);
+  assert.match(textOf(msgs), /已經截止報名/);
+  assert.equal(pushCalls.length, 0);
+});
+
+test("加入:已過期(開始時間已過)回截止訊息", async () => {
+  const ev = await makeEvent({ startsAt: Date.now() - 3600 * 1000 });
+  const msgs = await routePostback(`s=party&act=join&code=${ev.code}`, CTX, AMIN);
+  assert.match(textOf(msgs), /已經截止報名/);
+  assert.equal(pushCalls.length, 0);
+});
+
+test("加入:不存在的短碼回找不到", async () => {
+  const msgs = await routePostback("s=party&act=join&code=zzzzzzzz", CTX, AMIN);
+  assert.match(textOf(msgs), /找不到這團/);
+});
+
+test("加入:沒有 userId 時回友善說明", async () => {
+  const ev = await makeEvent();
+  const msgs = await routePostback(`s=party&act=join&code=${ev.code}`, CTX, undefined);
+  assert.match(textOf(msgs), /認得你是誰/);
+  const after = await party.getEventByCode(ev.code);
+  assert.equal(after.joins.length, 0);
+});
