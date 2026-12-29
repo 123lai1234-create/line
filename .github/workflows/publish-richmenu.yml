@@ -46,7 +46,14 @@ jobs:
           set -euo pipefail
           if [ -z "${RENDER_API_KEY:-}" ]; then echo "::error::RENDER_API_KEY secret 沒設"; exit 1; fi
           if [ -z "${RENDER_SERVICE_ID:-}" ]; then echo "::error::RENDER_SERVICE_ID variable 沒設"; exit 1; fi
-          resp=$(curl -sS -H "Authorization: Bearer $RENDER_API_KEY" "https://api.render.com/v1/services/$RENDER_SERVICE_ID/env-vars")
+          resp="[]"
+          cursor=""
+          for i in $(seq 1 10); do
+            page=$(curl -sS -H "Authorization: Bearer $RENDER_API_KEY" "https://api.render.com/v1/services/$RENDER_SERVICE_ID/env-vars?limit=100${cursor:+&cursor=$cursor}")
+            resp=$(printf '%s' "$resp" | jq --argjson p "$page" '. + $p')
+            cursor=$(printf '%s' "$page" | jq -r '.[-1].cursor // empty')
+            if [ -z "$cursor" ]; then break; fi
+          done
           # Render 回傳形狀是 [{ "envVar": { "key": ..., "value": ... } }, ...]
           token=$(printf '%s' "$resp" | jq -r '.[] | .envVar | select(.key=="LINE_CHANNEL_ACCESS_TOKEN") | .value')
           if [ -z "$token" ] || [ "$token" = "null" ]; then echo "::error::Render 上找不到 LINE_CHANNEL_ACCESS_TOKEN"; exit 1; fi
