@@ -1,7 +1,8 @@
 // 隨機角色 loading 卡(services/loading-card.ts)的 stub 測試:
 //   node --test test/loading-card.test.mjs
 // 比照 fx.test.mjs:esbuild 把 service 包成暫存 .mjs 再 import,不打真 API。
-// 只驗純函式行為:名單完整性、Flex 形狀、rng 邊界與圖片網址格式。
+// 只驗純函式行為:名單完整性、Flex 形狀、rng 邊界與圖片網址格式,
+// 以及 APNG 補送圖片訊息的形狀(判斷函式注入,不讀實檔)。
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -23,7 +24,7 @@ await build({
   outfile: bundlePath,
   logLevel: "silent",
 });
-const { CHARACTERS_51, randomLoadingCard } = await import(pathToFileURL(bundlePath).href);
+const { CHARACTERS_51, randomLoadingCard, pngBufferIsApng } = await import(pathToFileURL(bundlePath).href);
 
 const SITE = "https://example.com";
 
@@ -40,9 +41,9 @@ test("名單:每筆都有 id 與中文名、id 不重複", () => {
   }
 });
 
-test("rng=0 抽到第一隻,Flex 形狀與文案正確", () => {
-  const msgs = randomLoadingCard(SITE, () => 0);
-  assert.equal(msgs.length, 1);
+test("rng=0 抽到第一隻,Flex 形狀與文案正確 + APNG 補送圖片訊息", () => {
+  const msgs = randomLoadingCard(SITE, () => 0, { isAnimated: () => true });
+  assert.equal(msgs.length, 2);
   const msg = msgs[0];
   const first = CHARACTERS_51[0];
   assert.equal(msg.type, "flex");
@@ -60,6 +61,25 @@ test("rng=0 抽到第一隻,Flex 形狀與文案正確", () => {
   assert.equal(title.weight, "bold");
   assert.equal(sub.text, "馬上就好，請稍等一下");
   assert.equal(sub.color, "#64748B");
+  // 第二則是獨立圖片訊息(聊天室圖片訊息才會播 APNG),指向同一張圖。
+  const img = msgs[1];
+  assert.equal(img.type, "image");
+  assert.equal(img.originalContentUrl, `${SITE}/loading51-anim/${first.id}.png`);
+  assert.equal(img.previewImageUrl, `${SITE}/loading51-anim/${first.id}.png`);
+});
+
+test("圖檔不是 APNG → 只送 Flex,不硬補圖片訊息", () => {
+  const msgs = randomLoadingCard(SITE, () => 0, { isAnimated: () => false });
+  assert.equal(msgs.length, 1);
+  assert.equal(msgs[0].type, "flex");
+});
+
+test("pngBufferIsApng:有 acTL chunk 才算動畫", () => {
+  const pngHead = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const apng = Buffer.concat([pngHead, Buffer.from("....acTL....IDAT")]);
+  const staticPng = Buffer.concat([pngHead, Buffer.from("....IHDR....IDAT")]);
+  assert.equal(pngBufferIsApng(apng), true);
+  assert.equal(pngBufferIsApng(staticPng), false);
 });
 
 test("rng 接近 1 抽到最後一隻;rng=1 不爆界", () => {

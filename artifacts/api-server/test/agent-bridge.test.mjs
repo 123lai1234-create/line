@@ -282,6 +282,60 @@ test("progress 回報 → 查進度顯示進度條與目前步驟;結束後再�
   );
 });
 
+test("decideProgressPush:新步驟才推、同內容不推、2 分鐘節流", () => {
+  const { decideProgressPush, PROGRESS_PUSH_MIN_INTERVAL_MS } = mod;
+  const t0 = 1_000_000;
+  // 還沒有實質進度(0 步 + 空備註)→ 不推
+  assert.equal(decideProgressPush(undefined, 0, "", t0), false);
+  // 第一次有新步驟 → 推;只有備註也算有進度
+  assert.equal(decideProgressPush(undefined, 1, "↳ ls", t0), true);
+  assert.equal(decideProgressPush(undefined, 0, "↳ ls", t0), true);
+  const mark = { steps: 1, note: "↳ ls", at: t0 };
+  // 內容沒變 → 不推(就算間隔早就過了)
+  assert.equal(decideProgressPush(mark, 1, "↳ ls", t0 + 10 * PROGRESS_PUSH_MIN_INTERVAL_MS), false);
+  // 內容變了但間隔未到 → 不推
+  assert.equal(decideProgressPush(mark, 2, "↳ write", t0 + PROGRESS_PUSH_MIN_INTERVAL_MS - 1), false);
+  // 內容變了且間隔已到 → 推;只變備註也算新步驟
+  assert.equal(decideProgressPush(mark, 2, "↳ write", t0 + PROGRESS_PUSH_MIN_INTERVAL_MS), true);
+  assert.equal(decideProgressPush(mark, 1, "↳ write", t0 + PROGRESS_PUSH_MIN_INTERVAL_MS), true);
+});
+
+test("progress 主動推播:首步推一則、同內容與節流內新步不推、完成照舊推結果", async () => {
+  resetAgentBridgeState();
+  pushCalls.length = 0;
+  await routeMessage("桌機：慢慢找檔案", CTX, OWNER);
+  const pollRes = await post("/api/agent-bridge/poll", { waitMs: 0 }, KEY);
+  const { task } = await pollRes.json();
+  assert.ok(task);
+
+  // 第一次有新步驟 → 自動推一則進度給版主本人,格式同「進度」查詢回覆
+  const r1 = await post("/api/agent-bridge/progress", { taskId: task.id, steps: 1, note: "↳ ls" }, KEY);
+  assert.equal(r1.status, 200);
+  assert.equal((await r1.json()).progressPushed, true);
+  assert.equal(pushCalls.length, 1);
+  assert.equal(pushCalls[0].body.to, OWNER);
+  const pushText = pushCalls[0].body.messages[0].text;
+  assert.match(pushText, /任務編號：/);
+  assert.match(pushText, /進度：[▓░]+ 1 步/);
+  assert.match(pushText, /執行中（已跑 /);
+
+  // 內容沒變 → 不推
+  const r2 = await post("/api/agent-bridge/progress", { taskId: task.id, steps: 1, note: "↳ ls" }, KEY);
+  assert.equal((await r2.json()).progressPushed, false);
+  assert.equal(pushCalls.length, 1);
+
+  // 有新步驟但距上次推播不到 2 分鐘 → 節流不推
+  const r3 = await post("/api/agent-bridge/progress", { taskId: task.id, steps: 2, note: "↳ write_file" }, KEY);
+  assert.equal((await r3.json()).progressPushed, false);
+  assert.equal(pushCalls.length, 1);
+
+  // 完成回報照舊推結果(與進度推播分開計)
+  const rr = await post("/api/agent-bridge/result", { taskId: task.id, ok: true, text: "找到了" }, KEY);
+  assert.equal(rr.status, 200);
+  assert.equal(pushCalls.length, 2);
+  assert.match(pushCalls[1].body.messages[0].text, /桌機智能體回報/);
+});
+
 test("formatProgressBar / marqueeWindow:刻度與跑馬燈窗口", () => {
   const { formatProgressBar, marqueeWindow } = mod;
   assert.equal(formatProgressBar(0), "░░░░░░░░░░ 0 步");

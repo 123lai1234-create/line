@@ -565,6 +565,7 @@ export async function submitAgentTaskResult(
   const fromDb = await submitResultDb(taskId, ok, clipped);
   const task = fromDb !== undefined ? fromDb : submitResultMemory(taskId, ok, clipped);
   if (task) {
+    progressPushMarks.delete(taskId); // 任務結束,推播標記一併清掉
     bridgeLog({
       event: "task_result",
       taskId,
@@ -581,9 +582,10 @@ const MAX_PROGRESS_NOTE = 200; // 進度備註保存上限(字元)
 /**
  * 桌機 client 回報執行中進度(已執行步數 + 最近一步在做什麼)。
  * 只有 claimed 中的任務能回報;成功回 true、任務不存在或不在
- * claimed 回 false(route 層據此回 404)。進度只存不推播——版主
- * 傳「進度」時由 formatAgentTaskStatus 秀進度條 + 跑馬燈,
- * 不燒 LINE push 額度(2026-12-28 使用者要求複雜任務要能看進度)。
+ * claimed 回 false(route 層據此回 404)。進度存檔後,route 層會
+ * 再問 claimProgressPush 是否要主動推播(2026-12-29 改版,見下);
+ * 版主傳「進度」主動查的路徑不變,同樣由 formatAgentTaskStatus
+ * 秀進度條 + 跑馬燈。
  */
 export async function submitAgentTaskProgress(
   taskId: string,
@@ -595,6 +597,63 @@ export async function submitAgentTaskProgress(
   const fromDb = await submitProgressDb(taskId, s, n);
   if (fromDb !== undefined) return fromDb;
   return submitProgressMemory(taskId, s, n);
+}
+
+// ────────────────────────────────────────────────────────────────────
+// 進度主動推播(2026-12-29):使用者要求交辦任務執行期間自動看到
+// 進度,不要自己傳「進度」才看得到。規則寫死:
+//   - 新步驟出現(步數或備註與上次推播不同)才推;內容沒變不推。
+//   - 同一任務最快 PROGRESS_PUSH_MIN_INTERVAL_MS 推一則;間隔內的
+//     新步驟先攢著,等下一次進度回報且間隔已過才補推(標記只在
+//     真的決定推播時更新,不會把待推的新步驟吞掉)。
+//   - 0 步又沒備註 = 還沒有實質進度,不推(避免一領任務就吵人)。
+// 額度考量:LINE push 是每月免費額度制,長任務(桌機 client 約每
+// 15 秒回報一次進度)若每步都推,單件任務就能燒掉上百則;2 分鐘
+// 節流後單件任務每小時上限 30 則,且只有「真的有新步驟」才推。
+// 推播標記只存 in-memory(重啟後最多多推一則,可接受),不進 DB。
+// 推播對象是 task.userId——交辦入口本來就只認版主本人(enqueue
+// 前 router 已驗 owner),不會推給其他使用者。
+// ────────────────────────────────────────────────────────────────────
+
+export const PROGRESS_PUSH_MIN_INTERVAL_MS = 2 * 60_000; // 同一任務推播最小間隔
+
+export interface ProgressPushMark {
+  steps: number;
+  note: string;
+  at: number;
+}
+
+/** 純函式:依上次推播標記判斷這次進度要不要推播(測試直接打這支)。 */
+export function decideProgressPush(
+  mark: ProgressPushMark | undefined,
+  steps: number,
+  note: string,
+  now: number,
+): boolean {
+  if (steps <= 0 && !note) return false;
+  if (!mark) return true;
+  if (mark.steps === steps && mark.note === note) return false;
+  return now - mark.at >= PROGRESS_PUSH_MIN_INTERVAL_MS;
+}
+
+const progressPushMarks = new Map<string, ProgressPushMark>();
+
+/**
+ * 檢查並佔下這次推播:回 true = 呼叫端(route 層)應該推播,且
+ * 標記已更新;回 false = 節流/內容未變,不要推。service 層不碰
+ * LINE API,實際 push 由 route 層做(比照 result 的分工)。
+ */
+export function claimProgressPush(
+  taskId: string,
+  steps: number,
+  note: string,
+  now = Date.now(),
+): boolean {
+  const s = Number.isFinite(steps) ? Math.max(0, Math.floor(steps)) : 0;
+  const n = (note ?? "").slice(0, MAX_PROGRESS_NOTE);
+  if (!decideProgressPush(progressPushMarks.get(taskId), s, n, now)) return false;
+  progressPushMarks.set(taskId, { steps: s, note: n, at: now });
+  return true;
 }
 
 export async function getAgentTask(taskId: string): Promise<AgentTask | null> {
@@ -826,6 +885,7 @@ export async function agentBridgeQueueStats(): Promise<{ pending: number; claime
 /** 測試專用:清空全部佇列狀態(正式流程不要呼叫)。 */
 export function resetAgentBridgeState(): void {
   tasks.clear();
+  progressPushMarks.clear();
   for (const w of [...waiters]) w.finish(null);
   waiters.clear();
   // DB 若可用順手清表(測試環境通常沒 DB,失敗無所謂)。

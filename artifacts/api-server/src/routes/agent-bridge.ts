@@ -7,6 +7,9 @@ import {
   waitForAgentTask,
   submitAgentTaskResult,
   submitAgentTaskProgress,
+  claimProgressPush,
+  getAgentTask,
+  formatAgentTaskStatus,
   agentBridgeQueueStats,
   type AgentTask,
 } from "../lib/services/agent-bridge";
@@ -106,7 +109,11 @@ router.post("/agent-bridge/result", async (req, res) => {
 });
 
 // 執行中進度回報(2026-12-28):client 從 nanobot 輸出數到新步驟時打這支,
-// 只存不推播;版主傳「進度」時狀態回覆會秀進度條 + 跑馬燈(目前步驟)。
+// 存檔供版主傳「進度」時查(進度條 + 跑馬燈)。
+// 2026-12-29 起加主動推播:新步驟出現時自動 push 一則進度給交辦者
+// 本人(格式同「進度」查詢回覆),不用版主自己開口問。節流規則寫死
+// 在 services/agent-bridge.ts 的 claimProgressPush(同任務最快
+// 2 分鐘一則、步驟沒變不推),避免燒光 LINE push 免費額度。
 router.post("/agent-bridge/progress", async (req, res) => {
   if (!requireBridge(req, res)) return;
   const body = req.body as { taskId?: unknown; steps?: unknown; note?: unknown } | undefined;
@@ -122,7 +129,21 @@ router.post("/agent-bridge/progress", async (req, res) => {
     res.status(404).json({ error: "task not found or not claimed" });
     return;
   }
-  res.json({ ok: true });
+  let progressPushed = false;
+  if (claimProgressPush(taskId, steps, note)) {
+    const task = await getAgentTask(taskId);
+    if (task && task.status === "claimed") {
+      // 推給交辦者本人(task.userId 是 enqueue 時的版主 userId,
+      // 同 result 的推播對象邏輯,client 不能指定)。
+      try {
+        progressPushed = await pushMessages(task.userId, [textMessage(formatAgentTaskStatus(task))]);
+      } catch (err) {
+        req.log?.error({ err, taskId }, "agent bridge progress push failed");
+      }
+      if (progressPushed) req.log?.info({ taskId, steps }, "agent bridge progress pushed");
+    }
+  }
+  res.json({ ok: true, progressPushed });
 });
 
 router.get("/agent-bridge/queue", async (req, res) => {
