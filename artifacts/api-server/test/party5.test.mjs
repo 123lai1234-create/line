@@ -327,3 +327,29 @@ test("移除單筆報名：人數重算、404、401", async () => {
   const again = await adminJson(`/api/party-admin/events/${ev.id}/joins/${joinId}`, { method: "DELETE" });
   assert.equal(again.status, 404);
 });
+
+test("劇本專屬頁 /s：規格列＋簡介＋哪裡玩得到＋缺人團；不存在 404；列表有翻翻劇本", async () => {
+  const sc = await partyService.createScript({
+    name: "龍宴", players: 6, genres: "情感・古風", kind: "larp", city: "台北",
+    studio: "謀殺衛斯理天祥館", source: "", coverUrl: "", coverFile: "",
+    durationText: "約 5 小時", male: 3, female: 3, intro: "一場宮廷宴席上的愛恨情仇。",
+  });
+  await partyService.createVenue({ name: "謀殺衛斯理天祥館", city: "台北", kind: "larp", district: "中山區", address: "台北市中山區天祥路35號B1", source: "" });
+  await makeEvent({ title: "龍宴" });
+  const page = await realFetch(`${base}/s/${sc.id}`);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /《龍宴》/);
+  assert.match(html, /6 人本/);
+  assert.match(html, /約 5 小時/);
+  assert.match(html, /3 男 3 女/);
+  assert.match(html, /一場宮廷宴席上的愛恨情仇/);
+  assert.match(html, /哪裡玩得到/);
+  assert.match(html, /台北市中山區天祥路35號B1/);
+  assert.match(html, /這本現在缺人的團/);
+  assert.match(html, /\/g\//);
+  assert.equal((await realFetch(`${base}/s/nope-id`)).status, 404);
+  const list = await (await realFetch(`${base}/party`)).text();
+  assert.match(list, /翻翻劇本/);
+  assert.match(list, new RegExp(`/s/${sc.id}`));
+});

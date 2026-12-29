@@ -5,7 +5,9 @@ import {
   formatNeed,
   formatWhen,
   getEventByCode,
+  getScriptDetail,
   joinEvent,
+  listScripts,
   listPublicCities,
   listPublicEvents,
   needBadges,
@@ -234,6 +236,86 @@ router.get("/g/:code", async (req, res) => {
   res.type("html").send(renderEventPage(req, ev));
 });
 
+
+// ── v8：劇本專屬頁（對照缺一角 /s 頁）：封面、規格列（人數・類型・
+// 時長・男女比）、簡介、哪裡玩得到（店家＋地址）、這本現在缺人的團。
+function renderScriptPage(req: Request, detail: NonNullable<Awaited<ReturnType<typeof getScriptDetail>>>): string {
+  const base = baseUrl(req);
+  const sc = detail.script;
+  const pageUrl = `${base}/s/${sc.id}`;
+  const title = `《${sc.name}》${sc.players > 0 ? `${sc.players} 人` : ""}${sc.kind === "escape" ? "密室主題" : "劇本殺"}｜簡介、時長、哪裡玩｜不說揪團`;
+  const metaSegs: string[] = [];
+  if (sc.players > 0) metaSegs.push(`${sc.players} 人本`);
+  if (sc.genres) metaSegs.push(sc.genres);
+  if (sc.durationText) metaSegs.push(sc.durationText);
+  if (sc.male > 0 || sc.female > 0) metaSegs.push(`${sc.male} 男 ${sc.female} 女`);
+  const desc = sc.intro ? sc.intro.slice(0, 120) : `${sc.name}：${metaSegs.join("・") || "劇本資訊"}。看哪裡玩得到、現在缺人的團。`;
+  const venueRows = detail.venues.length
+    ? detail.venues.map((v) => `<li><strong>${escapeHtml(v.name)}</strong>${v.address ? `<br><span class="addr">${escapeHtml(v.address)}</span>` : v.city ? `<br><span class="addr">${escapeHtml(v.city)}</span>` : ""}</li>`).join("")
+    : sc.studio
+      ? `<li><strong>${escapeHtml(sc.studio)}</strong>${sc.city ? `<br><span class="addr">${escapeHtml(sc.city)}</span>` : ""}</li>`
+      : `<li class="empty">尚無店家資料</li>`;
+  const eventRows = detail.openEvents.length
+    ? detail.openEvents.map((ev) => `<li><a href="/g/${ev.code}">${escapeHtml(formatWhen(ev.startsAt))}《${escapeHtml(ev.title)}》${ev.spotsLeft > 0 ? `缺 ${ev.spotsLeft} 人` : "已額滿"}・${escapeHtml([ev.city, ev.venue].filter(Boolean).join("-"))}</a></li>`).join("")
+    : `<li class="empty">目前沒有這本缺人的團</li>`;
+  return `<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<meta name="description" content="${escapeHtml(desc)}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="不說揪團">
+<meta property="og:title" content="${escapeHtml(title)}">
+<meta property="og:description" content="${escapeHtml(desc)}">
+${sc.coverUrl ? `<meta property="og:image" content="${escapeHtml(sc.coverUrl)}">` : ""}
+<meta property="og:url" content="${escapeHtml(pageUrl)}">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #101418; color: #e8edf1; font-family: "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif; }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 20px 16px 48px; }
+  .brand { display: inline-block; background: #f5b942; color: #101418; font-weight: 700; font-size: 13px; padding: 5px 12px; border-radius: 999px; }
+  h1 { font-size: 30px; line-height: 1.3; margin: 16px 0 6px; }
+  .meta { font-size: 16px; color: #ffd97a; margin-bottom: 16px; line-height: 1.6; }
+  .cover { display: block; width: 100%; border-radius: 14px; margin-bottom: 16px; }
+  .card { background: #1a2129; border: 1px solid #2b3641; border-radius: 14px; padding: 18px; margin-bottom: 16px; }
+  h2 { font-size: 17px; margin-bottom: 10px; }
+  .intro { font-size: 16px; line-height: 1.8; white-space: pre-wrap; }
+  ul { list-style: none; }
+  ul li { padding: 8px 0; border-bottom: 1px solid #232c36; font-size: 16px; line-height: 1.6; }
+  ul li:last-child { border-bottom: none; }
+  ul li.empty { color: #9aa7b1; }
+  ul li a { color: #f5b942; text-decoration: none; }
+  .addr { color: #9aa7b1; font-size: 14px; }
+  .back { display: inline-block; margin-top: 6px; color: #f5b942; font-size: 15px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <span class="brand">不說揪團</span>
+  <h1>《${escapeHtml(sc.name)}》</h1>
+  ${metaSegs.length ? `<p class="meta">${escapeHtml(metaSegs.join("・"))}</p>` : ""}
+  ${sc.coverUrl ? `<img class="cover" src="${escapeHtml(sc.coverUrl)}" alt="《${escapeHtml(sc.name)}》封面" loading="lazy" onerror="this.remove()">` : ""}
+  ${sc.intro ? `<div class="card"><h2>簡介</h2><p class="intro">${escapeHtml(sc.intro)}</p></div>` : ""}
+  <div class="card"><h2>這本現在缺人的團</h2><ul>${eventRows}</ul></div>
+  <div class="card"><h2>哪裡玩得到</h2><ul>${venueRows}</ul></div>
+  <a class="back" href="/party">← 回揪團列表</a>
+</div>
+</body>
+</html>`;
+}
+
+router.get("/s/:id", async (req, res) => {
+  const detail = await getScriptDetail(req.params.id);
+  if (!detail) {
+    res.status(404).type("html").send("<!DOCTYPE html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><title>找不到這本劇本｜不說揪團</title></head><body style=\"background:#101418;color:#e8edf1;font-family:sans-serif;padding:40px 20px;text-align:center;\"><h1>找不到這本劇本</h1><p>連結可能打錯，或這本已被移除。</p></body></html>");
+    return;
+  }
+  res.type("html").send(renderScriptPage(req, detail));
+});
+
 // ── v2：站台預設海報（首頁 OG 圖用；要在 /og/:code.png 之前註冊，
 // 否則 "default" 會被當成 code） ──────────────────────────────────
 router.get("/og/default.png", (_req, res) => {
@@ -281,6 +363,7 @@ function renderListPage(
   events: PartyEventWithJoins[],
   cities: string[],
   filter: { type: string; city: string },
+  scriptsHtml = "",
 ): string {
   const base = baseUrl(req);
   const ogTitleText = "不說揪團｜劇本殺、密室揪團";
@@ -355,6 +438,7 @@ function renderListPage(
     <button type="submit">篩選</button>
   </form>
   ${cards}
+  ${scriptsHtml}
 </div>
 </body>
 </html>`;
@@ -365,11 +449,26 @@ router.get("/party", async (req, res) => {
   const type: PartyEventType | "all" =
     typeRaw === "larp" || typeRaw === "escape" ? typeRaw : "all";
   const city = typeof req.query.city === "string" ? req.query.city.trim() : "";
-  const [events, cities] = await Promise.all([
+  const [events, cities, scripts] = await Promise.all([
     listPublicEvents({ type, city: city || undefined }),
     listPublicCities(),
+    listScripts(),
   ]);
-  res.type("html").send(renderListPage(req, events, cities, { type, city }));
+  // v8 翻翻劇本（對照缺一角首頁）：每天輪換 12 本連到 /s 專屬頁。
+  const dayIdx = Math.floor(Date.now() / 86400000);
+  const picks: typeof scripts = [];
+  if (scripts.length) {
+    const start = (dayIdx * 12) % scripts.length;
+    for (let i = 0; i < Math.min(12, scripts.length); i++) {
+      picks.push(scripts[(start + i) % scripts.length]);
+    }
+  }
+  const scriptsHtml = picks.length
+    ? `<h2 style="font-size:20px;margin:28px 0 12px;">翻翻劇本</h2><div style="display:flex;flex-wrap:wrap;gap:8px;">${picks
+        .map((sc) => `<a href="/s/${sc.id}" style="background:#1a2129;border:1px solid #2b3641;color:#e8edf1;border-radius:999px;padding:8px 14px;font-size:15px;text-decoration:none;">${escapeHtml(sc.name)}</a>`)
+        .join("")}</div>`
+    : "";
+  res.type("html").send(renderListPage(req, events, cities, { type, city }, scriptsHtml));
 });
 
 // ── v3：開團改站主專用。/party/new 不再是公開表單，直接 302 導向

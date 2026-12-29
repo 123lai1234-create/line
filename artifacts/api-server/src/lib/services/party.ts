@@ -11,6 +11,14 @@ export interface PartyScriptSeed {
   city: string;
   studio: string;
   source?: string;
+  /** v8：遊戲時長文字（例「約 5 小時」），抓取補植才有 */
+  durationText?: string;
+  /** v8：男性角色數，0 = 未標示 */
+  male?: number;
+  /** v8：女性角色數，0 = 未標示 */
+  female?: number;
+  /** v8：劇本簡介（來源站官方簡介欄原文） */
+  intro?: string;
   /** v5：封面圖原始網址（抓取種子才有；只存參照，不轉存圖檔本體到 repo） */
   coverUrl?: string;
   /** v5：封面圖本機存檔相對路徑（~/workspace/party-system/covers/…，備份用） */
@@ -123,6 +131,14 @@ export interface PartyScript {
   coverUrl: string;
   /** v5：封面圖本機存檔相對路徑（備份；站上顯示先用 coverUrl），"" = 未存檔 */
   coverFile: string;
+  /** v8：遊戲時長文字（例「約 5 小時」），"" = 未標示（對照缺一角劇本頁） */
+  durationText: string;
+  /** v8：男性角色數，0 = 未標示 */
+  male: number;
+  /** v8：女性角色數，0 = 未標示 */
+  female: number;
+  /** v8：劇本簡介，"" = 尚無（補抓植入後才有） */
+  intro: string;
   createdAt: number;
 }
 
@@ -341,6 +357,19 @@ async function ensureTables(db: Db): Promise<void> {
       await db.execute(
         sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS cover_file text NOT NULL DEFAULT ''`,
       );
+      // v8：劇本詳細資訊（對照缺一角劇本頁：時長／男女比／簡介）。
+      await db.execute(
+        sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS duration_text text NOT NULL DEFAULT ''`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS male integer NOT NULL DEFAULT 0`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS female integer NOT NULL DEFAULT 0`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS intro text NOT NULL DEFAULT ''`,
+      );
       // v5：events 也帶封面網址（開團時從目錄劇本複製一份，劇本刪掉後
       // 公開頁仍顯示；來源存檔路徑只留在 scripts，不進公開頁資料）。
       await db.execute(
@@ -416,6 +445,10 @@ async function ensureScriptSeeds(): Promise<void> {
       source: seed.source ?? "",
       coverUrl: seed.coverUrl ?? "",
       coverFile: seed.coverFile ?? "",
+      durationText: seed.durationText ?? "",
+      male: seed.male ?? 0,
+      female: seed.female ?? 0,
+      intro: seed.intro ?? "",
       createdAt: now + i, // 保持種子清單順序
     };
     i++;
@@ -489,7 +522,7 @@ async function syncFromDb(): Promise<boolean> {
           FROM party_joins ORDER BY created_at ASC`,
     );
     const scriptRows = await mod.db.execute(
-      sql`SELECT id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file
+      sql`SELECT id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro
           FROM party_scripts ORDER BY created_at ASC`,
     );
     const venueRows = await mod.db.execute(
@@ -582,6 +615,10 @@ function rowToScript(r: Record<string, unknown>): PartyScript {
     source: String(r.source ?? ""),
     coverUrl: String(r.cover_url ?? ""),
     coverFile: String(r.cover_file ?? ""),
+    durationText: String(r.duration_text ?? ""),
+    male: cleanCount(r.male),
+    female: cleanCount(r.female),
+    intro: String(r.intro ?? ""),
     createdAt: Number(r.created_at),
   };
 }
@@ -693,8 +730,8 @@ async function dbInsertScript(s: PartyScript): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_scripts (id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file)
-          VALUES (${s.id}, ${s.name}, ${s.players}, ${s.genres}, ${s.createdAt}, ${s.kind}, ${s.city}, ${s.studio}, ${s.source}, ${s.coverUrl}, ${s.coverFile})
+      sql`INSERT INTO party_scripts (id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro)
+          VALUES (${s.id}, ${s.name}, ${s.players}, ${s.genres}, ${s.createdAt}, ${s.kind}, ${s.city}, ${s.studio}, ${s.source}, ${s.coverUrl}, ${s.coverFile}, ${s.durationText}, ${s.male}, ${s.female}, ${s.intro})
           ON CONFLICT (id) DO NOTHING`,
     );
   } catch (err) {
@@ -1032,6 +1069,14 @@ export interface CreateScriptInput {
   coverUrl: string;
   /** v5 封面圖本機存檔相對路徑（抓取管線寫入；管理頁手動新增留空） */
   coverFile: string;
+  /** v8 時長文字（"" = 未標示） */
+  durationText: string;
+  /** v8 男性角色數（0 = 未標示） */
+  male: number;
+  /** v8 女性角色數（0 = 未標示） */
+  female: number;
+  /** v8 簡介（"" = 尚無） */
+  intro: string;
 }
 
 export function validateCreateScript(
@@ -1063,7 +1108,19 @@ export function validateCreateScript(
   if (coverUrl === null) return { ok: false, error: "coverUrl 必須是 http(s) 網址（最多 500 字）" };
   const coverFile = cleanOptionalText(raw.coverFile, 300);
   if (coverFile === null) return { ok: false, error: "coverFile 最多 300 字" };
-  return { ok: true, value: { name, players, genres, kind, city, studio, source, coverUrl, coverFile } };
+  const durationText = cleanOptionalText(raw.durationText, 60);
+  if (durationText === null) return { ok: false, error: "durationText 最多 60 字" };
+  const male = Number(raw.male ?? 0);
+  if (!Number.isInteger(male) || male < 0 || male > 99) {
+    return { ok: false, error: "male 必須是 0–99 的整數" };
+  }
+  const female = Number(raw.female ?? 0);
+  if (!Number.isInteger(female) || female < 0 || female > 99) {
+    return { ok: false, error: "female 必須是 0–99 的整數" };
+  }
+  const intro = cleanOptionalText(raw.intro, 2000);
+  if (intro === null) return { ok: false, error: "intro 最多 2000 字" };
+  return { ok: true, value: { name, players, genres, kind, city, studio, source, coverUrl, coverFile, durationText, male, female, intro } };
 }
 
 /** 劇本目錄（照建立順序，種子在最前面）。 */
@@ -1085,6 +1142,10 @@ export async function createScript(input: CreateScriptInput): Promise<PartyScrip
     source: input.source,
     coverUrl: input.coverUrl,
     coverFile: input.coverFile,
+    durationText: input.durationText,
+    male: input.male,
+    female: input.female,
+    intro: input.intro,
     createdAt: Date.now(),
   };
   memory.scripts.set(rec.id, rec);
@@ -1137,6 +1198,36 @@ export async function listScriptsCatalog(filter: CatalogFilter = {}): Promise<Sc
     : byKind;
   const studios = new Set(scripts.map((s) => s.studio).filter(Boolean));
   return { scripts, studioCount: studios.size, scriptCount: scripts.length, cities };
+}
+
+// ── v8 劇本專屬頁（對照缺一角 /s 頁） ─────────────────────────
+
+export interface ScriptDetail {
+  script: PartyScript;
+  /** 哪裡玩得到：同名劇本所有 studio 對應的場地（含地址），去重 */
+  venues: PartyVenue[];
+  /** 這本現在缺人的團（title 同名、open、未過期），照時間近到遠 */
+  openEvents: PartyEventWithJoins[];
+}
+
+/**
+ * 劇本專屬頁資料：以單筆 script 為主，彙整同名劇本在其他店家的
+ * 場地（含地址）與目前同名開團。找不到 id 回 null。
+ */
+export async function getScriptDetail(id: string): Promise<ScriptDetail | null> {
+  const all = await listScripts();
+  const script = all.find((s) => s.id === id);
+  if (!script) return null;
+  const studioNames = new Set(
+    all.filter((s) => s.name === script.name).map((s) => s.studio).filter(Boolean),
+  );
+  const venues = (await listVenues()).filter((v) => studioNames.has(v.name));
+  const events = await listEvents();
+  const now = Date.now();
+  const openEvents = events
+    .filter((e) => e.title === script.name && e.status === "open" && e.startsAt >= now - 6 * 3600_000)
+    .sort((a, b) => a.startsAt - b.startsAt);
+  return { script, venues, openEvents };
 }
 
 // ── v5 場地目錄 CRUD ────────────────────────────────────────────
