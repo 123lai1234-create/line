@@ -22,13 +22,13 @@
 // 未登入請求一律 302 到 /login/,LINE 伺服器抓不到圖、卡片會破圖;
 // vercel.app 對未登入請求則是 404(2026-12-23 實測兩邊都不通)。
 //
-// 2026-12-29 補送圖片訊息:Flex hero 設 animated:true 在使用者手機的
-// LINE 上仍只顯示靜幀(實測回報「角色不會動」),所以 randomLoadingCard
-// 在 Flex 卡之外再補一則獨立的 image 訊息(指向同一張 APNG)——
-// 聊天室裡的圖片訊息會播 APNG,角色就動得起來。Flex 卡保留當文字
-// 說明,順序是先卡後圖(動畫圖落最下面,等待時視線停在最新訊息)。
-// 補圖前會檢查實檔真的是 APNG(找 acTL chunk);不是 APNG 就不補,
-// 避免多送一張重複的靜圖。
+// 2026-12-29 補送圖片訊息(已於同日晚間實機驗收後撤除):原本以為
+// 「聊天室裡的圖片訊息會播 APNG」,在 Flex 卡之外再補一則指向同一張
+// APNG 的獨立 image 訊息;使用者實機回報該則圖片訊息顯示為破圖
+// (LINE 圖片訊息不收 APNG,同網址的 Flex hero 卻正常顯示)。
+// 結論:等待卡只送 Flex 一則,不要再補 APNG 圖片訊息。
+// isLoadingAnimApng / pngBufferIsApng 保留,供日後改走其他動畫形式
+// (例如短影片訊息)時判斷素材用。
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -146,20 +146,14 @@ export function isLoadingAnimApng(id: string): boolean {
   return result;
 }
 
-export interface LoadingCardOptions {
-  /** 該角色圖檔是否為 APNG 的判斷(測試注入用);預設查實檔。 */
-  isAnimated?: (id: string) => boolean;
-}
-
-// 隨機挑一隻角色,組「處理中」訊息:Flex 卡(文字說明)+ APNG 時
-// 補一則獨立圖片訊息(見檔頭 2026-12-29 說明)。
+// 隨機挑一隻角色,組「處理中」訊息:只送 Flex 卡一則(補送 APNG
+// 圖片訊息會變破圖,見檔頭 2026-12-29 說明)。
 // baseUrl 是機器人自己的公開網址(PUBLIC_URL),圖片由機器人托管。
 // rng 可注入(測試用),預設 Math.random;回傳值 clamp 在名單範圍內,
 // rng() === 1 這種邊界也不會抽出 undefined。
 export function randomLoadingCard(
   baseUrl: string,
   rng: () => number = Math.random,
-  opts: LoadingCardOptions = {},
 ): LineMessage[] {
   const idx = Math.min(Math.floor(rng() * CHARACTERS_51.length), CHARACTERS_51.length - 1);
   const c = CHARACTERS_51[Math.max(idx, 0)];
@@ -194,14 +188,5 @@ export function randomLoadingCard(
       },
     },
   ];
-  // Flex 內嵌圖在部分 LINE 版本不播動畫 → 補一則獨立圖片訊息,
-  // 聊天室的圖片訊息會播 APNG。圖檔不是 APNG 就不補(補了也不動)。
-  if ((opts.isAnimated ?? isLoadingAnimApng)(c.id)) {
-    messages.push({
-      type: "image",
-      originalContentUrl: imageUrl,
-      previewImageUrl: imageUrl,
-    });
-  }
   return messages;
 }
