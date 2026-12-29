@@ -269,3 +269,42 @@ jobs:
             200) echo " ✓ TOWN_API_URL 已同步,Render 會自動重新部署" ;;
             *)   echo "::error::同步失敗"; exit 1 ;;
           esac
+
+      - name: Set PUBLIC_URL and PUBLIC_BASE_URL to donttalk.pages.dev
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${RENDER_API_KEY:-}" ]; then
+            echo "::warning::RENDER_API_KEY 沒設,跳過"
+            exit 0
+          fi
+          if [ -z "${RENDER_SERVICE_ID:-}" ]; then
+            echo "::error::RENDER_SERVICE_ID repo variable 沒設"
+            exit 1
+          fi
+
+          # 2026-12-29：揪團公開頁改走 donttalk.pages.dev 反向代理，bot 連結、
+          # OG 網址與機器人圖片都改用本站網域。這兩個值不是機密，直接寫明文。
+          # render.yaml 已同步改 value，但既有服務不一定自動套用藍圖 env，
+          # 故比照其他 env var 用單一 key endpoint PUT 保證生效。
+          payload=$(jq -n --arg v "https://donttalk.pages.dev" '{value:$v}')
+
+          for key in PUBLIC_URL PUBLIC_BASE_URL; do
+            code=$(curl -sS -o /tmp/outp.json -w "%{http_code}" \
+              --max-time 60 \
+              -X PUT \
+              "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/env-vars/${key}" \
+              -H "Authorization: Bearer ${RENDER_API_KEY}" \
+              -H "Accept: application/json" \
+              -H "Content-Type: application/json" \
+              -d "$payload")
+            echo "${key} HTTP ${code}"
+            jq -r '.envVar.key' /tmp/outp.json 2>/dev/null || echo "(no json body)"
+            case "$code" in
+              200) echo " ✓ ${key} 已同步,Render 會自動重新部署" ;;
+              *)   echo "::error::${key} 同步失敗"; exit 1 ;;
+            esac
+          done
