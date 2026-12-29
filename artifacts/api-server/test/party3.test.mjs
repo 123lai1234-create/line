@@ -305,11 +305,13 @@ test("管理頁 HTML：點選式開團 UI 關鍵元素齊全", async () => {
   assert.match(html, /id="fDate" type="date"/);
   assert.match(html, /id="fTime" type="time"/);
   // 地點下拉含種子場地 + 自訂
-  assert.match(html, /id="fVenueSel"/);
-  assert.match(html, /謀殺衛斯理天祥館/);
-  assert.match(html, /優雅謀殺工作室/);
-  assert.match(html, /常望火劇本工作室/);
-  assert.match(html, /value="__custom__"/);
+  assert.match(html, /id="fVenueBtn"/);
+  assert.match(html, /id="venueList"/);
+  assert.match(html, /id="typeChips"/);
+  assert.match(html, /id="genreChips"/);
+  assert.match(html, /自訂（私團）/);
+  assert.doesNotMatch(html, /<select id="fType"/);
+  assert.doesNotMatch(html, /<select id="fVenueSel"/);
   // 步進器三組
   assert.match(html, /data-need="needFemale"/);
   assert.match(html, /data-need="needMale"/);

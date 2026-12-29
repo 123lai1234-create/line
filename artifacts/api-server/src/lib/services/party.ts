@@ -32,6 +32,13 @@ export interface PartyVenueSeed {
   district: string;
   address: string;
   source: string;
+  /** v10：店家/私團；未給時以名稱含「私團」推斷 */
+  orgType?: "store" | "private";
+}
+
+/** v10：私團推斷——名稱含「私團」視為主揪私團，其餘為店家。 */
+export function inferVenueOrgType(name: string): "store" | "private" {
+  return name.includes("私團") ? "private" : "store";
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -106,6 +113,8 @@ export interface PartyVenue {
   address: string;
   /** v5：資料來源標記（例「Larpedia」「逃脫吧」），手寫資料留空 */
   source: string;
+  /** v10：店家 store / 私團 private（私團＝主揪自訂、無固定店面） */
+  orgType: "store" | "private";
   createdAt: number;
 }
 
@@ -390,6 +399,9 @@ async function ensureTables(db: Db): Promise<void> {
         )`,
       );
       await db.execute(
+        sql`ALTER TABLE party_venues ADD COLUMN IF NOT EXISTS org_type text NOT NULL DEFAULT 'store'`,
+      );
+      await db.execute(
         sql`CREATE TABLE IF NOT EXISTS party_joins (
           id text PRIMARY KEY,
           event_id text NOT NULL,
@@ -495,6 +507,7 @@ async function ensureVenueSeeds(): Promise<void> {
       district: seed.district,
       address: seed.address,
       source: seed.source,
+      orgType: seed.orgType ?? inferVenueOrgType(seed.name),
       createdAt: now + i,
     };
     i++;
@@ -526,7 +539,7 @@ async function syncFromDb(): Promise<boolean> {
           FROM party_scripts ORDER BY created_at ASC`,
     );
     const venueRows = await mod.db.execute(
-      sql`SELECT id, name, city, kind, district, address, source, created_at
+      sql`SELECT id, name, city, kind, district, address, source, created_at, org_type
           FROM party_venues ORDER BY created_at ASC`,
     );
     memory.events.clear();
@@ -632,6 +645,7 @@ function rowToVenue(r: Record<string, unknown>): PartyVenue {
     district: String(r.district ?? ""),
     address: String(r.address ?? ""),
     source: String(r.source ?? ""),
+    orgType: r.org_type === "private" ? "private" as const : "store" as const,
     createdAt: Number(r.created_at),
   };
 }
@@ -745,8 +759,8 @@ async function dbInsertVenue(v: PartyVenue): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_venues (id, name, city, kind, district, address, source, created_at)
-          VALUES (${v.id}, ${v.name}, ${v.city}, ${v.kind}, ${v.district}, ${v.address}, ${v.source}, ${v.createdAt})
+      sql`INSERT INTO party_venues (id, name, city, kind, district, address, source, created_at, org_type)
+          VALUES (${v.id}, ${v.name}, ${v.city}, ${v.kind}, ${v.district}, ${v.address}, ${v.source}, ${v.createdAt}, ${v.orgType})
           ON CONFLICT (id) DO NOTHING`,
     );
   } catch (err) {
@@ -1239,6 +1253,7 @@ export interface CreateVenueInput {
   district: string;
   address: string;
   source: string;
+  orgType: "store" | "private";
 }
 
 export function validateCreateVenue(
@@ -1261,7 +1276,14 @@ export function validateCreateVenue(
   if (address === null) return { ok: false, error: "address 最多 120 字" };
   const source = cleanOptionalText(raw.source, 30);
   if (source === null) return { ok: false, error: "source 最多 30 字" };
-  return { ok: true, value: { name, city, kind, district, address, source } };
+  let orgType: "store" | "private" = inferVenueOrgType(name);
+  if (raw.orgType !== undefined && raw.orgType !== null && raw.orgType !== "") {
+    if (raw.orgType !== "store" && raw.orgType !== "private") {
+      return { ok: false, error: "orgType 必須是 store / private" };
+    }
+    orgType = raw.orgType;
+  }
+  return { ok: true, value: { name, city, kind, district, address, source, orgType } };
 }
 
 /** 場地目錄（照建立順序，種子在最前面）。 */
@@ -1280,6 +1302,7 @@ export async function createVenue(input: CreateVenueInput): Promise<PartyVenue> 
     district: input.district,
     address: input.address,
     source: input.source,
+    orgType: input.orgType,
     createdAt: Date.now(),
   };
   memory.venues.set(rec.id, rec);

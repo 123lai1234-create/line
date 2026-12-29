@@ -276,7 +276,8 @@ test("管理頁 HTML：v5 地區動態與封面元素齊全", async () => {
   assert.match(html, /id="nvName"/);
   assert.match(html, /id="nvAdd"/);
   assert.match(html, /id="nvList"/);
-  // v4 靜態退路仍在（種子場地下拉、dock 初始字串）
-  assert.match(html, /id="fVenueSel"/);
+  // v10：場地改點選清單（照參考站不用下拉）、dock 初始字串仍在
+  assert.match(html, /id="fVenueBtn"/);
+  assert.match(html, /id="venueList"/);
   assert.match(html, /id="dockMissing">還差：劇本、日期、時間、地點、缺幾位</);
 });
