@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import router from "./routes";
+import partyRouter from "./routes/party";
 import { logger } from "./lib/logger";
 
 const app: Express = express();
@@ -136,6 +137,10 @@ if (charactersDir) {
   );
   logger.info({ charactersDir }, "Character card images mounted");
 }
+// 揪團公開頁（/g/:code、/og/:code.png、/party-admin）：必須掛在管理
+// 面板 SPA fallback 之前，否則 /g/* 會被 fallback 吃成 index.html。
+app.use(partyRouter);
+
 if (adminDir) {
   app.use(express.static(adminDir));
   // SPA fallback：非 /api 的 GET 回 index.html，交給前端路由處理。

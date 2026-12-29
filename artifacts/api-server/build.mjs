@@ -29,6 +29,9 @@ async function buildAll() {
     // - use path traversal to read files (e.g. @google-cloud/secret-manager loads sibling .proto files)
     external: [
       "*.node",
+      // 揪團 OG 海報：native binary 不能 bundle，runtime 從 node_modules
+      // 載入（Docker runtime 有整包複製 node_modules，同 pino-pretty）。
+      "@resvg/resvg-js",
       "sharp",
       "better-sqlite3",
       "sqlite3",

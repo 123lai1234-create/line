@@ -15,6 +15,7 @@ import railRouter from "./rail";
 import garbageSeedRouter from "./garbage-seed";
 import agentBridgeRouter from "./agent-bridge";
 import mt5Router from "./mt5";
+import partyAdminRouter from "./party-admin";
 
 const router: IRouter = Router();
 
@@ -34,5 +35,6 @@ router.use(railRouter);
 router.use(garbageSeedRouter);
 router.use(agentBridgeRouter);
 router.use(mt5Router);
+router.use(partyAdminRouter);
 
 export default router;

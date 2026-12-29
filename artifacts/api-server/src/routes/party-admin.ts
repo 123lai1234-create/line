@@ -1,0 +1,52 @@
+import { Router, type IRouter } from "express";
+import { requireAuth } from "../lib/auth";
+import {
+  createEvent,
+  listEvents,
+  setEventStatus,
+  validateCreateEvent,
+} from "../lib/services/party";
+
+// ════════════════════════════════════════════════════════════════════════
+// 揪團系統 v1 — 主揪管理 API（掛在 /api 下，全部走既有 admin session）
+//   GET  /party-admin/events             列出所有團（含名單）
+//   POST /party-admin/events             開新團
+//   POST /party-admin/events/:id/status  截止 / 重開一團 {status}
+// 認證沿用 lib/auth 的 requireAuth（/line-admin 同一套密碼 session），
+// 不另外發明驗證方式。管理頁殼在 routes/party.ts 的 GET /party-admin。
+// ════════════════════════════════════════════════════════════════════════
+
+const router: IRouter = Router();
+
+router.get("/party-admin/events", requireAuth, async (_req, res) => {
+  const events = await listEvents();
+  res.json({ events });
+});
+
+router.post("/party-admin/events", requireAuth, async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const parsed = validateCreateEvent(body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  const event = await createEvent(parsed.value);
+  res.status(201).json({ event });
+});
+
+router.post("/party-admin/events/:id/status", requireAuth, async (req, res) => {
+  const status = (req.body as Record<string, unknown> | undefined)?.status;
+  if (status !== "open" && status !== "closed") {
+    res.status(400).json({ error: "status 必須是 open 或 closed" });
+    return;
+  }
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const event = await setEventStatus(id, status);
+  if (!event) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  res.json({ event });
+});
+
+export default router;
