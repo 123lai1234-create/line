@@ -69,7 +69,13 @@ services:
       - key: SESSION_SECRET
         sync: false
       - key: PUBLIC_URL
-        fromService: { type: web, name: line-bot-api, property: hostUrl }
+        # 2026-12-29：揪團公開頁改走 donttalk.pages.dev 反向代理（Pages Function），
+        # bot 連結與圖片都改用本站網域；原 fromService hostUrl 會指回 Render 網域。
+        value: https://donttalk.pages.dev
+      - key: PUBLIC_BASE_URL
+        # OG 絕對網址用（party 服務讀 PUBLIC_BASE_URL || RENDER_EXTERNAL_URL，
+        # 不設會被 Render 自動注入的 RENDER_EXTERNAL_URL 蓋過）。
+        value: https://donttalk.pages.dev
       # 查行事曆(唯讀 Google 日曆 + 服務帳號):三個都填了功能才啟用,
       # 缺任一自動停用、不影響其他功能。既有服務不會因改這份檔案自動
       # 多出變數,要到 Render Dashboard → Environment 手動新增同名變數。
