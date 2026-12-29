@@ -269,7 +269,7 @@ const TABS: Tab[] = [
     tiles: [
       { title: "潛水海況", subtitle: "6 大潛點 · 未來 5 天浪高風速", accent: "#0EA5E9", tint: "#E0F2FE", icon: waveIcon, action: { type: "message", text: "潛水海況" } },
       { title: "台股快訊", subtitle: "大盤 + 熱門股即時報價", accent: "#DC2626", tint: "#FEE2E2", icon: chartIcon, action: { type: "postback", data: "s=stk", displayText: "看台股快訊" } },
-      { title: "個股查詢", subtitle: "輸入名稱或代號看走勢圖", accent: "#7C3AED", tint: "#EDE9FE", icon: gridIcon, action: { type: "message", text: "個股查詢" } },
+      { title: "揪團", subtitle: "劇本殺・密室 缺人中的團", accent: "#7C3AED", tint: "#EDE9FE", icon: gridIcon, action: { type: "uri", uri: "https://line-bot-api-sxhz.onrender.com/party" } },
       { title: "音樂欣賞", subtitle: "創作 MV 精選輪播", accent: "#DB2777", tint: "#FCE7F3", icon: musicIcon, action: { type: "message", text: "音樂欣賞" } },
     ],
   },
