@@ -1,6 +1,5 @@
 import { Router, type IRouter, type Request } from "express";
 import {
-  COMMON_CITIES,
   PARTY_TYPE_LABELS,
   formatWhen,
   getEventByCode,
@@ -18,7 +17,7 @@ import { loadDefaultPng, renderOgPng } from "../lib/services/party-og";
 // ════════════════════════════════════════════════════════════════════════
 // 揪團系統 — 公開路由（掛在 app 根目錄，不走 /api）
 //   GET  /party             v2 公開首頁：全站揪團列表（分類/城市篩選）
-//   GET  /party/new         v2 公開開團表單（送 POST /api/party/events）
+//   GET  /party/new         v3 相容導向：302 → /party-admin（開團改站主專用）
 //   GET  /g/:code           公開活動頁（SSR HTML + OG 標籤，給 LINE 預覽）
 //   GET  /og/:code.png      OG 海報圖（SVG→PNG 即時生成）
 //   GET  /og/default.png    站台預設海報（首頁 OG 圖用）
@@ -268,7 +267,7 @@ function renderListPage(
 ): string {
   const base = baseUrl(req);
   const ogTitleText = "不說揪團｜劇本殺、密室揪團";
-  const ogDesc = "看現在哪些劇本殺和密室還缺人，挑一團就能加入；也可以自己開團揪人。";
+  const ogDesc = "看現在哪些劇本殺和密室還缺人，挑一團就能加入。";
   const typeOptions = [
     ["all", "全部分類"],
     ["larp", "劇本殺"],
@@ -302,7 +301,7 @@ function renderListPage(
     </a>`;
         })
         .join("\n")
-    : `<div class="empty-box">目前沒有符合條件、招募中的團。<br>換個篩選看看，或自己開一團吧。</div>`;
+    : `<div class="empty-box">目前沒有符合條件、招募中的團。<br>換個篩選看看吧。</div>`;
 
   return `<!DOCTYPE html>
 <html lang="zh-Hant">
@@ -325,7 +324,7 @@ function renderListPage(
   <span class="brand">不說揪團</span>
   <h1>台灣劇本殺揪團、密室揪團</h1>
   <p class="sub">正在招募中的團，點一團看詳情就能加入。</p>
-  <a class="cta" href="/party/new">＋ 我要開團</a>
+  <a class="cta" href="/party-admin">主揪開團</a>
   <form class="filters" method="get" action="/party">
     <select name="type" aria-label="分類">${typeOptions}</select>
     <select name="city" aria-label="城市">${cityOptions}</select>
@@ -349,95 +348,11 @@ router.get("/party", async (req, res) => {
   res.type("html").send(renderListPage(req, events, cities, { type, city }));
 });
 
-// ── v2：公開開團表單（免 JS 可用：原生 form POST 到 /api/party/events，
-// 成功後 API 會 302 導向該團頁面） ────────────────────────────────
-function renderNewEventPage(req: Request): string {
-  const base = baseUrl(req);
-  const cityOptions = COMMON_CITIES.map((c) => `<option value="${escapeHtml(c)}">`).join("");
-  return `<!DOCTYPE html>
-<html lang="zh-Hant">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>我要開團｜不說揪團</title>
-<meta name="description" content="開一團劇本殺或密室，產生專屬連結貼到 LINE 群組就能揪人。">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="不說揪團">
-<meta property="og:title" content="我要開團｜不說揪團">
-<meta property="og:description" content="開一團劇本殺或密室，產生專屬連結貼到 LINE 群組就能揪人。">
-<meta property="og:image" content="${escapeHtml(`${base}/og/default.png`)}">
-<meta property="og:url" content="${escapeHtml(`${base}/party/new`)}">
-<style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: #101418; color: #e8edf1; font-family: "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif; }
-  .wrap { max-width: 560px; margin: 0 auto; padding: 20px 16px 48px; }
-  .brand { display: inline-block; background: #f5b942; color: #101418; font-weight: 700; font-size: 13px; padding: 5px 12px; border-radius: 999px; }
-  h1 { font-size: 26px; margin: 14px 0 6px; }
-  .sub { color: #9aa7b1; font-size: 15px; margin-bottom: 18px; line-height: 1.6; }
-  .card { background: #1a2129; border: 1px solid #2b3641; border-radius: 14px; padding: 18px; }
-  label { display: block; font-size: 14px; color: #9aa7b1; margin: 14px 0 4px; }
-  label:first-child { margin-top: 0; }
-  input, select, textarea { width: 100%; min-height: 44px; background: #101418; border: 1px solid #2b3641; border-radius: 10px; color: #e8edf1; font-size: 16px; padding: 10px; }
-  .row2 { display: flex; gap: 10px; }
-  .row2 > div { flex: 1; }
-  button { display: block; width: 100%; min-height: 52px; border: none; border-radius: 12px; background: #f5b942; color: #101418; font-size: 18px; font-weight: 700; cursor: pointer; margin-top: 20px; }
-  .back { display: block; text-align: center; margin-top: 16px; color: #f5b942; font-size: 15px; }
-</style>
-</head>
-<body>
-<div class="wrap">
-  <span class="brand">不說揪團</span>
-  <h1>我要開團</h1>
-  <p class="sub">填完按下「建立這團」，會直接跳到這團的專屬頁面，把連結貼到 LINE 群組就能揪人加入。</p>
-  <form class="card" method="post" action="/api/party/events">
-    <label for="nType">分類</label>
-    <select id="nType" name="type">
-      <option value="larp">劇本殺</option>
-      <option value="escape">密室逃脫</option>
-    </select>
-    <label for="nTitle">劇本名／活動標題 *</label>
-    <input id="nTitle" name="title" required maxlength="60" placeholder="例：無盡夏的謊言">
-    <label for="nWhen">日期時間 *</label>
-    <input id="nWhen" name="startsAt" type="datetime-local" required>
-    <div class="row2">
-      <div>
-        <label for="nCity">城市</label>
-        <input id="nCity" name="city" list="cityList" maxlength="20" placeholder="例：台北">
-        <datalist id="cityList">${cityOptions}</datalist>
-      </div>
-      <div>
-        <label for="nFee">每人費用（元，0 = 免費）</label>
-        <input id="nFee" name="fee" type="number" min="0" max="100000" value="0">
-      </div>
-    </div>
-    <label for="nVenue">場地 *</label>
-    <input id="nVenue" name="venue" required maxlength="100" placeholder="例：優雅謀殺工作室（寧波西街）">
-    <div class="row2">
-      <div>
-        <label for="nTotal">總名額 *</label>
-        <input id="nTotal" name="seatsTotal" type="number" min="1" max="99" value="6" required>
-      </div>
-      <div>
-        <label for="nTaken">已經先卡位的人數</label>
-        <input id="nTaken" name="seatsTaken" type="number" min="0" max="99" value="0">
-      </div>
-    </div>
-    <label for="nNeed">需求備註</label>
-    <input id="nNeed" name="needNote" maxlength="100" placeholder="例：缺 3 女／缺男／不限">
-    <label for="nContact">主揪聯絡備註</label>
-    <input id="nContact" name="contactNote" maxlength="200" placeholder="例：加我 LINE 群「平日晚也要玩」找不說">
-    <label for="nHost">主揪顯示名 *</label>
-    <input id="nHost" name="hostName" required maxlength="30" placeholder="例：不說">
-    <button type="submit">建立這團</button>
-  </form>
-  <a class="back" href="/party">← 回揪團列表</a>
-</div>
-</body>
-</html>`;
-}
-
-router.get("/party/new", (req, res) => {
-  res.type("html").send(renderNewEventPage(req));
+// ── v3：開團改站主專用。/party/new 不再是公開表單，直接 302 導向
+// 管理頁 /party-admin——該頁未登入會先顯示密碼登入、登入後就是完整
+// 開團表單（全站唯一開團入口），舊連結/書籤也不會撞到死頁。 ──
+router.get("/party/new", (_req, res) => {
+  res.redirect(302, "/party-admin");
 });
 
 router.get("/og/:code.png", async (req, res) => {
@@ -568,7 +483,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       <div style="margin-top:14px"><button id="createBtn">建立並取得連結</button></div>
       <p class="msg" id="createMsg"></p>
     </div>
-    <h2>全部的團（含公開開團）</h2>
+    <h2>全部的團</h2>
     <div id="list"></div>
   </div>
 </div>

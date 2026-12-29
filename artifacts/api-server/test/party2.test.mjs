@@ -1,15 +1,17 @@
-// 揪團系統 v2（que1go 式完整揪團站）的測試：
+// 揪團系統 v2/v3 的測試：
 //   node --test test/party2.test.mjs
 // 覆蓋：
-//  - 公開開團 API POST /api/party/events：新欄位（type/city/seatsTotal/
-//    seatsTaken/needNote/contactNote）、預設值、v1 舊欄位名相容、驗證。
+//  - 開團 API POST /api/party/events（v3 起站主專用）：未登入 401；
+//    登入後開團新欄位（type/city/seatsTotal/seatsTaken/needNote/
+//    contactNote）、預設值、v1 舊欄位名相容、驗證 400。
+//  - v2 的公開節流已移除：站主同名連開多團不再 429。
 //  - 缺額公式：spotsLeft = seatsTotal − seatsTaken − joins，滿團 409。
-//  - 節流：同 IP＋主揪名 10 分鐘第 4 團 → 429。
 //  - 公開首頁 GET /party：只列 open 未過期、分類/城市篩選、OG 標籤、
-//    開團 CTA；/og/default.png 預設海報。
-//  - 開團表單 GET /party/new + 原生 form（urlencoded）→ 302 導向 /g/:code。
+//    「主揪開團」CTA 連 /party-admin；/og/default.png 預設海報。
+//  - GET /party/new（v3）：302 導向 /party-admin；登入後原生 form
+//    （urlencoded）提交 → 302 導向 /g/:code。
 //  - 管理刪除：DELETE /api/party-admin/events/:id（未登入 401、刪後 404）。
-//  - /g 頁顯示分類/城市/聯絡備註。
+//  - /g 頁顯示分類/城市/聯絡備註（加入維持公開）。
 // DB：刻意不設 DATABASE_URL，走 service 的 in-memory 退路。
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -86,6 +88,15 @@ before(async () => {
     server = app.listen(0, "127.0.0.1", resolve);
   });
   base = `http://127.0.0.1:${server.address().port}`;
+  // 站主登入（v3 起開團要 admin session），cookie 全檔共用
+  const login = await fetch(`${base}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ password: "test-admin-pw" }),
+  });
+  assert.equal(login.status, 200);
+  cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+  assert.ok(cookie);
 });
 
 after(async () => {
@@ -93,20 +104,42 @@ after(async () => {
   await fs.rm(bundleDir, { recursive: true, force: true });
 });
 
-async function createPublic(body) {
+async function createOwner(body) {
   const res = await fetch(`${base}/api/party/events`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", cookie },
     body: JSON.stringify(body),
   });
-  return { status: res.status, body: res.status === 201 ? await res.json() : await res.json().catch(() => ({})) };
+  return { status: res.status, body: await res.json().catch(() => ({})) };
 }
 
 let larpCode = "";
 let escapeCode = "";
 
-test("公開開團：新欄位完整寫入 + 缺額含 seatsTaken", async () => {
-  const { status, body } = await createPublic({
+test("開團改站主專用：未登入 POST /api/party/events → 401", async () => {
+  const res = await fetch(`${base}/api/party/events`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      title: "匿名團",
+      startsAt: FUTURE,
+      venue: "某地",
+      seatsTotal: 6,
+      hostName: "路人",
+    }),
+  });
+  assert.equal(res.status, 401);
+  // 驗證爛資料也先被認證擋下（requireAuth 在驗證之前）
+  const bad = await fetch(`${base}/api/party/events`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title: "" }),
+  });
+  assert.equal(bad.status, 401);
+});
+
+test("站主開團：新欄位完整寫入 + 缺額含 seatsTaken", async () => {
+  const { status, body } = await createOwner({
     type: "larp",
     title: "無盡夏的謊言",
     startsAt: FUTURE,
@@ -135,8 +168,8 @@ test("公開開團：新欄位完整寫入 + 缺額含 seatsTaken", async () => 
   assert.equal(ev.status, "open");
 });
 
-test("公開開團：預設值（type=larp、seatsTaken=0）與 v1 舊欄位名相容", async () => {
-  const { status, body } = await createPublic({
+test("站主開團：預設值（type=larp、seatsTaken=0）與 v1 舊欄位名相容", async () => {
+  const { status, body } = await createOwner({
     title: "舊欄位團",
     startsAt: FUTURE2,
     venue: "某桌遊店",
@@ -153,7 +186,7 @@ test("公開開團：預設值（type=larp、seatsTaken=0）與 v1 舊欄位名�
   assert.equal(body.event.spotsLeft, 8);
 });
 
-test("公開開團驗證：爛資料 400", async () => {
+test("站主開團驗證：爛資料 400", async () => {
   const cases = [
     { title: "", startsAt: FUTURE, venue: "x", seatsTotal: 6, hostName: "驗證一" },
     { title: "x", startsAt: FUTURE, venue: "x", seatsTotal: 6, hostName: "驗證二", type: "party" },
@@ -164,7 +197,7 @@ test("公開開團驗證：爛資料 400", async () => {
     { title: "x", startsAt: "abc", venue: "x", seatsTotal: 6, hostName: "驗證七" },
   ];
   for (const c of cases) {
-    const { status } = await createPublic(c);
+    const { status } = await createOwner(c);
     assert.equal(status, 400, JSON.stringify(c));
   }
 });
@@ -206,7 +239,7 @@ test("/g 頁顯示分類、城市、聯絡備註與新公式人數", async () =>
 
 test("公開首頁：列表、分類/城市篩選、排除過期與已截止、OG 標籤", async () => {
   // 再開一團密室（台中）與一團過期團、一團截止團
-  const esc = await createPublic({
+  const esc = await createOwner({
     type: "escape",
     title: "密室大逃脫",
     startsAt: FUTURE2,
@@ -218,7 +251,7 @@ test("公開首頁：列表、分類/城市篩選、排除過期與已截止、O
   assert.equal(esc.status, 201);
   escapeCode = esc.body.event.code;
 
-  const past = await createPublic({
+  const past = await createOwner({
     title: "過期團",
     startsAt: PAST,
     city: "台北",
@@ -231,7 +264,7 @@ test("公開首頁：列表、分類/城市篩選、排除過期與已截止、O
   const home = await (await fetch(`${base}/party`)).text();
   assert.match(home, /property="og:title" content="不說揪團｜劇本殺、密室揪團"/);
   assert.match(home, /\/og\/default\.png/);
-  assert.match(home, /href="\/party\/new"/);
+  assert.match(home, /href="\/party-admin">主揪開團<\/a>/);
   assert.match(home, /無盡夏的謊言/);
   assert.match(home, /密室大逃脫/);
   assert.doesNotMatch(home, /過期團/);
@@ -257,13 +290,10 @@ test("公開首頁：列表、分類/城市篩選、排除過期與已截止、O
   assert.match(og.headers.get("content-type") ?? "", /image\/png/);
 });
 
-test("開團表單頁 200；原生 form 提交 → 302 導向該團頁面", async () => {
-  const page = await fetch(`${base}/party/new`);
-  assert.equal(page.status, 200);
-  const html = await page.text();
-  assert.match(html, /action="\/api\/party\/events"/);
-  assert.match(html, /name="seatsTaken"/);
-  assert.match(html, /name="needNote"/);
+test("/party/new 改導向管理頁；登入後原生 form 提交 → 302 導向該團頁面", async () => {
+  const page = await fetch(`${base}/party/new`, { redirect: "manual" });
+  assert.equal(page.status, 302);
+  assert.equal(page.headers.get("location"), "/party-admin");
 
   const form = new URLSearchParams({
     type: "escape",
@@ -278,9 +308,18 @@ test("開團表單頁 200；原生 form 提交 → 302 導向該團頁面", asyn
     contactNote: "",
     hostName: "表單主揪",
   });
-  const res = await fetch(`${base}/api/party/events`, {
+  // 未登入的 form 提交同樣被擋
+  const anon = await fetch(`${base}/api/party/events`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: form.toString(),
+    redirect: "manual",
+  });
+  assert.equal(anon.status, 401);
+
+  const res = await fetch(`${base}/api/party/events`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", cookie },
     body: form.toString(),
     redirect: "manual",
   });
@@ -294,44 +333,27 @@ test("開團表單頁 200；原生 form 提交 → 302 導向該團頁面", asyn
   assert.match(evPage, /19:30/);
 });
 
-test("節流：同 IP＋主揪名連開第 4 團 → 429", async () => {
+test("節流已移除：站主同名連開多團不再 429", async () => {
   const mk = (n) =>
-    createPublic({
-      title: `節流測試團${n}`,
+    createOwner({
+      title: `連開測試團${n}`,
       startsAt: FUTURE,
       venue: "某地",
       seatsTotal: 6,
-      hostName: "節流主揪",
+      hostName: "連開主揪",
     });
   assert.equal((await mk(1)).status, 201);
   assert.equal((await mk(2)).status, 201);
   assert.equal((await mk(3)).status, 201);
-  assert.equal((await mk(4)).status, 429);
-  // 換個主揪名不受影響
-  const other = await createPublic({
-    title: "別人的團",
-    startsAt: FUTURE,
-    venue: "某地",
-    seatsTotal: 6,
-    hostName: "另一位主揪",
-  });
-  assert.equal(other.status, 201);
+  assert.equal((await mk(4)).status, 201);
 });
 
-test("管理：未登入刪除 401；登入後可刪除公開開的團，刪後 404", async () => {
+test("管理：未登入刪除 401；登入後可刪除站主開的團，刪後 404", async () => {
   const target = await mod.partyService.getEventByCode(escapeCode);
   assert.ok(target);
 
   const noAuth = await fetch(`${base}/api/party-admin/events/${target.id}`, { method: "DELETE" });
   assert.equal(noAuth.status, 401);
-
-  const login = await fetch(`${base}/api/auth/login`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ password: "test-admin-pw" }),
-  });
-  assert.equal(login.status, 200);
-  cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
 
   const del = await fetch(`${base}/api/party-admin/events/${target.id}`, {
     method: "DELETE",
