@@ -282,7 +282,7 @@ test("顯示面：/g 頁與 /party 列表用新組字、徽章、指定角色", 
   const home = await (await fetch(`${base}/party`)).text();
   assert.match(home, /阿爾戈斯遺忘循環/);
   assert.match(home, /缺 2 女・1 男・可反串/);
-  assert.match(home, /新手可/);
+  assert.match(home, /現在缺人的團/);
 });
 
 test("管理頁 HTML：點選式開團 UI 關鍵元素齊全", async () => {

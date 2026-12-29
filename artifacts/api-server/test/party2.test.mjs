@@ -237,7 +237,7 @@ test("/g 頁顯示分類、城市、聯絡備註與新公式人數", async () =>
   assert.match(html, /主揪先卡位 3 人/);
 });
 
-test("公開首頁：列表、分類/城市篩選、排除過期與已截止、OG 標籤", async () => {
+test("公開首頁（v9 照 que1go 結構）：標語、缺人團清單、翻翻劇本、縣市/類型/店家區、排除過期、OG 標籤", async () => {
   // 再開一團密室（台中）與一團過期團、一團截止團
   const esc = await createOwner({
     type: "escape",
@@ -262,26 +262,24 @@ test("公開首頁：列表、分類/城市篩選、排除過期與已截止、O
   assert.equal(past.status, 201);
 
   const home = await (await fetch(`${base}/party`)).text();
-  assert.match(home, /property="og:title" content="不說揪團｜劇本殺、密室揪團"/);
+  assert.match(home, /property="og:title" content="不說揪團｜台灣劇本殺揪團、密室揪團"/);
   assert.match(home, /\/og\/default\.png/);
   assert.match(home, /href="\/party-admin">主揪開團<\/a>/);
+  assert.match(home, /這個劇本，還缺你一角/);
+  assert.match(home, /現在缺人的團/);
   assert.match(home, /無盡夏的謊言/);
   assert.match(home, /密室大逃脫/);
   assert.doesNotMatch(home, /過期團/);
+  assert.match(home, /翻翻劇本/);
+  assert.match(home, /各縣市劇本殺揪團/);
+  assert.match(home, /劇本類型/);
+  assert.match(home, /各縣市劇本殺店家/);
 
-  const onlyEscape = await (await fetch(`${base}/party?type=escape`)).text();
-  assert.match(onlyEscape, /密室大逃脫/);
-  assert.doesNotMatch(onlyEscape, /無盡夏的謊言/);
-
-  const onlyLarp = await (await fetch(`${base}/party?type=larp`)).text();
-  assert.match(onlyLarp, /無盡夏的謊言/);
-  assert.doesNotMatch(onlyLarp, /密室大逃脫/);
-
-  const taichung = await (await fetch(`${base}/party?city=${encodeURIComponent("台中")}`)).text();
+  // v9：分類/城市改走專屬頁（que1go /groups/:city），首頁不再吃 query 篩選
+  const taichung = await (await fetch(`${base}/groups/${encodeURIComponent("台中")}`)).text();
   assert.match(taichung, /密室大逃脫/);
   assert.doesNotMatch(taichung, /無盡夏的謊言/);
-
-  const taipei = await (await fetch(`${base}/party?city=${encodeURIComponent("台北")}`)).text();
+  const taipei = await (await fetch(`${base}/groups/${encodeURIComponent("台北")}`)).text();
   assert.match(taipei, /無盡夏的謊言/);
   assert.doesNotMatch(taipei, /密室大逃脫/);
 

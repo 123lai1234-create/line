@@ -353,3 +353,28 @@ test("劇本專屬頁 /s：規格列＋簡介＋哪裡玩得到＋缺人團；�
   assert.match(list, /翻翻劇本/);
   assert.match(list, new RegExp(`/s/${sc.id}`));
 });
+
+test("照 que1go 結構：城市頁/類型頁/店家列表/店家頁", async () => {
+  const sc = await partyService.createScript({
+    name: "城市測試本", players: 6, genres: "情感・推理", kind: "larp", city: "台北",
+    studio: "城市店", source: "", coverUrl: "", coverFile: "",
+    durationText: "約 4 小時", male: 3, female: 3, intro: "測試簡介。",
+  });
+  const v = await partyService.createVenue({ name: "城市店", city: "台北", kind: "larp", district: "大安區", address: "台北市大安區測試路1號", source: "" });
+  await makeEvent({ title: "城市測試本", venue: "城市店" });
+  const groups = await (await realFetch(`${base}/groups/${encodeURIComponent("台北")}`)).text();
+  assert.match(groups, /台北劇本殺揪團/);
+  assert.match(groups, /城市測試本/);
+  assert.match(groups, /台北市大安區測試路1號/);
+  const genre = await (await realFetch(`${base}/scripts/${encodeURIComponent("情感")}`)).text();
+  assert.match(genre, /情感劇本殺/);
+  assert.match(genre, /《城市測試本》6 人本/);
+  const stores = await (await realFetch(`${base}/stores/${encodeURIComponent("台北")}`)).text();
+  assert.match(stores, /城市店/);
+  assert.match(stores, /台北市大安區測試路1號/);
+  const store = await (await realFetch(`${base}/store/${v.id}`)).text();
+  assert.match(store, /城市店/);
+  assert.match(store, /1 本劇本/);
+  assert.match(store, new RegExp(`/s/${sc.id}`));
+  assert.equal((await realFetch(`${base}/store/nope`)).status, 404);
+});

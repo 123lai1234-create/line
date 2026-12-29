@@ -220,7 +220,7 @@ test("場地篩選與 CRUD（reset 後自建資料）", async () => {
   assert.equal(delAgain.status, 404);
 });
 
-test("開團帶 coverUrl：/g 與 /party 顯示封面；無封面不顯示", async () => {
+test("開團帶 coverUrl：/g 顯示封面、/party 清單列出該團（v9 清單式無封面圖）；無封面不顯示", async () => {
   const withCover = await adminJson("/api/party-admin/events", {
     method: "POST",
     body: JSON.stringify({
@@ -238,7 +238,8 @@ test("開團帶 coverUrl：/g 與 /party 顯示封面；無封面不顯示", asy
   assert.match(g, /onerror="this\.remove\(\)"/);
 
   const home = await (await fetch(`${base}/party`)).text();
-  assert.match(home, /<img class="card-cover" src="https:\/\/example\.com\/a\.png"/);
+  assert.match(home, new RegExp(`href="/g/${ev1.code}"`));
+  assert.match(home, /測試劇本甲/);
 
   const noCover = await adminJson("/api/party-admin/events", {
     method: "POST",
