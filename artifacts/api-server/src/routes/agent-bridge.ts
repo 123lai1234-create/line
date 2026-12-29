@@ -168,6 +168,20 @@ router.get("/agent-bridge/media/:id", async (req, res) => {
     res.status(404).json({ error: "media not found" });
     return;
   }
+  // 人用瀏覽器點開(例如版主在 LINE 裡點任務訊息的連結):Content-Disposition:
+  // attachment 會讓 LINE 內建瀏覽器只剩白畫面(2026-12-30 版主實測「啥都
+  // 沒有」)。Accept 帶 text/html 且沒指定 raw=1 時,回一個簡單播放頁,媒體
+  // 本體走同網址 &raw=1;智能體用腳本抓(Accept 非 html)照舊直接拿檔案。
+  const wantsHtml = req.query.raw !== "1" && (req.headers.accept ?? "").includes("text/html");
+  if (wantsHtml) {
+    const rawUrl = `/api/agent-bridge/media/${encodeURIComponent(req.params.id)}?t=${encodeURIComponent(t)}&raw=1`;
+    const mediaTag = file.kind === "video"
+      ? `<video controls playsinline src="${rawUrl}" style="max-width:100%;width:100%"></video>`
+      : `<img src="${rawUrl}" alt="LINE 媒體" style="max-width:100%;width:100%">`;
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.send(`<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LINE 媒體檔案</title></head><body style="margin:0;padding:16px;font-family:system-ui,sans-serif;background:#111;color:#eee"><p style="margin:0 0 12px">這是你在 LINE 傳的${file.kind === "video" ? "影片" : "照片"}（${Math.max(1, Math.round(file.bytes.length / 1024))} KB），給桌機智能體處理用的檔案。</p>${mediaTag}<p style="margin:12px 0 0"><a href="${rawUrl}" style="color:#6cf">下載原檔</a></p></body></html>`);
+    return;
+  }
   const ext = file.kind === "video" ? "mp4" : "jpg";
   res.setHeader("Content-Type", file.contentType);
   res.setHeader("Content-Disposition", `attachment; filename="line-media-${req.params.id.slice(0, 8)}.${ext}"`);
