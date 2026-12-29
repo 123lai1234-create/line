@@ -10,6 +10,7 @@ import {
   claimProgressPush,
   getAgentTask,
   formatAgentTaskStatus,
+  filterAgentResultText,
   agentBridgeQueueStats,
   type AgentTask,
 } from "../lib/services/agent-bridge";
@@ -60,7 +61,10 @@ function publicTask(task: AgentTask): { id: string; text: string; source: string
 function formatResultMessage(task: AgentTask): string {
   const head = task.resultOk ? "🤖 桌機智能體回報" : "🤖 桌機智能體回報（任務失敗）";
   const cmd = task.text.length > 80 ? `${task.text.slice(0, 80)}…` : task.text;
-  const body = `${head}\n指令：${cmd}\n結果：${task.resultText ?? ""}`;
+  // 結果先過硬過濾(services 的 filterAgentResultText):client 回報的
+  // 是 nanobot 完整逐字稿,直接推播會把工具行與英文思考整段送到
+  // 版主眼前(2026-12-29 兩度被回報看不懂)。存檔的原文不動。
+  const body = `${head}\n指令：${cmd}\n結果：${filterAgentResultText(task.resultText)}`;
   return body.length > RESULT_PUSH_LIMIT ? `${body.slice(0, RESULT_PUSH_LIMIT)}…` : body;
 }
 

@@ -693,6 +693,117 @@ export function parseAgentTaskListQuery(raw: string): boolean {
   return /任務清單|任務列表|列出任務|有哪些任務|跑了哪些|哪些任務|做過哪些|任務總覽/.test(text);
 }
 
+// ────────────────────────────────────────────────────────────────────
+// 結果硬過濾(2026-12-29):桌機 client 回報的是 nanobot 的完整輸出,
+// 裡面混著 ↳ 工具呼叫行與英文思考段落,後端原樣推播時使用者兩度
+// 回報看不懂、文不對題。人設守則已要求智能體只回中文結論,但那靠
+// 模型自律;這支是程式層的硬過濾,雙保險:凡是要送到使用者眼前的
+// 結果文字(完成推播、失敗原因、清單摘要)都先過這支,只留最後的
+// 中文結論段。存檔(submitAgentTaskResult)保留原文不動,查案用。
+// ────────────────────────────────────────────────────────────────────
+
+/** 過濾後沒有實質結論時的固定誠實句(不准拿逐字稿回填充數)。 */
+export const AGENT_RESULT_NO_CONCLUSION = "任務結束，但智能體沒有留下結論，原始輸出已過濾。";
+
+const MAX_FILTERED_RESULT_CHARS = 1_500; // 結論段保留上限,超過截斷並加註
+
+function hasCjk(s: string): boolean {
+  return /[\u3400-\u9fff\uf900-\ufaff]/.test(s);
+}
+
+/** 招牌行(品牌字樣)或純符號/分隔線——不是內容,比照 briefLine 的跳過規則。 */
+function isBrandOrSymbolLine(line: string): boolean {
+  if (/^[\s\p{Extended_Pictographic}\p{So}·.。…\-=*_~#>|]+$/u.test(line)) return true;
+  if (/nanobot/i.test(line) && line.length < 30) return true;
+  return false;
+}
+
+/**
+ * 工具回音行:↳ 開頭的步驟行,或「工具名 + URL/引號查詢」形狀的
+ * 回音(如 search "https://…" plugin list)。一般中文結論不會長這樣。
+ */
+function isToolEchoLine(line: string): boolean {
+  if (line.startsWith("↳")) return true;
+  if (
+    /^(search|fetch|web_search|web_fetch|read_file|write_file|list_dir|exec|shell)\b/i.test(line) &&
+    /(https?:\/\/|["“「『])/.test(line)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** 英文思考段落的開頭詞(「Okay, so the user wants me to…」那類)。 */
+const EN_THINKING_HEAD_RE =
+  /^(okay|ok|so|hmm|well|let me|let's|i'll|i will|i need|i should|first|next|then|now|the user|it seems|looks like|wait|since|but)\b/i;
+
+/**
+ * 把智能體原始輸出過濾成「只剩結論」:砍工具回音行、招牌/符號行、
+ * 英文思考段落,只保留尾巴連續的中文段落(= 結論段)。全文找不到
+ * 中文結論時,最後一段若是短英文且不像思考過程就勉強採用;再
+ * 不行回固定誠實句。純函式,測試直接打這支。
+ */
+export function filterAgentResultText(raw: string | undefined): string {
+  // 逐行清:※ 是 nanobot 逐字稿的段落符號(思考/回覆都掛),不是內容;
+  // 每個 ※ 段落自成一段(逐字稿常整段沒有空白行,不強制分段的話
+  // 英文思考會跟中文結論黏成同一段、整段被當結論留下)。
+  const cleaned: string[] = [];
+  for (const rawLine of (raw ?? "").split("\n")) {
+    let line = rawLine.trim();
+    const isSegment = line.startsWith("※");
+    if (isSegment) line = line.slice(1).trim();
+    if (!line) {
+      cleaned.push("");
+      continue;
+    }
+    if (isToolEchoLine(line) || isBrandOrSymbolLine(line)) continue;
+    if (isSegment && cleaned.length && cleaned[cleaned.length - 1] !== "") cleaned.push("");
+    cleaned.push(line);
+  }
+  // 段落切分(空白行分隔)。
+  const paras: string[] = [];
+  let cur: string[] = [];
+  for (const line of cleaned) {
+    if (line === "") {
+      if (cur.length) {
+        paras.push(cur.join("\n"));
+        cur = [];
+      }
+    } else {
+      cur.push(line);
+    }
+  }
+  if (cur.length) paras.push(cur.join("\n"));
+
+  // 從尾巴往前收連續的中文段落:遇到英文段落就停,那之前都是過程。
+  const tail: string[] = [];
+  for (let i = paras.length - 1; i >= 0; i--) {
+    if (!hasCjk(paras[i])) break;
+    tail.unshift(paras[i]);
+  }
+  // 結論段的第一段若混著開頭的英文行(沒 ※ 標記黏在一起的情況),
+  // 把開頭連續的無中文行削掉,只留中文部分。
+  if (tail.length) {
+    const firstLines = tail[0].split("\n");
+    let cut = 0;
+    while (cut < firstLines.length - 1 && !hasCjk(firstLines[cut])) cut++;
+    if (cut > 0) tail[0] = firstLines.slice(cut).join("\n");
+  }
+  let conclusion = tail.join("\n\n");
+  if (!conclusion) {
+    // 全文沒有中文段落:最後一段短英文、不像思考,才當結論收下。
+    const last = paras[paras.length - 1] ?? "";
+    if (last && last.length <= 200 && !EN_THINKING_HEAD_RE.test(last) && !/wants me to/i.test(last)) {
+      conclusion = last;
+    }
+  }
+  if (!conclusion) return AGENT_RESULT_NO_CONCLUSION;
+  if (conclusion.length > MAX_FILTERED_RESULT_CHARS) {
+    conclusion = `${conclusion.slice(0, MAX_FILTERED_RESULT_CHARS)}…（結論過長，以下省略）`;
+  }
+  return conclusion;
+}
+
 /**
  * 從智能體回覆本文抓第一句「有內容的」話當摘要。
  * 回覆開頭常有招牌行(如「🐈 nanobot」)或符號分隔線,直接取第一行
@@ -751,12 +862,13 @@ export function formatAgentTaskList(list: AgentTask[], now = Date.now()): string
     } else if (t.status === "done") {
       const dur = t.finishedAt && t.claimedAt ? `,耗時 ${fmtElapsed(t.finishedAt - t.claimedAt)}` : "";
       lines.push(`✅ ${head}（已完成${dur}）`);
-      // 情況說明:結果第一句有內容的話(跳過招牌行),方便對照是哪件的結果。
-      const brief = briefLine(t.resultText);
+      // 情況說明:結果先過硬過濾(只剩結論)再取第一句,不要讓逐字稿
+      // 的工具行/英文思考冒充摘要。
+      const brief = briefLine(t.resultText ? filterAgentResultText(t.resultText) : undefined);
       if (brief) lines.push(`　└ 結果：${brief.slice(0, 40)}`);
     } else if (t.status === "failed") {
       lines.push(`❌ ${head}（執行失敗）`);
-      const brief = briefLine(t.resultText);
+      const brief = briefLine(t.resultText ? filterAgentResultText(t.resultText) : undefined);
       if (brief) lines.push(`　└ 原因：${brief.slice(0, 40)}`);
     } else {
       lines.push(`⌛ ${head}（逾時未被領取）`);
@@ -868,7 +980,9 @@ export function formatAgentTaskStatus(task: AgentTask, now = Date.now()): string
     lines.push(`狀態：已完成 ✅（${task.finishedAt ? fmtTimeTaipei(task.finishedAt) : ""} 完成，結果已經另外傳給你了）`);
   } else if (task.status === "failed") {
     lines.push(`狀態：執行失敗 ❌（${task.finishedAt ? fmtTimeTaipei(task.finishedAt) : ""}）`);
-    if (task.resultText) lines.push(`失敗原因：${task.resultText.slice(0, 200)}`);
+    // 失敗原因同樣先過硬過濾:原始輸出常整段是逐字稿,直接截 200 字
+    // 只會把英文思考送到使用者眼前。
+    if (task.resultText) lines.push(`失敗原因：${filterAgentResultText(task.resultText).slice(0, 200)}`);
   } else {
     lines.push("狀態：逾時未被領取（桌機可能沒開或橋沒在跑），請重新交辦一次。");
   }

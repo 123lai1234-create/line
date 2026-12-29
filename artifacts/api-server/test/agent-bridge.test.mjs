@@ -198,6 +198,72 @@ test("result 回報 → push 給版主;重複回報 → 404", async () => {
   assert.equal(again.status, 404);
 });
 
+test("結果硬過濾:逐字稿+英文思考+中文結論 → 只剩結論", async () => {
+  const { filterAgentResultText } = mod;
+  // 模仿 nanobot 逐字稿:招牌行、↳ 工具回音、英文思考(※ 段落)、
+  // 最後一段中文結論。
+  const transcript = [
+    "🐈 nanobot",
+    '↳ search "https://example.com/" plugin list',
+    '↳ search "https://example.com/" plugin list',
+    '↳ search "https://example.com/" FabFilter',
+    "※ Okay, so the user wants me to help them find plugins listed on that site and then store them.",
+    "※ But every time I try to use web_search, it's giving me errors about repeated external lookups.",
+    "※ Let me try fetching the page directly to get the content.",
+    '↳ fetch https://example.com/',
+    "※ 找到了，共 3 個插件，已經下載好並存到桌面的 Plugins 資料夾。",
+  ].join("\n");
+  const out = filterAgentResultText(transcript);
+  assert.equal(out, "找到了，共 3 個插件，已經下載好並存到桌面的 Plugins 資料夾。");
+  assert.doesNotMatch(out, /search|fetch|Okay|Let me|nanobot/);
+});
+
+test("結果硬過濾:全是逐字稿、沒有結論 → 換成固定誠實句", async () => {
+  const { filterAgentResultText, AGENT_RESULT_NO_CONCLUSION } = mod;
+  // 模仿失敗的那份回報:搜尋打轉、英文思考寫到一半就結束,沒有結論。
+  const junk = [
+    "🐈 nanobot",
+    '↳ search "https://example.com/" plugin list',
+    '↳ search "https://example.com/" plugin list',
+    "※ Okay, so the user wants me to help them find plugins listed on https://example.com/",
+    "※ The search results aren't coming through properly.",
+    "※ Hmm, maybe the web_search tool isn't able to fetch the page correctly.",
+  ].join("\n");
+  assert.equal(filterAgentResultText(junk), AGENT_RESULT_NO_CONCLUSION);
+  assert.equal(filterAgentResultText(""), AGENT_RESULT_NO_CONCLUSION);
+  assert.equal(filterAgentResultText(undefined), AGENT_RESULT_NO_CONCLUSION);
+});
+
+test("結果硬過濾:乾淨中文原樣通過;過長結論截斷加註", async () => {
+  const { filterAgentResultText } = mod;
+  assert.equal(filterAgentResultText("做好了，檔案存在桌面"), "做好了，檔案存在桌面");
+  const long = "結論".repeat(900); // 1800 字 > 1500 上限
+  const out = filterAgentResultText(long);
+  assert.ok(out.length < long.length);
+  assert.match(out, /以下省略/);
+});
+
+test("result 回報逐字稿 → push 只剩結論(端到端)", async () => {
+  resetAgentBridgeState();
+  pushCalls.length = 0;
+  await routeMessage("桌機：幫我找插件清單", CTX, OWNER);
+  const pollRes = await post("/api/agent-bridge/poll", { waitMs: 0 }, KEY);
+  const { task } = await pollRes.json();
+  assert.ok(task);
+
+  const transcript = [
+    '↳ search "https://example.com/" plugin list',
+    "※ Okay, so the user wants me to find the plugin list first.",
+    "※ 清單抓到了，一共 5 項，已經整理成檔案放在桌面。",
+  ].join("\n");
+  const res = await post("/api/agent-bridge/result", { taskId: task.id, ok: true, text: transcript }, KEY);
+  assert.equal(res.status, 200);
+  assert.equal(pushCalls.length, 1);
+  const pushedText = pushCalls[0].body.messages[0].text;
+  assert.match(pushedText, /清單抓到了，一共 5 項/);
+  assert.doesNotMatch(pushedText, /↳|Okay, so the user/);
+});
+
 test("result 驗證:不存在的 taskId → 404;缺 text → 400;沒密鑰 → 401", async () => {
   resetAgentBridgeState();
   assert.equal((await post("/api/agent-bridge/result", { taskId: "nope", ok: true, text: "x" }, KEY)).status, 404);
