@@ -19,6 +19,7 @@ import { build } from "esbuild";
 
 process.env.NODE_ENV = "production"; // 讓 lib/logger 不要啟 pino-pretty transport
 process.env.OWNER_LINE_USER_ID = "U_OWNER_TEST";
+process.env.PARTY_LIFF_ID = "2013488028-YjRzqzN3"; // v15:站主審核深連結組 LIFF URL 用
 process.env.LINE_CHANNEL_ACCESS_TOKEN = ["test", "token"].join("-");
 delete process.env.DATABASE_URL;
 delete process.env.PUBLIC_URL; // /g 連結退回正式網域預設值
@@ -160,7 +161,7 @@ test("postback s=party(無 act)回到揪團列表", async () => {
 });
 
 test("申請（v14）:送出申請回「申請中」,狀態 pending 不佔位,並 push 通知站主", async () => {
-  const ev = await makeEvent();
+  const ev = await makeEvent({ coverUrl: "https://example.com/cover.jpg" });
   const msgs = await routePostback(`s=party&act=join&code=${ev.code}`, CTX, AMIN);
   const text = textOf(msgs);
   assert.match(text, /申請已送出/);
@@ -173,12 +174,25 @@ test("申請（v14）:送出申請回「申請中」,狀態 pending 不佔位,�
   assert.equal(after.joins[0].status, "pending");
   assert.equal(after.headcount, 3);
   assert.equal(after.spotsLeft, 3);
-  // 站主通知:一則 push、申請制文案(帶申請者名字與目前人數)
+  // 站主通知:一則 push,內含 Flex 卡 + 純文字版兩則訊息(v15)
   assert.equal(pushCalls.length, 1);
   assert.equal(pushCalls[0].to, OWNER);
+  assert.equal(pushCalls[0].messages.length, 2);
+  const [flexMsg, textMsg] = pushCalls[0].messages;
+  // 第一則 Flex:altText 含團名+申請者名,卡片含封面 hero 與 LIFF 審核連結
+  assert.equal(flexMsg.type, "flex");
+  assert.match(flexMsg.altText, /《無盡夏的謊言》收到新申請：阿明/);
+  const bubbleJson = JSON.stringify(flexMsg.contents);
+  assert.match(bubbleJson, /https:\/\/example\.com\/cover\.jpg/);
+  assert.match(bubbleJson, /申請者：阿明/);
+  const reviewBtn = flexMsg.contents.footer.contents[0];
+  assert.equal(reviewBtn.action.type, "uri");
+  assert.equal(reviewBtn.action.label, "審核申請");
+  assert.equal(reviewBtn.action.uri, `https://liff.line.me/2013488028-YjRzqzN3/g/${ev.code}`);
+  // 第二則純文字版:完整資訊 + 審核連結
   assert.equal(
-    pushCalls[0].messages[0].text,
-    "《無盡夏的謊言》收到新申請：阿明\n目前 3/6 人，還缺 3 人（另有 1 人申請中）——到團頁或管理頁按「收」審核",
+    textMsg.text,
+    `《無盡夏的謊言》收到新申請：阿明\n目前 3/6 人，還缺 3 人（另有 1 人申請中）——到團頁或管理頁按「收」審核\n審核連結：https://liff.line.me/2013488028-YjRzqzN3/g/${ev.code}`,
   );
 });
 
