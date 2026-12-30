@@ -152,7 +152,8 @@ async function apply(code, uid, name, extra = {}) {
   const res = await realFetch(`${base}/g/${code}/join`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ lineUserId: uid, displayName: name, ...extra }),
+    // v22：聯絡方式改必填，helper 預設帶一個（個別案例可覆寫）
+    body: JSON.stringify({ lineUserId: uid, displayName: name, contact: "line:test", ...extra }),
   });
   return { status: res.status, body: await res.json().catch(() => ({})) };
 }

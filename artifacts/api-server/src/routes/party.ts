@@ -56,6 +56,7 @@ import {
   notifyWaitlistSpotAvailable,
 } from "../lib/services/party-bot";
 import { SESSION_COOKIE_NAME, SESSION_MAX_AGE_MS, createSessionToken, isValidSessionToken } from "../lib/auth";
+import { verifyLiffIdToken } from "../lib/services/liff-auth";
 import { loadDefaultPng, renderOgPng } from "../lib/services/party-og";
 import { PARTY_PLAYED_META, PARTY_PLAYED_UNMATCHED } from "../lib/services/party-played-data";
 
@@ -66,7 +67,7 @@ import { PARTY_PLAYED_META, PARTY_PLAYED_UNMATCHED } from "../lib/services/party
 //   GET  /g/:code           公開活動頁（SSR HTML + OG 標籤，給 LINE 預覽）
 //   GET  /og/:code.png      OG 海報圖（SVG→PNG 即時生成）
 //   GET  /og/default.png    站台預設海報（首頁 OG 圖用）
-//   POST /g/:code/join      加入（LIFF 傳 lineUserId + displayName）
+//   POST /g/:code/join      加入（v22：LIFF idToken 後端驗證，強制登入）
 //   GET  /g/:code/status    查某 userId 是否已加入（頁面按鈕狀態用）
 //   GET  /party-admin       主揪管理頁（資料走 /api/party-admin/*，
 //                           認證沿用既有 admin session）
@@ -245,13 +246,14 @@ function renderEventPage(
     ${ev.roleNote ? `<p class="subnote"><span class="role">指定角色：${escapeHtml(ev.roleNote)}</span></p>` : ""}
     <div class="da" id="applyBox">
       ${closed ? "" : `<div id="applyForm" class="joinbox">
-        <label for="fContact">聯絡方式（團主確認後找得到你）</label>
-        <input id="fContact" type="text" maxlength="100" placeholder="例：LINE ID 或電話" autocomplete="off">
+        <label for="fContact">聯絡方式（必填）</label>
+        <input id="fContact" type="text" maxlength="100" placeholder="填你的 LINE ID，主揪確認後加你好友" autocomplete="off">
         <label for="fNote">備註（選填）</label>
         <input id="fNote" type="text" maxlength="200" placeholder="例：我只有一個人" autocomplete="off">
         ${needSum > 0 && joinable ? `<label>申請身分</label><div class="seg" id="segRow"><button type="button" data-seg="male" aria-pressed="false">男生</button><button type="button" data-seg="female" aria-pressed="false">女生</button><button type="button" data-seg="any" aria-pressed="false">男女不限</button></div>` : ""}
       </div>`}
       <button class="bt pink" id="joinBtn" ${joinable || waitlistMode ? "" : "disabled"}>${joinable ? "我要加入" : waitlistMode ? "我要候補" : escapeHtml(statusLabel(ev))}</button>
+      <a class="bt pink" id="groupBtn" href="#" target="_blank" rel="noopener" hidden style="margin-top:10px">加入 LINE 群組</a>
       <p class="joinmsg" id="joinHint"></p>
     </div>
   </div>
@@ -544,6 +546,7 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   var ownerMode = null; // "admin" | "liff"
   var myUid = "";
   var profile = null;
+  var idToken = ""; // v22：LIFF ID token，join 送出時帶給後端驗章
   function segLabel(seg) {
     if (seg === "male") return "男";
     if (seg === "female") return "女";
@@ -580,7 +583,12 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
       acts = "<span class='acts'><button type='button' class='danger' data-act='remove'>移除</button></span>";
     }
     var seg = segLabel(j.segment);
-    row.innerHTML = "<span class='av' aria-hidden='true'>" + esc((j.displayName || "？").slice(0, 1)) + "</span>"
+    // v22：有 LINE 頭像用頭像圖（主揪一眼認人），沒有退回名字首字圓圈。
+    var avHtml = j.pictureUrl
+      ? "<img class='av' src='" + esc(j.pictureUrl) + "' alt='' loading='lazy'>"
+      : "<span class='av' aria-hidden='true'>" + esc((j.displayName || "？").slice(0, 1)) + "</span>";
+    row.dataset.joinId = j.id;
+    row.innerHTML = avHtml
       + "<span><b>" + esc(j.displayName) + "</b>" + (seg ? " <span class='segt'>" + esc(seg) + "</span>" : "")
       + contactLine(j)
       + (j.note ? "<small class='notel'>" + esc(j.note) + "</small>" : "")
@@ -652,6 +660,24 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
       });
       box.appendChild(ul3);
     }
+    applyFocus();
+  }
+  // v22：通知卡深連結帶 ?focus=<joinId>——名單渲染後把該筆捲進
+  // 畫面並高亮（LIFF 子路徑與一般 query string 兩種形式都吃）。
+  function applyFocus() {
+    var focusId = "";
+    try {
+      focusId = new URLSearchParams(location.search).get("focus") || "";
+      if (!focusId && location.pathname.indexOf("focus=") > 0) {
+        focusId = decodeURIComponent(location.pathname.split("focus=")[1].split("/")[0].split("&")[0]);
+      }
+    } catch (e) { /* 參數壞掉就靜默不聚焦 */ }
+    if (!focusId) return;
+    var row = document.querySelector("[data-join-id='" + CSS.escape(focusId) + "']");
+    if (row) {
+      row.classList.add("focus");
+      row.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
   }
   function review(joinId, act, btnEl) {
     btnEl.disabled = true;
@@ -717,12 +743,17 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   function hideForm() {
     var f = document.getElementById("applyForm"); if (f) f.style.display = "none";
   }
-  function setJoined() {
+  // v22：已被接受且團有群組連結 → 顯示「加入 LINE 群組」按鈕。
+  function setJoined(groupUrl) {
     if (btn) { btn.disabled = true; btn.classList.add("joined"); btn.textContent = "已加入 ✓"; }
     setBarDone("已加入 ✓");
     hideForm();
     hint.className = "joinmsg okm";
     hint.textContent = "你已經在名單上了，到時見！";
+    if (groupUrl) {
+      var gb = document.getElementById("groupBtn");
+      if (gb) { gb.href = groupUrl; gb.hidden = false; }
+    }
   }
   function setPending() {
     if (btn) { btn.disabled = true; btn.classList.add("pending"); btn.textContent = "申請中，等團主確認"; }
@@ -794,11 +825,16 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     if (!liff.isLoggedIn()) {
       hint.textContent = "點下方按鈕用 LINE 登入後即可" + (cfg.waitlistMode ? "候補" : "申請") + "。";
       btn.addEventListener("click", function () { liff.login(); });
+      // v22：底部列的「我要加入／我要候補」也要先登入（強制登入）。
+      if (barBtn && barBtn.getAttribute("data-mode") === "apply") {
+        barBtn.addEventListener("click", function () { liff.login(); });
+      }
       return;
     }
     return liff.getProfile().then(function (p) {
       profile = p;
       myUid = p.userId;
+      try { idToken = liff.getIDToken() || ""; } catch (e) { idToken = ""; }
       return fetch("/g/" + cfg.code + "/status?uid=" + encodeURIComponent(p.userId))
         .then(function (r) { return r.json(); })
         .then(function (s) {
@@ -817,7 +853,7 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
             }
             loadOwnerLiff();
           } else if (s.myStatus === "accepted" || s.joined) {
-            setJoined();
+            setJoined(s.groupUrl);
           } else if (s.myStatus === "pending") {
             setPending();
           } else if (s.myStatus === "waitlist") {
@@ -849,13 +885,13 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     fetch("/g/" + cfg.code + "/join", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ lineUserId: profile.userId, displayName: profile.displayName, contact: contact, note: note, segment: seg, waitlist: cfg.waitlistMode })
+      body: JSON.stringify({ lineUserId: profile.userId, displayName: profile.displayName, pictureUrl: profile.pictureUrl || "", idToken: idToken || undefined, contact: contact, note: note, segment: seg, waitlist: cfg.waitlistMode })
     }).then(function (r) {
       return r.json().then(function (body) { return { status: r.status, body: body }; });
     }).then(function (res) {
       if (res.status === 200) {
         if (res.body && res.body.status === "waitlist") setWaitlisted();
-        else if (res.body && res.body.already && res.body.status === "accepted") setJoined();
+        else if (res.body && res.body.already && res.body.status === "accepted") setJoined(res.body.groupUrl);
         else setPending();
       } else if (res.status === 409) {
         hint.className = "joinmsg err";
@@ -891,6 +927,7 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
 <style>
 #joinBtn.joined{background:var(--ok)}
 #joinBtn.pending{background:#a86e00}
+#groupBtn[hidden]{display:none}
 .seg button.on{background:var(--dark);color:#fff;border-color:var(--dark)}
 #toast{position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--dark);color:#fff;padding:10px 18px;border-radius:99px;font-size:14px;z-index:80;box-shadow:0 8px 24px rgba(0,0,0,.3)}
 .gp{background:#fff}
@@ -2028,6 +2065,8 @@ router.get("/g/:code/status", async (req, res) => {
     // v14：joined 只認已被收（accepted）；申請中另看 myStatus。
     joined: mine?.status === "accepted",
     myStatus: mine ? mine.status : "none",
+    // v22：群組邀請連結只給已被接受的人（其他人拿不到，不外洩）。
+    groupUrl: mine?.status === "accepted" ? (ev.groupUrl ?? "") : "",
     isOwner: Boolean(uid && process.env.OWNER_LINE_USER_ID && uid === process.env.OWNER_LINE_USER_ID),
     count: acceptedCount,
     headcount: ev.headcount,
@@ -2039,9 +2078,37 @@ router.get("/g/:code/status", async (req, res) => {
   });
 });
 
+/**
+ * v22：申請/候補改強制 LINE 登入——後端驗 LIFF idToken 才認身分：
+ *   - 有 idToken → 向 LINE 官方端點驗章（liff-auth），身分（userId／
+ *     顯示名／頭像）以 token 為準，前端自報值不算數；驗不過 401。
+ *   - 沒 idToken → 只有既有 admin session（站主瀏覽器）放行用 body
+ *     身分；其餘在已設定 PARTY_LIFF_ID 的正式環境一律 401。
+ *     （PARTY_LIFF_ID 未設定的本機/測試環境維持舊信任模型，相容既有
+ *     測試與無 LIFF 的部署。）
+ * bot 聊天申請走 webhook userId（LINE 伺服器事件），不經此端點。
+ */
 router.post("/g/:code/join", async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
-  const parsed = validateJoinInput(body);
+  const idToken = typeof body.idToken === "string" ? body.idToken.trim() : "";
+  let raw: Record<string, unknown> = body;
+  if (idToken) {
+    const identity = await verifyLiffIdToken(idToken);
+    if (!identity) {
+      res.status(401).json({ error: "LINE 登入驗證失敗，請在 LINE 裡重新開啟此頁再試一次" });
+      return;
+    }
+    raw = {
+      ...body,
+      lineUserId: identity.lineUserId,
+      displayName: identity.displayName,
+      pictureUrl: identity.pictureUrl,
+    };
+  } else if ((process.env.PARTY_LIFF_ID ?? "").trim() && !isOwnerRequest(req)) {
+    res.status(401).json({ error: "請先用 LINE 登入後再申請" });
+    return;
+  }
+  const parsed = validateJoinInput(raw);
   if (!parsed.ok) {
     res.status(400).json({ error: parsed.error });
     return;
@@ -2065,14 +2132,19 @@ router.post("/g/:code/join", async (req, res) => {
     return;
   }
   // v14：申請成功（pending）→ 通知團主審核（通知在 party-bot，失敗不擋）。
+  // v22：候補成功（waitlisted）比照通知（候補版 Flex 卡＋focus 連結）。
   if (result.kind === "joined") {
     await notifyOwnerOfApplication(result.event, result.join);
+  } else if (result.kind === "waitlisted") {
+    await notifyOwnerOfApplication(result.event, result.join, "waitlist");
   }
   res.json({
     ok: true,
     already: result.kind === "already",
     status: result.kind === "waitlisted" ? "waitlist" : result.join.status,
     join: result.join,
+    // v22：已被接受的人才回群組連結（同 status 端點的揭露規則）。
+    groupUrl: result.join.status === "accepted" ? (result.event.groupUrl ?? "") : "",
     count: result.event.joins.filter((j) => j.status === "accepted").length,
     spotsLeft: result.event.spotsLeft,
   });
@@ -2366,6 +2438,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       <label>指定角色（可以不填）</label><input id="fRole" placeholder="例：想玩醫生角">
       <label>每人費用（元，0 = 免費）</label><input id="fFee" type="number" min="0" value="0">
       <label>主揪補貼（可以不填，例：500 或 每人補貼 500）</label><input id="fSubsidy" type="text" maxlength="50" placeholder="例：500">
+      <label>LINE 群組邀請連結（可以不填；被接受的成員會收到，也會在團頁看到加入按鈕）</label><input id="fGroupUrl" type="url" maxlength="500" placeholder="例：https://line.me/ti/g/xxxxxxxx">
       <details class="mini">
         <summary>說明・給成員的話</summary>
         <textarea id="fContact" rows="3" placeholder="例：加我 LINE：xxx／請提早 10 分鐘到"></textarea>
@@ -2847,7 +2920,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     var when = ($("fDate").value && $("fTime").value) ? new Date($("fDate").value + "T" + $("fTime").value).getTime() : 0;
     var total = Number($("fCap").value || 0);
     var sum = needSum();
-    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: $("fSubsidy").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : "" };
+    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: $("fSubsidy").value, groupUrl: $("fGroupUrl").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : "" };
     fetch("/api/party-admin/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
       .then(function (res) {
@@ -2914,7 +2987,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         card.innerHTML = "<div class='ev-head'><span class='ev-title'></span><span class='badge" + (ev.status === "closed" ? " closed" : "") + "'>" + (ev.status === "closed" ? "已截止" : "招募中") + "</span></div>" +
           "<p class='meta'></p><p class='names'></p><div class='joinrows'></div>" +
           "<div class='actions'><a target='_blank'>公開頁</a><button class='sub act-status'></button><button class='danger act-del'>刪除</button></div>" +
-          "<div class='actions'><input type='datetime-local' class='act-time' style='flex:1;min-height:44px'><button class='sub act-reschedule'>改時間（通知報名者）</button><button class='danger act-cancel'>取消整團（通知報名者）</button></div>";
+          "<div class='actions'><input type='datetime-local' class='act-time' style='flex:1;min-height:44px'><button class='sub act-reschedule'>改時間（通知報名者）</button><button class='danger act-cancel'>取消整團（通知報名者）</button></div>" +
+          "<div class='actions'><input type='url' class='act-group' style='flex:1;min-height:44px' placeholder='LINE 群組邀請連結（https://line.me/ti/g/…）'><button class='sub act-group-save'>存群組連結</button></div>";
         card.querySelector(".ev-title").textContent = "《" + ev.title + "》";
         var needTxt = needTextClient(ev.needFemale || 0, ev.needMale || 0, ev.needAny || 0, !!ev.canCrossdress) || ev.needNote || ev.note || "";
         card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (needTxt ? "・" + needTxt : "") + (ev.beginnerOk ? "・新手可" : "") + (ev.roleNote ? "・指定角色：" + ev.roleNote : "") + (ev.contactNote ? "・主揪的話：" + ev.contactNote : "");
@@ -2928,8 +3002,15 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           row.className = "venue-row";
           var lab = document.createElement("span");
           var segTxt = j.segment === "male" ? "男" : j.segment === "female" ? "女" : j.segment === "any" ? "男女不限" : "";
-          var stTxt = j.status === "accepted" ? "已加入" : j.status === "pending" ? "待審核" : "已婉拒";
+          var stTxt = j.status === "accepted" ? "已加入" : j.status === "pending" ? "待審核" : j.status === "waitlist" ? "候補" : "已婉拒";
           lab.textContent = j.displayName + (segTxt ? "（" + segTxt + "）" : "") + "・" + stTxt + (j.lineUserId ? "" : "・無 LINE 身分") + (j.contact ? "・聯絡：" + j.contact : "") + (j.note ? "・備註：" + j.note : "");
+          // v22：有 LINE 頭像先放小頭像，主揪一眼認人。
+          if (j.pictureUrl) {
+            var av = document.createElement("img");
+            av.src = j.pictureUrl; av.alt = ""; av.width = 28; av.height = 28;
+            av.style.borderRadius = "50%"; av.style.objectFit = "cover"; av.style.verticalAlign = "middle"; av.style.marginRight = "6px";
+            row.appendChild(av);
+          }
           row.appendChild(lab);
           function reviewBtn(label, act) {
             var b = document.createElement("button");
@@ -2962,6 +3043,19 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         btn.addEventListener("click", function () {
           fetch("/api/party-admin/events/" + ev.id + "/status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: ev.status === "closed" ? "open" : "closed" }) })
             .then(function () { loadList(); });
+        });
+        // v22：群組邀請連結補填/更換（被接受的成員才看得到）。
+        var gInput = card.querySelector(".act-group");
+        if (gInput) gInput.value = ev.groupUrl || "";
+        card.querySelector(".act-group-save").addEventListener("click", function () {
+          var v = gInput.value.trim();
+          fetch("/api/party-admin/events/" + ev.id + "/group-url", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ groupUrl: v }) })
+            .then(function (r) { return r.json().then(function (b) { return { s: r.status, b: b }; }); })
+            .then(function (res) {
+              if (res.s !== 200) alert((res.b && res.b.error) || "儲存失敗");
+              else alert(v ? "已儲存群組連結，被接受的成員會在團頁看到「加入 LINE 群組」。" : "已清除群組連結。");
+              loadList();
+            });
         });
         card.querySelector(".act-del").addEventListener("click", function () {
           if (!confirm("確定要刪除《" + ev.title + "》這一團嗎？名單會一起刪除，無法復原。")) return;

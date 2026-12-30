@@ -209,7 +209,8 @@ test("缺額公式（v14）：pending 不佔位、收了才佔位，accepted 滿
     const r = await fetch(`${base}/g/${larpCode}/join`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ lineUserId: uid, displayName: name }),
+      // v22：聯絡方式改必填
+      body: JSON.stringify({ lineUserId: uid, displayName: name, contact: "line:test" }),
     });
     return { status: r.status, body: await r.json() };
   };

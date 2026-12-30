@@ -160,11 +160,14 @@ export async function partyCarouselReply(): Promise<LineMessage[]> {
 /**
  * v15：站主審核深連結——優先 LIFF（env PARTY_LIFF_ID），點了直接在
  * LINE 內開該團頁的團主審核區；env 沒設就退回公開團頁網址。
+ * v22：帶 joinId 時加 ?focus=<joinId>——/g 頁載入名單後會捲到該筆
+ * 申請並高亮，主揪點了就直接審這一筆，不用自己找。
  */
-export function partyReviewUrl(code: string): string {
+export function partyReviewUrl(code: string, joinId?: string): string {
   const liffId = (process.env.PARTY_LIFF_ID || "").trim();
-  if (liffId) return `https://liff.line.me/${liffId}/g/${code}`;
-  return `https://donttalk.pages.dev/g/${code}`;
+  const q = joinId ? `?focus=${encodeURIComponent(joinId)}` : "";
+  if (liffId) return `https://liff.line.me/${liffId}/g/${code}${q}`;
+  return `https://donttalk.pages.dev/g/${code}${q}`;
 }
 
 /**
@@ -172,23 +175,63 @@ export function partyReviewUrl(code: string): string {
  * 放 hero 圖，body 列團名／時間／地點／申請者／聯絡／備註／人數，
  * footer 一顆「審核申請」直達 LIFF 審核頁。視覺比照 partyBubble
  * （同色票實色、mega 寬、20px 內距），不另起一套。
+ * v22：申請者改頭像＋顯示名稱的橫列（有頭像才放圖）、補申請身分
+ * （性別段）；主按鈕改「審核這筆申請」＋深連結帶 focus 到該筆；
+ * 候補申請（kind="waitlist"）比照辦理，標題與文案換候補版。
  */
-function ownerApplicationBubble(ev: PartyEventWithJoins, join: PartyJoin): LineMessage {
+function ownerApplicationBubble(
+  ev: PartyEventWithJoins,
+  join: PartyJoin,
+  kind: "apply" | "waitlist" = "apply",
+): LineMessage {
   const place = ev.city ? `${ev.city}・${ev.venue}` : ev.venue;
+  const isWl = kind === "waitlist";
   const lines: LineMessage[] = [
-    { type: "text", text: "📨 揪團新申請", size: "xs", weight: "bold", color: "#0EA5E9" },
+    { type: "text", text: isWl ? "🎫 揪團新候補" : "📨 揪團新申請", size: "xs", weight: "bold", color: "#0EA5E9" },
     { type: "text", text: `《${ev.title}》`, size: "xl", weight: "bold", color: "#0F172A", margin: "sm", wrap: true },
     { type: "text", text: `🗓 ${formatWhen(ev.startsAt)}`, size: "sm", color: "#334155", margin: "md", wrap: true },
     { type: "text", text: `📍 ${place}`, size: "sm", color: "#334155", margin: "xs", wrap: true },
     { type: "separator", margin: "md" },
-    { type: "text", text: `申請者：${join.displayName}`, size: "md", weight: "bold", color: "#0F172A", margin: "md", wrap: true },
   ];
+  // v22：申請者橫列——LINE 頭像（有才放）＋顯示名稱／身分／聯絡／備註。
+  const whoTexts: LineMessage[] = [
+    { type: "text", text: join.displayName, size: "md", weight: "bold", color: "#0F172A", wrap: true },
+  ];
+  const seg =
+    join.segment === "male" ? "男" : join.segment === "female" ? "女" : join.segment === "any" ? "男女不限" : "";
+  if (seg) {
+    whoTexts.push({ type: "text", text: `申請身分：${seg}`, size: "sm", color: "#334155", margin: "xs", wrap: true });
+  }
   if (join.contact) {
-    lines.push({ type: "text", text: `聯絡：${join.contact}`, size: "sm", color: "#334155", margin: "xs", wrap: true });
+    whoTexts.push({ type: "text", text: `聯絡：${join.contact}`, size: "sm", color: "#334155", margin: "xs", wrap: true });
   }
   if (join.note) {
-    lines.push({ type: "text", text: `備註：${join.note}`, size: "sm", color: "#334155", margin: "xs", wrap: true });
+    whoTexts.push({ type: "text", text: `備註：${join.note}`, size: "sm", color: "#334155", margin: "xs", wrap: true });
   }
+  const whoContents: LineMessage[] = [];
+  if (join.pictureUrl) {
+    whoContents.push({
+      type: "image",
+      url: join.pictureUrl,
+      size: "sm",
+      aspectRatio: "1:1",
+      aspectMode: "cover",
+      flex: 0,
+    } as LineMessage);
+  }
+  whoContents.push({
+    type: "box",
+    layout: "vertical",
+    flex: 1,
+    contents: whoTexts,
+  } as LineMessage);
+  lines.push({
+    type: "box",
+    layout: "horizontal",
+    margin: "md",
+    spacing: "md",
+    contents: whoContents,
+  } as LineMessage);
   lines.push({
     type: "text",
     text: `👥 目前 ${ev.headcount}/${ev.seatsTotal} 人・還缺 ${ev.spotsLeft} 人`,
@@ -198,7 +241,9 @@ function ownerApplicationBubble(ev: PartyEventWithJoins, join: PartyJoin): LineM
     margin: "md",
     wrap: true,
   });
-  if (ev.pendingCount > 0) {
+  if (isWl) {
+    lines.push({ type: "text", text: `🎫 候補名單共 ${ev.waitlistCount} 人`, size: "xs", color: "#64748B", margin: "xs", wrap: true });
+  } else if (ev.pendingCount > 0) {
     lines.push({ type: "text", text: `⏳ 另有 ${ev.pendingCount} 人申請中`, size: "xs", color: "#64748B", margin: "xs", wrap: true });
   }
   const bubble: Record<string, unknown> = {
@@ -210,7 +255,7 @@ function ownerApplicationBubble(ev: PartyEventWithJoins, join: PartyJoin): LineM
       layout: "vertical",
       paddingAll: "12px",
       spacing: "sm",
-      contents: [linkButton("審核申請", partyReviewUrl(ev.code), "#0F172A")],
+      contents: [linkButton("審核這筆申請", partyReviewUrl(ev.code, join.id), "#0F172A")],
     },
   };
   if (ev.coverUrl) {
@@ -224,24 +269,37 @@ function ownerApplicationBubble(ev: PartyEventWithJoins, join: PartyJoin): LineM
  * 聯絡方式／備註，方便團主直接審核）。失敗只記 log，不擋申請流程。
  * v15：升級成 Flex 卡（ownerApplicationBubble）＋純文字版第二則併送，
  * 文字版承載完整資訊並附審核連結，Flex 的 altText 也含團名＋申請者名。
+ * v22：連結改帶 focus 深連結（直達該筆申請）；候補申請（kind=
+ * "waitlist"）比照辦理——文案換候補版、一樣附 focus 連結。
  */
-export async function notifyOwnerOfApplication(ev: PartyEventWithJoins, join: PartyJoin): Promise<void> {
+export async function notifyOwnerOfApplication(
+  ev: PartyEventWithJoins,
+  join: PartyJoin,
+  kind: "apply" | "waitlist" = "apply",
+): Promise<void> {
   const owner = process.env.OWNER_LINE_USER_ID;
   if (!owner) return;
-  const lines = [`《${ev.title}》收到新申請：${join.displayName}`];
+  const isWl = kind === "waitlist";
+  const lines = [`《${ev.title}》收到新${isWl ? "候補" : "申請"}：${join.displayName}`];
   if (join.contact) lines.push(`聯絡：${join.contact}`);
   if (join.note) lines.push(`備註：${join.note}`);
-  lines.push(
-    `目前 ${ev.headcount}/${ev.seatsTotal} 人，還缺 ${ev.spotsLeft} 人（另有 ${ev.pendingCount} 人申請中）——到團頁或管理頁按「收」審核`,
-  );
-  lines.push(`審核連結：${partyReviewUrl(ev.code)}`);
+  if (isWl) {
+    lines.push(
+      `目前 ${ev.headcount}/${ev.seatsTotal} 人（候補共 ${ev.waitlistCount} 人）——點連結看這筆候補`,
+    );
+  } else {
+    lines.push(
+      `目前 ${ev.headcount}/${ev.seatsTotal} 人，還缺 ${ev.spotsLeft} 人（另有 ${ev.pendingCount} 人申請中）——到團頁或管理頁按「收」審核`,
+    );
+  }
+  lines.push(`審核連結：${partyReviewUrl(ev.code, join.id)}`);
   try {
     const { pushMessages } = await lineApi();
     await pushMessages(owner, [
       {
         type: "flex",
-        altText: `《${ev.title}》收到新申請：${join.displayName}（目前 ${ev.headcount}/${ev.seatsTotal} 人，還缺 ${ev.spotsLeft} 人）`,
-        contents: ownerApplicationBubble(ev, join),
+        altText: `《${ev.title}》收到新${isWl ? "候補" : "申請"}：${join.displayName}（目前 ${ev.headcount}/${ev.seatsTotal} 人，還缺 ${ev.spotsLeft} 人）`,
+        contents: ownerApplicationBubble(ev, join, kind),
       },
       { type: "text", text: lines.join("\n") },
     ]);
@@ -250,13 +308,23 @@ export async function notifyOwnerOfApplication(ev: PartyEventWithJoins, join: Pa
   }
 }
 
-/** v14：團主按「收」→ push 申請者已被接受（只推有 LINE 身分的人）。 */
+/**
+ * v14：團主按「收」→ push 申請者已被接受（只推有 LINE 身分的人）。
+ * v22：團有設群組邀請連結時一併附上（申請人在 /g 頁也會看到
+ * 「加入 LINE 群組」按鈕，雙路並行）。push 失敗只記 log、不擋接受。
+ */
 export async function notifyJoinAccepted(ev: PartyEventWithJoins, join: PartyJoin): Promise<void> {
   if (!join.lineUserId) return;
-  await pushText(
-    join.lineUserId,
-    `你申請的《${ev.title}》已被接受 ✅\n🗓 ${formatWhen(ev.startsAt)}\n📍 ${ev.city ? `${ev.city}・` : ""}${ev.venue}\n記得準時到，到時見 🙏`,
-  );
+  const lines = [
+    `你申請的《${ev.title}》已被接受 ✅`,
+    `🗓 ${formatWhen(ev.startsAt)}`,
+    `📍 ${ev.city ? `${ev.city}・` : ""}${ev.venue}`,
+  ];
+  if (ev.groupUrl) {
+    lines.push(`👉 加入本團的 LINE 群組：${ev.groupUrl}`);
+  }
+  lines.push("記得準時到，到時見 🙏");
+  await pushText(join.lineUserId, lines.join("\n"));
 }
 
 /** v14：團主按「婉拒」→ push 申請者（只推有 LINE 身分的人）。 */

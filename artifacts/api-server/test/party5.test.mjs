@@ -212,7 +212,7 @@ test("主揪自加入（web /g join）：409 擋下；一般人照常", async ()
   const ownerTry = await realFetch(`${base}/g/${ev.code}/join`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ lineUserId: OWNER, displayName: "不說" }),
+    body: JSON.stringify({ lineUserId: OWNER, displayName: "不說", contact: "line:owner" }),
   });
   assert.equal(ownerTry.status, 409);
   const ownerBody = await ownerTry.json();
@@ -223,7 +223,7 @@ test("主揪自加入（web /g join）：409 擋下；一般人照常", async ()
   const ok = await realFetch(`${base}/g/${ev.code}/join`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ lineUserId: BOB, displayName: "小寶" }),
+    body: JSON.stringify({ lineUserId: BOB, displayName: "小寶", contact: "line:bob" }),
   });
   assert.equal(ok.status, 200);
   after = await partyService.getEventByCode(ev.code);

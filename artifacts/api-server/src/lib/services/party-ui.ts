@@ -289,6 +289,8 @@ export const UI_CSS3 = `
 .who li{display:flex;align-items:center;gap:10px;padding:9px 2px;border-bottom:1px solid var(--line)}
 .who li:last-child{border-bottom:0}
 .who .av{width:36px;height:36px;border-radius:50%;background:var(--raise);color:var(--mute);display:flex;align-items:center;justify-content:center;font-weight:800;flex:none}
+.who img.av{object-fit:cover;background:var(--raise)}
+.who li.focus{box-shadow:inset 0 0 0 2px var(--acc);border-radius:10px;background:#fdf6e9}
 .who b{font-size:15.5px}
 .who small{color:var(--mute);display:block;font-size:12.5px;line-height:1.45}
 .who .st{margin-left:auto;flex:none;font-size:12px;font-weight:800;padding:3.5px 10px;border-radius:99px;background:var(--raise);color:var(--sub)}

@@ -253,6 +253,9 @@ export interface PartyEvent {
   coverUrl: string;
   /** v16：主揪補貼（自由文字，例「500」或「每人 500 元」），"" = 無補貼（對照缺一角 sub）。 */
   subsidy: string;
+  /** v22：LINE 群組邀請連結（https://line.me/ti/g/…），"" = 未設。
+   * 被接受的成員才看得到（status 端點只對 accepted 回傳），接受通知也會附上。 */
+  groupUrl: string;
   hostName: string;
   status: PartyEventStatus;
   createdAt: number;
@@ -272,6 +275,8 @@ export interface PartyJoin {
   eventId: string;
   lineUserId: string;
   displayName: string;
+  /** v22：LINE 頭像網址（LIFF idToken 驗證帶入），"" = 無（舊資料/機器人申請） */
+  pictureUrl: string;
   /** v14：審核狀態；v14 之前的舊資料一律視為 accepted。 */
   status: PartyJoinStatus;
   /** v14：申請者留的聯絡方式（只有團主看得到），"" = 未留 */
@@ -582,6 +587,13 @@ async function ensureTables(db: Db): Promise<void> {
       );
       await db.execute(
         sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS segment text NOT NULL DEFAULT ''`,
+      );
+      // v22：申請人 LINE 頭像（LIFF 驗證帶入）＋團的群組邀請連結。
+      await db.execute(
+        sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS picture_url text NOT NULL DEFAULT ''`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS group_url text NOT NULL DEFAULT ''`,
       );
       // v20：「問主揪」私訊表（只有主揪看得到）。
       await db.execute(
@@ -977,6 +989,7 @@ function rowToEvent(r: Record<string, unknown>): PartyEvent {
     contactNote: String(r.contact_note ?? ""),
     coverUrl: String(r.cover_url ?? ""),
     subsidy: String(r.subsidy ?? ""),
+    groupUrl: String(r.group_url ?? ""),
     hostName: String(r.host_name),
     status: r.status === "closed" ? "closed" : "open",
     createdAt: Number(r.created_at),
@@ -1023,6 +1036,7 @@ function rowToJoin(r: Record<string, unknown>): PartyJoin {
     eventId: String(r.event_id),
     lineUserId: String(r.line_user_id),
     displayName: String(r.display_name),
+    pictureUrl: String(r.picture_url ?? ""),
     // v14：status 只認已知值，其餘（含舊資料 null/缺欄）一律視為 accepted。
     // v20：waitlist（候補）為第四值。
     status:
@@ -1171,8 +1185,8 @@ async function dbInsertEvent(ev: PartyEvent): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy)
-          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote}, ${ev.needMale}, ${ev.needFemale}, ${ev.needAny}, ${ev.canCrossdress ? 1 : 0}, ${ev.beginnerOk ? 1 : 0}, ${ev.roleNote}, ${ev.coverUrl}, ${ev.subsidy})`,
+      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy, group_url)
+          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote}, ${ev.needMale}, ${ev.needFemale}, ${ev.needAny}, ${ev.canCrossdress ? 1 : 0}, ${ev.beginnerOk ? 1 : 0}, ${ev.roleNote}, ${ev.coverUrl}, ${ev.subsidy}, ${ev.groupUrl})`,
     );
   } catch (err) {
     partyLog({ msg: "event insert failed, memory only", err: String(err) });
@@ -1185,8 +1199,8 @@ async function dbInsertJoin(j: PartyJoin): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_joins (id, event_id, line_user_id, display_name, created_at, status, contact, note, segment)
-          VALUES (${j.id}, ${j.eventId}, ${j.lineUserId}, ${j.displayName}, ${j.createdAt}, ${j.status}, ${j.contact}, ${j.note}, ${j.segment})
+      sql`INSERT INTO party_joins (id, event_id, line_user_id, display_name, created_at, status, contact, note, segment, picture_url)
+          VALUES (${j.id}, ${j.eventId}, ${j.lineUserId}, ${j.displayName}, ${j.createdAt}, ${j.status}, ${j.contact}, ${j.note}, ${j.segment}, ${j.pictureUrl})
           ON CONFLICT (event_id, line_user_id) DO NOTHING`,
     );
   } catch (err) {
@@ -1201,7 +1215,7 @@ async function dbUpdateJoin(j: PartyJoin): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`UPDATE party_joins SET status = ${j.status}, contact = ${j.contact}, note = ${j.note}, segment = ${j.segment}, display_name = ${j.displayName}, created_at = ${j.createdAt}
+      sql`UPDATE party_joins SET status = ${j.status}, contact = ${j.contact}, note = ${j.note}, segment = ${j.segment}, display_name = ${j.displayName}, picture_url = ${j.pictureUrl}, created_at = ${j.createdAt}
           WHERE id = ${j.id}`,
     );
   } catch (err) {
@@ -1232,6 +1246,20 @@ async function dbUpdateStartsAt(id: string, startsAt: number): Promise<void> {
     );
   } catch (err) {
     partyLog({ msg: "starts_at update failed, memory only", err: String(err) });
+  }
+}
+
+/** v22：群組邀請連結更新（開團後補填/更換用）。 */
+async function dbUpdateGroupUrl(id: string, groupUrl: string): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`UPDATE party_events SET group_url = ${groupUrl} WHERE id = ${id}`,
+    );
+  } catch (err) {
+    partyLog({ msg: "group_url update failed, memory only", err: String(err) });
   }
 }
 
@@ -1362,6 +1390,8 @@ export interface CreateEventInput {
   coverUrl: string;
   /** v16 主揪補貼（自由文字），"" = 無 */
   subsidy: string;
+  /** v22 LINE 群組邀請連結（https://line.me/…），"" = 未設 */
+  groupUrl: string;
   hostName: string;
 }
 
@@ -1386,6 +1416,18 @@ function cleanCoverUrl(v: unknown): string | null {
   const t = cleanOptionalText(v, 500);
   if (t === null) return null;
   if (t !== "" && !/^https?:\/\//i.test(t)) return null;
+  return t;
+}
+
+/**
+ * v22 群組邀請連結：可空；有值必須是 https://line.me/ 開頭（LINE 群組
+ * 邀請連結的官方格式，例 https://line.me/ti/g/xxxx），擋其他網址混入
+ * 「加入 LINE 群組」按鈕。
+ */
+export function cleanGroupUrl(v: unknown): string | null {
+  const t = cleanOptionalText(v, 500);
+  if (t === null) return null;
+  if (t !== "" && !/^https:\/\/line\.me\//i.test(t)) return null;
   return t;
 }
 
@@ -1456,6 +1498,10 @@ export function validateCreateEvent(
   if (coverUrl === null) return { ok: false, error: "coverUrl 必須是 http(s) 網址（最多 500 字）" };
   const subsidy = cleanOptionalText(raw.subsidy, 50);
   if (subsidy === null) return { ok: false, error: "subsidy 最多 50 字" };
+  const groupUrl = cleanGroupUrl(raw.groupUrl);
+  if (groupUrl === null) {
+    return { ok: false, error: "groupUrl 必須是 https://line.me/ 開頭的群組邀請連結（最多 500 字）" };
+  }
   return {
     ok: true,
     value: {
@@ -1466,6 +1512,7 @@ export function validateCreateEvent(
       city,
       coverUrl,
       subsidy,
+      groupUrl,
       needNote,
       needMale,
       needFemale,
@@ -1500,7 +1547,10 @@ const LINE_USER_ID_RE = /^[A-Za-z0-9_-]{5,64}$/;
 export interface JoinInput {
   lineUserId: string;
   displayName: string;
-  /** v14：聯絡方式（選填；bot 申請可留空，團主靠 LINE 身分聯絡） */
+  /** v22：LINE 頭像網址（後端以 idToken 驗證值為準；舊路徑由前端帶入），"" = 無 */
+  pictureUrl: string;
+  /** v14：聯絡方式；v22 起 web 申請改必填（主揪靠它加好友）。bot 申請走
+   * joinEvent 直呼、不經 validateJoinInput，可留空（靠 LINE 身分聯絡）。 */
   contact: string;
   /** v14：申請備註（選填） */
   note: string;
@@ -1519,15 +1569,25 @@ export function validateJoinInput(
   }
   const displayName = cleanText(raw.displayName, 50);
   if (!displayName) return { ok: false, error: "displayName 必填（1–50 字）" };
-  const contact = cleanOptionalText(raw.contact, 100) ?? "";
+  // v22：聯絡方式改必填——主揪審核後要靠它加好友（LINE ID 或電話）。
+  const contact = cleanOptionalText(raw.contact, 100);
+  if (contact === null) return { ok: false, error: "contact 最多 100 字" };
+  if (!contact) {
+    return { ok: false, error: "請填聯絡方式（你的 LINE ID 或電話），主揪確認後才找得到你" };
+  }
   const note = cleanOptionalText(raw.note, 200) ?? "";
+  // v22：頭像網址只收 https（LINE CDN），其他值一律丟棄不擋申請。
+  const pictureUrl =
+    typeof raw.pictureUrl === "string" && /^https:\/\//i.test(raw.pictureUrl.trim()) && raw.pictureUrl.trim().length <= 1000
+      ? raw.pictureUrl.trim()
+      : "";
   const segment: PartyJoinSegment =
     raw.segment === "male" || raw.segment === "female" || raw.segment === "any"
       ? raw.segment
       : "";
   // v20：滿團候補模式旗標（/g 頁「我要候補」才會帶；bot 路徑不帶）。
   const waitlist = raw.waitlist === true;
-  return { ok: true, value: { lineUserId, displayName, contact, note, segment, waitlist } };
+  return { ok: true, value: { lineUserId, displayName, pictureUrl, contact, note, segment, waitlist } };
 }
 
 // ── 主要操作 ────────────────────────────────────────────────────
@@ -1573,6 +1633,7 @@ export async function createEvent(input: CreateEventInput): Promise<PartyEvent> 
     contactNote: input.contactNote,
     coverUrl: input.coverUrl,
     subsidy: input.subsidy,
+    groupUrl: input.groupUrl || "",
     hostName: input.hostName,
     status: "open",
     createdAt: Date.now(),
@@ -2064,6 +2125,19 @@ export async function updateEventStartsAt(
   return withJoins(ev);
 }
 
+/** v22：補填/更換群組邀請連結（主揪在管理頁改）。找不到回 null。 */
+export async function updateEventGroupUrl(
+  id: string,
+  groupUrl: string,
+): Promise<PartyEventWithJoins | null> {
+  await syncFromDb();
+  const ev = memory.events.get(id);
+  if (!ev) return null;
+  ev.groupUrl = groupUrl;
+  await dbUpdateGroupUrl(id, groupUrl);
+  return withJoins(ev);
+}
+
 /**
  * v6：取消整團——先取含名單的快照供通知用，再比照 deleteEvent 刪除
  * （含名單）。與「截止報名」（closed，團還在、只是停收）不同：取消是
@@ -2125,6 +2199,8 @@ export async function joinEvent(
   input: {
     lineUserId: string;
     displayName: string;
+    /** v22：LINE 頭像網址（web 路徑由 idToken 驗證帶入），"" = 無 */
+    pictureUrl?: string;
     contact?: string;
     note?: string;
     segment?: PartyJoinSegment;
@@ -2159,6 +2235,7 @@ export async function joinEvent(
       const wasWaitlist = existing.status === "waitlist";
       existing.status = "waitlist";
       existing.displayName = input.displayName;
+      existing.pictureUrl = input.pictureUrl ?? existing.pictureUrl ?? "";
       existing.contact = input.contact ?? "";
       existing.note = input.note ?? "";
       existing.segment = input.segment ?? "";
@@ -2175,6 +2252,7 @@ export async function joinEvent(
       eventId: found.id,
       lineUserId: input.lineUserId,
       displayName: input.displayName,
+      pictureUrl: input.pictureUrl ?? "",
       status: "waitlist",
       contact: input.contact ?? "",
       note: input.note ?? "",
@@ -2196,6 +2274,7 @@ export async function joinEvent(
     // 同一列改回 pending，聯絡/備註以這次為準。
     existing.status = "pending";
     existing.displayName = input.displayName;
+    existing.pictureUrl = input.pictureUrl ?? existing.pictureUrl ?? "";
     existing.contact = input.contact ?? "";
     existing.note = input.note ?? "";
     existing.segment = input.segment ?? "";
@@ -2212,6 +2291,7 @@ export async function joinEvent(
     eventId: found.id,
     lineUserId: input.lineUserId,
     displayName: input.displayName,
+    pictureUrl: input.pictureUrl ?? "",
     status: "pending",
     contact: input.contact ?? "",
     note: input.note ?? "",

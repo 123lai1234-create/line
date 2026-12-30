@@ -184,15 +184,17 @@ test("申請（v14）:送出申請回「申請中」,狀態 pending 不佔位,�
   assert.match(flexMsg.altText, /《無盡夏的謊言》收到新申請：阿明/);
   const bubbleJson = JSON.stringify(flexMsg.contents);
   assert.match(bubbleJson, /https:\/\/example\.com\/cover\.jpg/);
-  assert.match(bubbleJson, /申請者：阿明/);
+  // v22：申請者改頭像＋顯示名稱橫列（bot 申請無頭像，只有名字粗體）
+  assert.match(bubbleJson, /"text":"阿明"/);
   const reviewBtn = flexMsg.contents.footer.contents[0];
   assert.equal(reviewBtn.action.type, "uri");
-  assert.equal(reviewBtn.action.label, "審核申請");
-  assert.equal(reviewBtn.action.uri, `https://liff.line.me/2013488028-YjRzqzN3/g/${ev.code}`);
-  // 第二則純文字版:完整資訊 + 審核連結
+  // v22：按鈕改「審核這筆申請」，深連結帶 focus 直達該筆申請
+  assert.equal(reviewBtn.action.label, "審核這筆申請");
+  assert.equal(reviewBtn.action.uri, `https://liff.line.me/2013488028-YjRzqzN3/g/${ev.code}?focus=${after.joins[0].id}`);
+  // 第二則純文字版:完整資訊 + 審核連結（v22 連結同帶 focus）
   assert.equal(
     textMsg.text,
-    `《無盡夏的謊言》收到新申請：阿明\n目前 3/6 人，還缺 3 人（另有 1 人申請中）——到團頁或管理頁按「收」審核\n審核連結：https://liff.line.me/2013488028-YjRzqzN3/g/${ev.code}`,
+    `《無盡夏的謊言》收到新申請：阿明\n目前 3/6 人，還缺 3 人（另有 1 人申請中）——到團頁或管理頁按「收」審核\n審核連結：https://liff.line.me/2013488028-YjRzqzN3/g/${ev.code}?focus=${after.joins[0].id}`,
   );
 });
 

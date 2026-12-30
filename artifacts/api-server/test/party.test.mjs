@@ -195,7 +195,8 @@ test("申請流程（v14）：申請 pending 不佔位 → 團主收了才佔位
     fetch(`${base}/g/${code}/join`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ lineUserId: uid, displayName: name, ...extra }),
+      // v22：聯絡方式改必填，helper 預設帶一個（個別案例可覆寫）
+      body: JSON.stringify({ lineUserId: uid, displayName: name, contact: "line:test", ...extra }),
     });
   const accept = (joinId) =>
     api(`/api/party-admin/events/${eventId}/joins/${joinId}/accept`, { method: "POST" });
@@ -269,7 +270,7 @@ test("截止 → 加入 409；重開後狀態恢復 open（仍額滿則改擋滿
   const d = await fetch(`${base}/g/${code}/join`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ lineUserId: "Uddddddddddddddddddddddddddddddd4", displayName: "阿國" }),
+    body: JSON.stringify({ lineUserId: "Uddddddddddddddddddddddddddddddd4", displayName: "阿國", contact: "line:test" }),
   });
   assert.equal(d.status, 409);
 
@@ -305,7 +306,7 @@ test("不存在的 code → 頁面與 OG 都 404", async () => {
   const j = await fetch(`${base}/g/zzzzzzzz/join`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ lineUserId: "Ueeeeeeeeeeeeeeeeeeeeeeeeeeeeeee5", displayName: "路人" }),
+    body: JSON.stringify({ lineUserId: "Ueeeeeeeeeeeeeeeeeeeeeeeeeeeeeee5", displayName: "路人", contact: "line:test" }),
   });
   assert.equal(j.status, 404);
 });

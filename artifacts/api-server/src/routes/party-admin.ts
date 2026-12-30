@@ -3,6 +3,7 @@ import { requireAuth } from "../lib/auth";
 import {
   acceptJoin,
   cancelEvent,
+  cleanGroupUrl,
   createEvent,
   createScript,
   createVenue,
@@ -19,6 +20,7 @@ import {
   listVenuesCatalog,
   removeJoin,
   setEventStatus,
+  updateEventGroupUrl,
   updateEventStartsAt,
   validateCreateEvent,
   validateCreateScript,
@@ -160,6 +162,23 @@ router.post("/party-admin/events/:id/reschedule", requireAuth, async (req, res) 
   }
   const notify = await notifyEventTimeChanged(event);
   res.json({ event, notify });
+});
+
+// v22：補填/更換 LINE 群組邀請連結（"" = 清除）。被接受的成員會在
+// /g 頁看到「加入 LINE 群組」按鈕，之後新接受的人通知也會附連結。
+router.post("/party-admin/events/:id/group-url", requireAuth, async (req, res) => {
+  const groupUrl = cleanGroupUrl((req.body ?? {}).groupUrl);
+  if (groupUrl === null) {
+    res.status(400).json({ error: "groupUrl 必須是 https://line.me/ 開頭的群組邀請連結（最多 500 字），或留空清除" });
+    return;
+  }
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const event = await updateEventGroupUrl(id, groupUrl);
+  if (!event) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  res.json({ ok: true, event });
 });
 
 // v6：取消整團——先取快照通知報名者，再刪除整團（含名單）。
