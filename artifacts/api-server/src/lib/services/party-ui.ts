@@ -57,20 +57,24 @@ img{display:block}
 .tb nav a{padding:8px 13px;border-radius:99px;font-weight:700;color:#cfc9d6;font-size:15px}
 .tb nav a[aria-current]{background:rgba(255,255,255,.13);color:#fff}
 .tb nav a:hover{color:#fff}
-.srch{margin-left:auto;display:flex;align-items:center;background:rgba(255,255,255,.12);border-radius:99px;padding:0 6px 0 14px;height:40px;min-width:0}
+.srch{margin-left:auto;display:flex;align-items:center;background:rgba(255,255,255,.12);border-radius:99px;padding:0 14px;height:40px;min-width:0;flex:0 1 330px}
 .srch svg{flex:none;opacity:.75}
-.srch input{border:0;background:none;color:#fff;font:inherit;font-size:15px;width:130px;padding:0 8px;outline:none;min-width:0}
+.srch input{border:0;background:none;color:#fff;font:inherit;font-size:15px;flex:1;width:auto;padding:0 8px;outline:none;min-width:0}
 .srch input::placeholder{color:#b7b0c2}
-.srch button{flex:none;background:#fff;color:var(--dark);border-radius:99px;font-weight:800;font-size:13px;padding:5px 12px}
+.tb .icns{display:flex;align-items:center;gap:4px;flex:none}
+.tb .icb{width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff}
+.tb .icb svg{width:21px;height:21px}
+.tb .icb:hover{background:rgba(255,255,255,.12)}
+.tb .icb.av{background:rgba(255,255,255,.16)}
 .tb .who{display:flex;align-items:center;gap:10px;margin-left:4px}
 .tb .cta{background:var(--acc);color:#fff;font-weight:800;border-radius:99px;padding:9px 18px;font-size:15px;white-space:nowrap}
-@media(max-width:900px){.tb nav{display:none}.srch input{width:86px}}
-@media(max-width:520px){.tb .cta{display:none}.logo{font-size:17px}}
+@media(max-width:900px){.tb nav{display:none}.srch{flex:1}}
+@media(max-width:520px){.tb .cta{display:none}.logo{font-size:17px}.tb .w{gap:9px;padding:0 14px}}
 /* ---- hero + 紙面 ---- */
 .hero{color:#fff;padding:30px 0 12px;display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap}
 .hero h1{font-size:34px;line-height:1.25;margin:0;font-weight:900;letter-spacing:.01em}
-.hero .cnt{margin-left:auto;font-weight:800;font-size:17px;color:#ffd7e6;padding-bottom:5px}
-.hero .cnt b{font-size:24px;color:#fff}
+.hero .cnt{margin-left:auto;font-weight:700;font-size:15.5px;color:#e9ccd9;padding-bottom:6px;white-space:nowrap}
+.hero .cnt b{font-size:16px;color:#fff;font-weight:900}
 .hero p.sub{width:100%;margin:2px 0 0;color:#cfc9d6;font-size:15px}
 .pan{position:relative;background:#fff;border-radius:26px 26px 0 0;margin-top:14px;min-height:60vh}
 .pan:before{content:"";position:absolute;inset:0 0 auto;height:340px;border-radius:26px 26px 0 0;background:radial-gradient(600px 300px at 15% 0,rgba(204,40,96,.07),transparent 60%),radial-gradient(700px 320px at 90% 0,rgba(35,29,43,.05),transparent 60%);pointer-events:none}
@@ -78,8 +82,9 @@ img{display:block}
 .pan.flat:before{display:none}
 @media(max-width:760px){.hero h1{font-size:27px}.hero{padding-top:22px}}
 /* ---- 篩選 pills ---- */
-.flt{display:flex;gap:8px;flex-wrap:wrap;position:sticky;top:60px;z-index:40;background:linear-gradient(#fff 78%,rgba(255,255,255,0));padding:6px 0 12px;margin:0 -2px}
-.fp{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;border-radius:99px;padding:8px 15px;font-size:14.5px;font-weight:700;color:var(--ink);min-height:42px;box-shadow:0 1px 2px rgba(35,29,43,.05)}
+.flt{display:flex;gap:8px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;position:sticky;top:60px;z-index:40;background:linear-gradient(#fff 78%,rgba(255,255,255,0));padding:6px 0 12px;margin:0 -2px}
+.flt::-webkit-scrollbar{display:none}
+.fp{display:inline-flex;align-items:center;gap:6px;flex:none;border:1px solid var(--line);background:#fff;border-radius:99px;padding:9px 16px;font-size:15px;font-weight:700;color:var(--ink);min-height:42px;box-shadow:0 1px 2px rgba(35,29,43,.05)}
 .fp svg{opacity:.55;flex:none}
 .fp.on{color:var(--acc);border-color:rgba(204,40,96,.45);background:#fdf0f5}
 .fp:active{transform:scale(.97)}
@@ -122,6 +127,7 @@ img{display:block}
 .scrow .cv{width:46px;height:58px;border-radius:7px}
 .scrow b{font-size:15.5px}
 .scrow .ck{margin-left:auto;color:var(--acc);font-weight:900;font-size:18px}
+.scgh{font-weight:800;font-size:14px;color:var(--mute);padding:12px 8px 2px}
 `;
 export const UI_CSS2 = `
 /* ---- 封面（無圖退字磚） ---- */
@@ -214,8 +220,9 @@ export const UI_CSS2 = `
 .tab a svg{width:23px;height:23px}
 .tab a[aria-current]{color:var(--ink)}
 .tab a.new{flex:0 0 64px}
-.tab a.new .fab{position:absolute;top:-24px;left:50%;transform:translateX(-50%);width:52px;height:52px;border-radius:50%;background:var(--acc);color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 20px rgba(204,40,96,.4);border:3.5px solid #fff}
-.tab a.new span{margin-top:26px;color:var(--ink)}
+.tab a.new .fab{position:absolute;top:-22px;left:50%;transform:translateX(-50%);width:50px;height:50px;border-radius:16px;background:var(--acc);color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 20px rgba(204,40,96,.4);border:3.5px solid #fff}
+.tab a.new .fab svg{width:26px;height:26px}
+.tab a.new span{margin-top:26px;color:var(--acc)}
 .tab a .bdg{position:absolute;top:0;right:calc(50% - 20px);background:#e5484d;color:#fff;font-size:10px;font-weight:800;min-width:17px;height:17px;border-radius:99px;display:flex;align-items:center;justify-content:center;padding:0 4px}
 body{padding-bottom:0}
 }
@@ -362,11 +369,13 @@ const ICON = {
   coin: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v10M15 9.2c-.6-1-1.7-1.4-3-1.4-1.7 0-3 .9-3 2.2 0 3 6 1.6 6 4.2 0 1.3-1.3 2.2-3 2.2-1.3 0-2.4-.5-3-1.4"/></svg>',
   chevD:
     '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 9l7 7 7-7"/></svg>',
-  home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="16" rx="3"/><path d="M3.5 10h17M9 4v6"/></svg>',
+  home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4"/><path d="M5 5c4-2 7 2 14 0v9c-7 2-10-2-14 0"/></svg>',
   store:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7l1.2-3h13.6L20 7M4 7h16M4 7v13h16V7M9.5 20v-6h5v6"/></svg>',
   user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="12" cy="8" r="3.8"/><path d="M5 20c.8-3.6 3.6-5.4 7-5.4s6.2 1.8 7 5.4"/></svg>',
   plus: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 9a6 6 0 10-12 0c0 6-2.5 7-2.5 7h17S18 15 18 9"/><path d="M10 20a2.2 2.2 0 003.9 0"/></svg>',
+  list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="3.5" y="4.5" width="17" height="15" rx="3.5"/><path d="M8 10h8M8 14.5h5"/></svg>',
   back: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg>',
   share:
     '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="6" cy="12" r="2.6"/><circle cx="17.5" cy="5.5" r="2.6"/><circle cx="17.5" cy="18.5" r="2.6"/><path d="M8.3 10.8l6.9-4M8.3 13.2l6.9 4"/></svg>',
@@ -411,8 +420,9 @@ ${o.extraHead ?? ""}
 <header class="tb"><div class="w">
   <a class="logo" href="/party"><span class="lg" aria-hidden="true"></span>不說揪團</a>
   <nav>${navA("/party", "找團", "home")}${navA("/scripts", "劇本", "scripts")}${navA("/stores", "店家", "stores")}</nav>
-  <form class="srch" action="/scripts" method="get" role="search">${ICON.search}<input name="q" type="search" placeholder="搜尋劇本" aria-label="搜尋劇本"><button type="submit">搜尋</button></form>
-  <div class="who"><a class="cta" href="/party-admin">我要開團</a></div>
+  <form class="srch" action="/scripts" method="get" role="search">${ICON.search}<input name="q" type="search" placeholder="搜尋劇本" aria-label="搜尋劇本或密室"></form>
+  <div class="icns"><a class="icb" href="/me" aria-label="通知">${ICON.bell}</a><a class="icb av" href="/me" aria-label="我的">${ICON.user}</a></div>
+  <div class="who"><a class="cta" href="/party/host">我要開團</a></div>
 </div></header>
 ${o.body}
 <footer class="ft"><div class="w">
@@ -426,7 +436,7 @@ ${
     : `<nav class="tab" aria-label="主導覽">
   ${tabA("/party", "找團", "home", ICON.home)}
   ${tabA("/scripts", "劇本", "scripts", ICON.book)}
-  <a class="new" href="/party-admin"><span class="fab">${ICON.plus}</span><span>主揪</span></a>
+  <a class="new" href="/party/host"><span class="fab">${ICON.list}</span><span>主揪</span></a>
   ${tabA("/stores", "店家", "stores", ICON.store)}
   ${tabA("/me", "我的", "me", ICON.user)}
 </nav>`
@@ -516,9 +526,11 @@ export interface ScriptCardData {
   kind: "larp" | "escape";
 }
 
-/** 劇本/密室小卡（翻翻劇本、目錄格共用） */
+/** 劇本/密室小卡（翻翻劇本、目錄格共用）；meta 首段一律是類別（劇本/密室），混列時也分得清 */
 export function scriptCardHtml(s: ScriptCardData): string {
-  return `<li class="sgi"><a href="/s/${esc(s.id)}">${coverHtml(s.cover, s.name)}<b>${esc(s.name)}</b><small>${esc(s.meta)}</small>${s.open > 0 ? `<span class="op">${s.open} 團缺人</span>` : ""}</a></li>`;
+  const kindWord = s.kind === "escape" ? "密室" : "劇本";
+  const meta = [kindWord, ...s.meta.split("・").filter((g) => g !== kindWord)].join("・");
+  return `<li class="sgi"><a href="/s/${esc(s.id)}">${coverHtml(s.cover, s.name)}<b>${esc(s.name)}</b><small>${esc(meta)}</small>${s.open > 0 ? `<span class="op">${s.open} 團缺人</span>` : ""}</a></li>`;
 }
 
 /** 店家卡 */
@@ -540,15 +552,17 @@ export const FILTER_ICONS = {
 
 /**
  * 首頁篩選互動（client JS 字串）。資料由頁面注入：
- * window.__EV = CardData[]、window.__SC = [{n,c}]（劇本 picker）、
- * window.__VN = {城市: [店名]}、window.__PRIV = 私團場地名陣列。
+ * window.__EV = CardData[]、window.__SC = [{n,c,k}]（劇本 picker，k 分組用）、
+ * window.__VN = {城市: [店名]}、window.__PRIV = 私團場地名陣列、
+ * window.__DC = 預設城市（地點 pill 預設選定，照範本）。
  * 組字邏輯與 eventCardHtml 對齊（改一邊要同步另一邊）。
  */
 export const HOME_JS = `
 (function(){
 "use strict";
 var EV = window.__EV || [], SC = window.__SC || [], VN = window.__VN || {}, PRIV = window.__PRIV || [];
-var F = { place:"", date:"", d1:"", d2:"", scripts:[], type:"", sex:"", sub:false };
+var DC = window.__DC || "";
+var F = { place: DC? "c:"+DC : "", date:"", d1:"", d2:"", scripts:[], type:"", sex:"", sub:false };
 var $ = function(id){ return document.getElementById(id); };
 function esc(s){ return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
 function needText(d){ if(d.full) return "已額滿"; var p=[]; if(d.m>0)p.push(d.m+" 男"); if(d.f>0)p.push(d.f+" 女"); if(d.a>0)p.push(d.a+" 不限"); return p.length? "缺 "+p.join(" ") : "缺 "+d.spots+" 人"; }
@@ -596,10 +610,10 @@ function apply(){
   if(list.length){ emp.hidden=true; }
   else{
     emp.hidden=false;
-    emp.innerHTML = hasFilter()
-      ? '<p class="big">這個條件現在沒有團</p><p>換個條件看看，或自己開一團。</p><div class="row"><button class="bt line" id="empClear">清除條件</button><a class="bt pink" href="/party-admin">我要開團</a></div>'
-      : '<p class="big">目前沒有招募中的團</p><p>還沒有人開團，成為第一個主揪吧！</p><div class="row"><a class="bt pink" href="/party-admin">主揪開團</a></div>';
-    var c=$("empClear"); if(c) c.addEventListener("click", function(){ F={place:"",date:"",d1:"",d2:"",scripts:[],type:"",sex:"",sub:false}; syncPills(); apply(); });
+    emp.innerHTML = (EV.length && hasFilter())
+      ? '<p class="big">這個條件現在沒有團</p><p>換個條件看看，或自己開一團。</p><div class="row"><button class="bt line" id="empClear">清除條件</button><a class="bt pink" href="/party/host">我要開團</a></div>'
+      : '<p class="big">目前沒有招募中的團</p><p>還沒有人開團，成為第一個主揪吧！</p><div class="row"><a class="bt pink" href="/party/host">主揪開團</a></div>';
+    var c=$("empClear"); if(c) c.addEventListener("click", function(){ F={place:DC? "c:"+DC : "",date:"",d1:"",d2:"",scripts:[],type:"",sex:"",sub:false}; syncPills(); apply(); });
   }
   syncPills();
 }
@@ -651,7 +665,7 @@ function openDate(){
   shf.querySelector(".bt.pink").addEventListener("click", function(){ var a=$("dD1").value, b=$("dD2").value; if(a&&b){ F.date="c"; F.d1=a; F.d2=b; } });
 }
 function openScript(){
-  openSheet("選劇本", '<input class="ssin" id="ssQ" type="search" placeholder="搜尋劇本名稱" autocomplete="off"><div id="ssL"></div>');
+  openSheet("選劇本／密室", '<input class="ssin" id="ssQ" type="search" placeholder="搜尋劇本／密室名稱" autocomplete="off"><div id="ssL"></div>');
   foot(function(){ F.scripts=[]; drawScripts(""); }, "完成");
   drawScripts("");
   $("ssQ").addEventListener("input", function(){ drawScripts(this.value.trim()); });
@@ -660,7 +674,13 @@ function drawScripts(q){
   var el=$("ssL"); if(!el) return; el.innerHTML="";
   var list=SC.filter(function(s){ return !q || s.n.indexOf(q)>=0; }).slice(0,80);
   if(!list.length){ el.innerHTML='<p style="color:var(--mute);padding:8px">找不到這本。</p>'; return; }
-  list.forEach(function(s){ var on=F.scripts.indexOf(s.n)>=0; var b=document.createElement("button"); b.className="scrow"; b.innerHTML=coverHtml(s.c,s.n)+"<b>"+esc(s.n)+"</b>"+(on? '<span class="ck">✓</span>':''); b.addEventListener("click", function(){ var i=F.scripts.indexOf(s.n); if(i>=0)F.scripts.splice(i,1); else F.scripts.push(s.n); drawScripts($("ssQ").value.trim()); }); el.appendChild(b); });
+  var groups=[["劇本殺","larp"],["密室","escape"]];
+  groups.forEach(function(g){
+    var items=list.filter(function(s){ return (s.k||"larp")===g[1]; });
+    if(!items.length) return;
+    var h=document.createElement("div"); h.className="scgh"; h.textContent=g[0]; el.appendChild(h);
+    items.forEach(function(s){ var on=F.scripts.indexOf(s.n)>=0; var b=document.createElement("button"); b.className="scrow"; b.innerHTML=coverHtml(s.c,s.n)+"<b>"+esc(s.n)+"</b>"+(on? '<span class="ck">✓</span>':''); b.addEventListener("click", function(){ var i=F.scripts.indexOf(s.n); if(i>=0)F.scripts.splice(i,1); else F.scripts.push(s.n); drawScripts($("ssQ").value.trim()); }); el.appendChild(b); });
+  });
 }
 function openType(){
   var mains=[]; EV.forEach(function(d){ if(mains.indexOf(d.main)<0) mains.push(d.main); });

@@ -7,7 +7,7 @@
 //  - v2 的公開節流已移除：站主同名連開多團不再 429。
 //  - 缺額公式：spotsLeft = seatsTotal − seatsTaken − joins，滿團 409。
 //  - 公開首頁 GET /party：只列 open 未過期、分類/城市篩選、OG 標籤、
-//    「主揪開團」CTA 連 /party-admin；/og/default.png 預設海報。
+//    「主揪開團」CTA 連 /party/host（v16.3 起先經 LINE 登入 gate）；/og/default.png 預設海報。
 //  - GET /party/new（v3）：302 導向 /party-admin；登入後原生 form
 //    （urlencoded）提交 → 302 導向 /g/:code。
 //  - 管理刪除：DELETE /api/party-admin/events/:id（未登入 401、刪後 404）。
@@ -279,16 +279,16 @@ test("公開首頁（v9 照 que1go 結構）：標語、缺人團清單、翻翻
   const home = await (await fetch(`${base}/party`)).text();
   assert.match(home, /property="og:title" content="不說揪團｜台灣劇本殺揪團、密室揪團"/);
   assert.match(home, /\/og\/default\.png/);
-  assert.match(home, /href="\/party-admin">我要開團<\/a>/);
+  assert.match(home, /href="\/party\/host">我要開團<\/a>/);
   assert.match(home, /這個劇本，還缺你一角/);
   assert.match(home, /團缺人/);
   assert.match(home, /無盡夏的謊言/);
   assert.match(home, /密室大逃脫/);
   assert.doesNotMatch(home, /過期團/);
   assert.match(home, /翻翻劇本/);
-  assert.match(home, /各縣市劇本殺揪團/);
+  assert.match(home, /各縣市揪團/);
   assert.match(home, /劇本類型/);
-  assert.match(home, /各縣市劇本殺店家/);
+  assert.match(home, /各縣市店家/);
 
   // v9：分類/城市改走專屬頁（que1go /groups/:city），首頁不再吃 query 篩選
   const taichung = await (await fetch(`${base}/groups/${encodeURIComponent("台中")}`)).text();

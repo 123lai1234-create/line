@@ -372,7 +372,7 @@ test("照 que1go 結構：城市頁/類型頁/店家列表/店家頁", async () 
   const v = await partyService.createVenue({ name: "城市店", city: "台北", kind: "larp", district: "大安區", address: "台北市大安區測試路1號", source: "" });
   await makeEvent({ title: "城市測試本", venue: "城市店" });
   const groups = await (await realFetch(`${base}/groups/${encodeURIComponent("台北")}`)).text();
-  assert.match(groups, /台北劇本殺揪團/);
+  assert.match(groups, /台北劇本・密室揪團/);
   assert.match(groups, /城市測試本/);
   assert.match(groups, /台北市大安區測試路1號/);
   const genre = await (await realFetch(`${base}/scripts/${encodeURIComponent("情感")}`)).text();

@@ -334,3 +334,29 @@ test("LIFF 團主審核端點：身分不符 403；團主可收/婉拒/移除", 
   const cur = await partyService.getEventByCode(ev.code);
   assert.equal(cur.joins.length, 1);
 });
+
+test("v16.3 開團 gate：status 比對 owner、enter 發 session、非站主 403、有 session 直達", async () => {
+  const st1 = await (await realFetch(`${base}/party/host/status?uid=${OWNER}`)).json();
+  assert.equal(st1.isOwner, true);
+  const st2 = await (await realFetch(`${base}/party/host/status?uid=U_STRANGER`)).json();
+  assert.equal(st2.isOwner, false);
+
+  const enter = await realFetch(`${base}/party/host/enter?uid=${OWNER}`, { redirect: "manual" });
+  assert.equal(enter.status, 302);
+  assert.equal(enter.headers.get("location"), "/party-admin");
+  assert.match(enter.headers.get("set-cookie") ?? "", /admin_session=/);
+
+  const denied = await realFetch(`${base}/party/host/enter?uid=U_STRANGER`, { redirect: "manual" });
+  assert.equal(denied.status, 403);
+  const deniedHtml = await denied.text();
+  assert.match(deniedHtml, /目前只有站主能開團/);
+
+  const gate = await realFetch(`${base}/party/host`);
+  assert.equal(gate.status, 200);
+  const gateHtml = await gate.text();
+  assert.match(gateHtml, /開團前要先用 LINE 登入/);
+
+  const authed = await realFetch(`${base}/party/host`, { redirect: "manual", headers: { cookie } });
+  assert.equal(authed.status, 302);
+  assert.equal(authed.headers.get("location"), "/party-admin");
+});
