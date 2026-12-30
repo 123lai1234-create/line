@@ -159,46 +159,52 @@ test("postback s=party(無 act)回到揪團列表", async () => {
   assert.equal(msgs[0].contents.type, "carousel");
 });
 
-test("加入:成功回確認+人數,並 push 通知站主", async () => {
+test("申請（v14）:送出申請回「申請中」,狀態 pending 不佔位,並 push 通知站主", async () => {
   const ev = await makeEvent();
   const msgs = await routePostback(`s=party&act=join&code=${ev.code}`, CTX, AMIN);
   const text = textOf(msgs);
-  assert.match(text, /報名成功/);
-  assert.match(text, /目前 4\/6 人/);
-  assert.match(text, /還缺 2 人/);
-  // 名單真的寫進 party service
+  assert.match(text, /申請已送出/);
+  assert.match(text, /等團主確認/);
+  // 申請真的寫進 party service,狀態 pending、不佔位(headcount 仍 3)
   const after = await party.getEventByCode(ev.code);
   assert.equal(after.joins.length, 1);
   assert.equal(after.joins[0].lineUserId, AMIN);
   assert.equal(after.joins[0].displayName, "阿明");
-  // 站主通知:一則 push、對象與格式照規格
+  assert.equal(after.joins[0].status, "pending");
+  assert.equal(after.headcount, 3);
+  assert.equal(after.spotsLeft, 3);
+  // 站主通知:一則 push、申請制文案(帶申請者名字與目前人數)
   assert.equal(pushCalls.length, 1);
   assert.equal(pushCalls[0].to, OWNER);
   assert.equal(
     pushCalls[0].messages[0].text,
-    "《無盡夏的謊言》新增報名：阿明，目前 4/6 人，還缺 2 人",
+    "《無盡夏的謊言》收到新申請：阿明\n目前 3/6 人，還缺 3 人（另有 1 人申請中）——到團頁或管理頁按「收」審核",
   );
 });
 
-test("加入:重複加入回「已經報名」,不重複通知站主", async () => {
+test("申請:重複申請回「已經申請了」,不重複通知站主", async () => {
   const ev = await makeEvent();
   const data = `s=party&act=join&code=${ev.code}`;
   await routePostback(data, CTX, AMIN);
   const msgs = await routePostback(data, CTX, AMIN);
-  assert.match(textOf(msgs), /你已經報名了/);
+  assert.match(textOf(msgs), /你已經申請了/);
   const after = await party.getEventByCode(ev.code);
   assert.equal(after.joins.length, 1);
   assert.equal(pushCalls.length, 1);
 });
 
-test("加入:滿團回額滿訊息", async () => {
+test("申請:accepted 額滿後新申請回額滿訊息(pending 不算滿)", async () => {
   const ev = await makeEvent({ seatsTotal: 2, seatsTaken: 1 });
   const data = `s=party&act=join&code=${ev.code}`;
   const first = await routePostback(data, CTX, AMIN);
-  assert.match(textOf(first), /報名成功/);
+  assert.match(textOf(first), /申請已送出/);
+  // 團主收了阿明 → accepted 2/2 額滿;小寶再申請 → 額滿
+  const cur = await party.getEventByCode(ev.code);
+  const acc = await party.acceptJoin(ev.id, cur.joins[0].id);
+  assert.equal(acc.kind, "ok");
   const second = await routePostback(data, CTX, BOB);
   assert.match(textOf(second), /已經額滿/);
-  assert.equal(pushCalls.length, 1); // 只有成功那次有通知
+  assert.equal(pushCalls.length, 1); // 只有申請那次有通知(直接呼叫 service 收人不推)
 });
 
 test("加入:已截止(closed)回截止訊息", async () => {

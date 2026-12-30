@@ -8,6 +8,7 @@ import {
   needBadges,
   PARTY_TYPE_LABELS,
   type PartyEventWithJoins,
+  type PartyJoin,
 } from "./party";
 
 // ════════════════════════════════════════════════════════════════════════
@@ -152,25 +153,48 @@ export async function partyCarouselReply(): Promise<LineMessage[]> {
   ];
 }
 
-/** 加入成功 → push 通知站主本人；失敗只記 log，不擋加入流程。 */
-async function notifyOwnerOfJoin(ev: PartyEventWithJoins, displayName: string): Promise<void> {
+/**
+ * v14：有人申請 → push 通知站主本人（申請制文案，帶申請者名字／
+ * 聯絡方式／備註，方便團主直接審核）。失敗只記 log，不擋申請流程。
+ */
+export async function notifyOwnerOfApplication(ev: PartyEventWithJoins, join: PartyJoin): Promise<void> {
   const owner = process.env.OWNER_LINE_USER_ID;
   if (!owner) return;
+  const lines = [`《${ev.title}》收到新申請：${join.displayName}`];
+  if (join.contact) lines.push(`聯絡：${join.contact}`);
+  if (join.note) lines.push(`備註：${join.note}`);
+  lines.push(
+    `目前 ${ev.headcount}/${ev.seatsTotal} 人，還缺 ${ev.spotsLeft} 人（另有 ${ev.pendingCount} 人申請中）——到團頁或管理頁按「收」審核`,
+  );
   try {
     const { pushMessages } = await lineApi();
-    await pushMessages(owner, [
-      {
-        type: "text",
-        text: `《${ev.title}》新增報名：${displayName}，目前 ${ev.headcount}/${ev.seatsTotal} 人，還缺 ${ev.spotsLeft} 人`,
-      },
-    ]);
+    await pushMessages(owner, [{ type: "text", text: lines.join("\n") }]);
   } catch (err) {
-    partyBotLog({ msg: "owner join notify failed", err: String(err) });
+    partyBotLog({ msg: "owner application notify failed", err: String(err) });
   }
 }
 
+/** v14：團主按「收」→ push 申請者已被接受（只推有 LINE 身分的人）。 */
+export async function notifyJoinAccepted(ev: PartyEventWithJoins, join: PartyJoin): Promise<void> {
+  if (!join.lineUserId) return;
+  await pushText(
+    join.lineUserId,
+    `你申請的《${ev.title}》已被接受 ✅\n🗓 ${formatWhen(ev.startsAt)}\n📍 ${ev.city ? `${ev.city}・` : ""}${ev.venue}\n記得準時到，到時見 🙏`,
+  );
+}
+
+/** v14：團主按「婉拒」→ push 申請者（只推有 LINE 身分的人）。 */
+export async function notifyJoinDeclined(ev: PartyEventWithJoins, join: PartyJoin): Promise<void> {
+  if (!join.lineUserId) return;
+  await pushText(
+    join.lineUserId,
+    `《${ev.title}》這次沒能收你 🙏\n名額有限，歡迎下次再來一起玩！傳「揪團」看看其他還缺人的團。`,
+  );
+}
+
 /**
- * v6：異動通知的收件人篩選——只有留了 LINE userId 的報名者推得到；
+ * v6→v14：異動通知的收件人篩選——只有「已被收（accepted）」且留了
+ * LINE userId 的成員推得到；pending 申請者還沒進團、不通知異動；
  * userId 空字串的（早期網頁報名或手動資料）跳過。回傳 {targets, skipped}。
  */
 export function notifiableJoins(ev: PartyEventWithJoins): {
@@ -180,6 +204,7 @@ export function notifiableJoins(ev: PartyEventWithJoins): {
   const targets: { lineUserId: string; displayName: string }[] = [];
   let skipped = 0;
   for (const j of ev.joins) {
+    if (j.status !== "accepted") continue;
     if (j.lineUserId && j.lineUserId.trim()) {
       targets.push({ lineUserId: j.lineUserId, displayName: j.displayName });
     } else {
@@ -275,17 +300,24 @@ export async function partyJoinReply(
   const result = await joinEvent(code, { lineUserId: userId, displayName });
   switch (result.kind) {
     case "joined": {
+      // v14：申請制——送出申請，等團主確認，不是直接入團。
       const ev = result.event;
-      await notifyOwnerOfJoin(ev, displayName);
-      const tail = ev.spotsLeft > 0 ? `還缺 ${ev.spotsLeft} 人` : "剛好額滿 🎉";
+      await notifyOwnerOfApplication(ev, result.join);
       return [
         textMessage(
-          `報名成功 ✅\n《${ev.title}》\n🗓 ${formatWhen(ev.startsAt)}\n👥 目前 ${ev.headcount}/${ev.seatsTotal} 人，${tail}`,
+          `申請已送出 📨\n《${ev.title}》\n🗓 ${formatWhen(ev.startsAt)}\n申請中，等團主確認——確認後我會在這裡通知你 🙏`,
         ),
       ];
     }
     case "already": {
       const ev = result.event;
+      if (result.join.status === "pending") {
+        return [
+          textMessage(
+            `你已經申請了，申請中，等團主確認中 📨\n《${ev.title}》\n確認後我會在這裡通知你 🙏`,
+          ),
+        ];
+      }
       return [
         textMessage(
           `你已經報名了 🙏\n《${ev.title}》\n👥 目前 ${ev.headcount}/${ev.seatsTotal} 人，還缺 ${ev.spotsLeft} 人`,

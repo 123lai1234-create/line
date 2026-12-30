@@ -193,16 +193,17 @@ test("主揪自加入（bot）：回專屬訊息、不建 row、不推通知", a
   assert.equal(pushCalls.length, 0);
 });
 
-test("一般人加入（bot）照常＋重複加入照常被擋", async () => {
+test("一般人申請（bot）照常＋重複申請照常被擋", async () => {
   const ev = await makeEvent();
   const msgs = await partyJoinReply(ev.code, AMIN);
-  assert.match(textOf(msgs), /報名成功/);
+  assert.match(textOf(msgs), /申請已送出/);
   assert.equal(pushCalls.length, 1);
   assert.equal(pushCalls[0].to, OWNER);
   const again = await partyJoinReply(ev.code, AMIN);
-  assert.match(textOf(again), /你已經報名了/);
+  assert.match(textOf(again), /你已經申請了/);
   const after = await partyService.getEventByCode(ev.code);
   assert.equal(after.joins.length, 1);
+  assert.equal(after.joins[0].status, "pending");
   assert.equal(pushCalls.length, 1);
 });
 
@@ -239,8 +240,11 @@ test("改時間：更新＋只通知有 userId 的報名者＋站主完成通知
   });
   assert.equal(created.status, 201);
   const ev = created.body.event;
-  await partyService.joinEvent(ev.code, { lineUserId: AMIN, displayName: "阿明" });
-  await partyService.joinEvent(ev.code, { lineUserId: "", displayName: "網頁訪客" });
+  // v14：異動只通知已被收（accepted）的成員——先申請再由團主收下兩人
+  const j1 = await partyService.joinEvent(ev.code, { lineUserId: AMIN, displayName: "阿明" });
+  const j2 = await partyService.joinEvent(ev.code, { lineUserId: "", displayName: "網頁訪客" });
+  await partyService.acceptJoin(ev.id, j1.join.id);
+  await partyService.acceptJoin(ev.id, j2.join.id);
   pushCalls.length = 0;
 
   const bad = await adminJson(`/api/party-admin/events/${ev.id}/reschedule`, {
@@ -281,7 +285,8 @@ test("改時間：更新＋只通知有 userId 的報名者＋站主完成通知
 
 test("取消整團：先通知後刪除，/g 變 404", async () => {
   const ev = await makeEvent();
-  await partyService.joinEvent(ev.code, { lineUserId: AMIN, displayName: "阿明" });
+  const j1 = await partyService.joinEvent(ev.code, { lineUserId: AMIN, displayName: "阿明" });
+  await partyService.acceptJoin(ev.id, j1.join.id);
   pushCalls.length = 0;
 
   const res = await adminJson(`/api/party-admin/events/${ev.id}/cancel`, {
@@ -311,7 +316,11 @@ test("移除單筆報名：人數重算、404、401", async () => {
   const joined = await partyService.joinEvent(ev.code, { lineUserId: AMIN, displayName: "阿明" });
   assert.equal(joined.kind, "joined");
   const joinId = joined.join.id;
+  // v14：申請 pending 不佔位；團主收下後 headcount 才 +1
   let cur = await partyService.getEventByCode(ev.code);
+  assert.equal(cur.headcount, 0);
+  await partyService.acceptJoin(ev.id, joinId);
+  cur = await partyService.getEventByCode(ev.code);
   assert.equal(cur.headcount, 1);
 
   const noAuth = await realFetch(`${base}/api/party-admin/events/${ev.id}/joins/${joinId}`, { method: "DELETE" });

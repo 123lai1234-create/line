@@ -1,10 +1,12 @@
 import { Router, type IRouter } from "express";
 import { requireAuth } from "../lib/auth";
 import {
+  acceptJoin,
   cancelEvent,
   createEvent,
   createScript,
   createVenue,
+  declineJoin,
   deleteEvent,
   deleteScript,
   deleteVenue,
@@ -23,6 +25,8 @@ import {
 import {
   notifyEventCancelled,
   notifyEventTimeChanged,
+  notifyJoinAccepted,
+  notifyJoinDeclined,
 } from "../lib/services/party-bot";
 
 // ════════════════════════════════════════════════════════════════════════
@@ -163,6 +167,45 @@ router.post("/party-admin/events/:id/cancel", requireAuth, async (req, res) => {
   }
   const notify = await notifyEventCancelled(snapshot);
   res.json({ ok: true, notify });
+});
+
+// v14：審核「收」——pending → accepted 開始佔位，成功後 push 申請者
+// 「已被接受」。額滿時 service 回 full → 409，不硬塞。
+router.post("/party-admin/events/:id/joins/:joinId/accept", requireAuth, async (req, res) => {
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const joinId = Array.isArray(req.params.joinId) ? req.params.joinId[0] : req.params.joinId;
+  const result = await acceptJoin(id, joinId);
+  if (result.kind === "notfound") {
+    res.status(404).json({ error: "event or join not found" });
+    return;
+  }
+  if (result.kind === "full") {
+    res.status(409).json({ error: "已額滿，無法再收", event: result.event });
+    return;
+  }
+  if (result.kind === "notpending") {
+    res.status(409).json({ error: "這筆申請已處理", event: result.event });
+    return;
+  }
+  await notifyJoinAccepted(result.event, result.join);
+  res.json({ event: result.event, join: result.join });
+});
+
+// v14：審核「婉拒」——pending → declined（改狀態不刪列），push 申請者。
+router.post("/party-admin/events/:id/joins/:joinId/decline", requireAuth, async (req, res) => {
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const joinId = Array.isArray(req.params.joinId) ? req.params.joinId[0] : req.params.joinId;
+  const result = await declineJoin(id, joinId);
+  if (result.kind === "notfound") {
+    res.status(404).json({ error: "event or join not found" });
+    return;
+  }
+  if (result.kind !== "ok") {
+    res.status(409).json({ error: "這筆申請已處理", event: result.event });
+    return;
+  }
+  await notifyJoinDeclined(result.event, result.join);
+  res.json({ event: result.event, join: result.join });
 });
 
 // v6：移除單筆報名（主揪清掉測試/誤報名單）；人數即時重算。

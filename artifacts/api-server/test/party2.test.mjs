@@ -202,22 +202,37 @@ test("站主開團驗證：爛資料 400", async () => {
   }
 });
 
-test("缺額公式：seatsTaken 之上累加 joins，滿了 409", async () => {
-  const join = (uid, name) =>
-    fetch(`${base}/g/${larpCode}/join`, {
+test("缺額公式（v14）：pending 不佔位、收了才佔位，accepted 滿了新申請 409", async () => {
+  const listRes = await fetch(`${base}/api/party-admin/events`, { headers: { cookie } });
+  const evId = (await listRes.json()).events.find((e) => e.code === larpCode).id;
+  const apply = async (uid, name) => {
+    const r = await fetch(`${base}/g/${larpCode}/join`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ lineUserId: uid, displayName: name }),
     });
-  // seatsTotal 6、seatsTaken 3 → 只剩 3 個線上名額
-  const a = await join("U1111111111111111111111111111111a", "玩家一");
+    return { status: r.status, body: await r.json() };
+  };
+  const accept = async (joinId) => {
+    const r = await fetch(`${base}/api/party-admin/events/${evId}/joins/${joinId}/accept`, {
+      method: "POST",
+      headers: { cookie },
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  // seatsTotal 6、seatsTaken 3 → 只剩 3 個名額
+  const a = await apply("U1111111111111111111111111111111a", "玩家一");
   assert.equal(a.status, 200);
-  assert.equal((await a.json()).spotsLeft, 2);
-  const b = await join("U2222222222222222222222222222222b", "玩家二");
-  assert.equal((await b.json()).spotsLeft, 1);
-  const c = await join("U3333333333333333333333333333333c", "玩家三");
-  assert.equal((await c.json()).spotsLeft, 0);
-  const d = await join("U4444444444444444444444444444444d", "玩家四");
+  assert.equal(a.body.spotsLeft, 3); // 申請 pending 不佔位
+  const accA = await accept(a.body.join.id);
+  assert.equal(accA.status, 200);
+  assert.equal(accA.body.event.spotsLeft, 2);
+  const b = await apply("U2222222222222222222222222222222b", "玩家二");
+  assert.equal(b.body.spotsLeft, 2);
+  assert.equal((await accept(b.body.join.id)).body.event.spotsLeft, 1);
+  const c = await apply("U3333333333333333333333333333333c", "玩家三");
+  assert.equal((await accept(c.body.join.id)).body.event.spotsLeft, 0);
+  const d = await apply("U4444444444444444444444444444444d", "玩家四");
   assert.equal(d.status, 409);
 
   const st = await (await fetch(`${base}/g/${larpCode}/status`)).json();

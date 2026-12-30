@@ -2,11 +2,14 @@ import { Router, type IRouter, type Request } from "express";
 import {
   PARTY_TYPE_LABELS,
   PARTY_VENUES,
+  acceptJoin,
+  declineJoin,
   formatNeed,
   formatWhen,
   getEventByCode,
   getScriptDetail,
   joinEvent,
+  joinSegmentLabel,
   listScripts,
   listPublicCities,
   listPublicEvents,
@@ -14,10 +17,17 @@ import {
   needBadges,
   ogDescription,
   ogTitle,
+  removeJoin,
   validateJoinInput,
   type PartyEventType,
   type PartyEventWithJoins,
 } from "../lib/services/party";
+import {
+  notifyJoinAccepted,
+  notifyJoinDeclined,
+  notifyOwnerOfApplication,
+} from "../lib/services/party-bot";
+import { SESSION_COOKIE_NAME, isValidSessionToken } from "../lib/auth";
 import { loadDefaultPng, renderOgPng } from "../lib/services/party-og";
 
 // ════════════════════════════════════════════════════════════════════════
@@ -60,23 +70,26 @@ function statusLabel(ev: PartyEventWithJoins): string {
   return `還缺 ${ev.spotsLeft} 人`;
 }
 
-function renderEventPage(req: Request, ev: PartyEventWithJoins): string {
+function renderEventPage(
+  req: Request,
+  ev: PartyEventWithJoins,
+  opts: { isAdmin: boolean; venueId: string | null },
+): string {
   const base = baseUrl(req);
   const pageUrl = `${base}/g/${ev.code}`;
   const title = ogTitle(ev);
   const desc = ogDescription(ev);
   const ogImage = `${base}/og/${ev.code}.png?v=${ev.headcount}`;
   const liffId = process.env.PARTY_LIFF_ID ?? "";
+  const accepted = ev.joins.filter((j) => j.status === "accepted");
   const takenLine =
     ev.seatsTaken > 0
       ? `<li class="empty">主揪先卡位 ${ev.seatsTaken} 人（朋友先報）</li>`
       : "";
   const roster =
     takenLine +
-    (ev.joins.length
-      ? ev.joins
-          .map((j) => `<li>${escapeHtml(j.displayName)}</li>`)
-          .join("")
+    (accepted.length
+      ? accepted.map((j) => `<li>${escapeHtml(j.displayName)}</li>`).join("")
       : ev.seatsTaken > 0
         ? ""
         : `<li class="empty">還沒有人加入，快來卡位</li>`);
@@ -86,6 +99,18 @@ function renderEventPage(req: Request, ev: PartyEventWithJoins): string {
   const badgeRow = badges.length
     ? `<div class="badges">${badges.map((b) => `<span class="tag">${escapeHtml(b)}</span>`).join("")}</div>`
     : "";
+  // v14 座位格：總格數 = 總人數；已佔位（seatsTaken + accepted）淺色實心，
+  // 缺額紅色座椅形塊；pending 不顯示在座位格。
+  const seatsHtml = Array.from({ length: ev.seatsTotal }, (_, i) =>
+    i < ev.headcount ? `<span class="seat taken"></span>` : `<span class="seat free"></span>`,
+  ).join("");
+  const lackText =
+    ev.status !== "open" ? "已截止" : ev.spotsLeft <= 0 ? "已額滿" : `缺 ${ev.spotsLeft} 人`;
+  const venueText = ev.city ? `${ev.city}・${ev.venue}` : ev.venue;
+  const venueLine = opts.venueId
+    ? `<a class="venue-link" href="/store/${encodeURIComponent(opts.venueId)}">${escapeHtml(venueText)} ›</a>`
+    : `<span class="venue-link plain">${escapeHtml(venueText)}</span>`;
+  const needSum = ev.needMale + ev.needFemale + ev.needAny;
 
   return `<!DOCTYPE html>
 <html lang="zh-Hant">
@@ -104,12 +129,21 @@ function renderEventPage(req: Request, ev: PartyEventWithJoins): string {
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: #101418; color: #e8edf1; font-family: "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif; }
-  .wrap { max-width: 560px; margin: 0 auto; padding: 20px 16px 48px; }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 20px 16px 110px; }
   .brand { display: inline-block; background: #f5b942; color: #101418; font-weight: 700; font-size: 13px; padding: 5px 12px; border-radius: 999px; }
-  h1 { font-size: 30px; line-height: 1.3; margin: 16px 0 6px; }
-  .state { font-size: 22px; font-weight: 700; color: #f5b942; margin-bottom: 16px; }
-  .state.off { color: #9aa7b1; }
-  .card { background: #1a2129; border: 1px solid #2b3641; border-radius: 14px; padding: 18px; margin-bottom: 16px; }
+  h1 { font-size: 26px; line-height: 1.3; margin: 16px 0 10px; }
+  .when-big { font-size: 32px; font-weight: 800; line-height: 1.25; }
+  .venue-link { display: inline-block; margin-top: 6px; font-size: 18px; color: #f5b942; text-decoration: none; font-weight: 700; }
+  .venue-link.plain { color: #e8edf1; }
+  .lack { font-size: 26px; font-weight: 800; color: #ff6b6b; margin-top: 14px; }
+  .lack.off { color: #9aa7b1; }
+  .seatline { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-top: 10px; }
+  .seats { display: flex; gap: 6px; flex-wrap: wrap; }
+  .seat { display: inline-block; width: 26px; height: 30px; border-radius: 8px 8px 3px 3px; }
+  .seat.taken { background: #c7d0d8; }
+  .seat.free { background: #d43a4f; box-shadow: inset 0 -8px 0 rgba(0,0,0,.18); }
+  .price { font-size: 20px; font-weight: 800; white-space: nowrap; }
+  .card { background: #1a2129; border: 1px solid #2b3641; border-radius: 14px; padding: 18px; margin: 16px 0 0; }
   .row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; font-size: 16px; }
   .row .k { color: #9aa7b1; flex: none; }
   .row .v { text-align: right; word-break: break-all; }
@@ -120,26 +154,47 @@ function renderEventPage(req: Request, ev: PartyEventWithJoins): string {
   ul li { padding: 8px 0; border-bottom: 1px solid #232c36; font-size: 16px; }
   ul li:last-child { border-bottom: none; }
   ul li.empty { color: #9aa7b1; }
+  .cover { display: block; width: 100%; border-radius: 14px; margin-top: 16px; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: 14px; color: #9aa7b1; margin-bottom: 6px; }
+  .field input { width: 100%; min-height: 48px; background: #101418; border: 1px solid #2b3641; border-radius: 10px; color: #e8edf1; font-size: 16px; padding: 10px 12px; }
+  .segchips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .segchips button { min-height: 44px; padding: 0 18px; border-radius: 999px; border: 1px solid #2b3641; background: #101418; color: #e8edf1; font-size: 15px; font-weight: 700; cursor: pointer; }
+  .segchips button.on { background: #f5b942; color: #101418; border-color: #f5b942; }
   #joinBtn { display: block; width: 100%; min-height: 56px; border: none; border-radius: 14px; background: #f5b942; color: #101418; font-size: 19px; font-weight: 700; cursor: pointer; }
-  .cover { display: block; width: 100%; border-radius: 14px; margin-bottom: 16px; }
   #joinBtn:disabled { background: #39434e; color: #9aa7b1; cursor: default; }
   #joinBtn.joined { background: #2e7d4f; color: #fff; }
+  #joinBtn.pending { background: #6b4e16; color: #ffd97a; }
   .hint { color: #9aa7b1; font-size: 14px; text-align: center; margin-top: 10px; line-height: 1.6; }
-  .share { display: block; text-align: center; margin-top: 18px; color: #f5b942; font-size: 15px; }
+  .jrow { padding: 12px 0; border-bottom: 1px solid #232c36; }
+  .jrow:last-child { border-bottom: none; }
+  .jtop { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .jname { font-size: 16px; font-weight: 700; }
+  .jseg { font-size: 13px; color: #9aa7b1; }
+  .jmeta { font-size: 14px; color: #9aa7b1; margin-top: 4px; line-height: 1.6; word-break: break-all; }
+  .st { font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; }
+  .st.acc { background: #2e7d4f; color: #fff; }
+  .st.pen { background: #6b4e16; color: #ffd97a; }
+  .st.dec { background: #39434e; color: #9aa7b1; }
+  .jacts { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+  .btn-accept { min-height: 40px; padding: 0 20px; border: none; border-radius: 999px; background: #d43a4f; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; }
+  .btn-text { background: none; border: none; color: #9aa7b1; font-size: 14px; cursor: pointer; padding: 8px 4px; }
+  .dock { position: fixed; left: 0; right: 0; bottom: 0; background: #101418; border-top: 1px solid #2b3641; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+  .dock button { display: block; width: 100%; max-width: 560px; margin: 0 auto; min-height: 56px; border: none; border-radius: 14px; background: #d43a4f; color: #fff; font-size: 19px; font-weight: 700; cursor: pointer; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <span class="brand">不說揪團</span>
   <h1>《${escapeHtml(ev.title)}》</h1>
-  <div class="state${joinable ? "" : " off"}">${escapeHtml(statusLabel(ev))}</div>
+  <div class="when-big">${escapeHtml(formatWhen(ev.startsAt))}</div>
+  ${venueLine}
+  <div class="lack${ev.status === "open" && ev.spotsLeft > 0 ? "" : " off"}">${escapeHtml(lackText)}</div>
+  <div class="seatline"><div class="seats">${seatsHtml}</div><div class="price">${ev.fee > 0 ? `${ev.fee} 元` : "免費"}</div></div>
   ${ev.coverUrl ? `<img class="cover" src="${escapeHtml(ev.coverUrl)}" alt="《${escapeHtml(ev.title)}》封面" loading="lazy" onerror="this.remove()">` : ""}
   <div class="card">
+    <h2>這一團</h2>
     <div class="row"><span class="k">分類</span><span class="v">${escapeHtml(PARTY_TYPE_LABELS[ev.type])}</span></div>
-    <div class="row"><span class="k">時間</span><span class="v">${escapeHtml(formatWhen(ev.startsAt))}</span></div>
-    ${ev.city ? `<div class="row"><span class="k">城市</span><span class="v">${escapeHtml(ev.city)}</span></div>` : ""}
-    <div class="row"><span class="k">地點</span><span class="v">${escapeHtml(ev.venue)}</span></div>
-    <div class="row"><span class="k">費用</span><span class="v">${ev.fee > 0 ? `每人 ${ev.fee} 元` : "免費"}</span></div>
     ${needText ? `<div class="row"><span class="k">需求</span><span class="v">${escapeHtml(needText)}</span></div>` : ""}
     ${ev.roleNote ? `<div class="row"><span class="k">指定角色</span><span class="v">${escapeHtml(ev.roleNote)}</span></div>` : ""}
     ${ev.contactNote ? `<div class="row"><span class="k">主揪的話</span><span class="v">${escapeHtml(ev.contactNote)}</span></div>` : ""}
@@ -148,15 +203,26 @@ function renderEventPage(req: Request, ev: PartyEventWithJoins): string {
     <div class="row"><span class="k">人數</span><span class="v">${ev.headcount} / ${ev.seatsTotal} 人</span></div>
   </div>
   <div class="card">
-    <h2>參加名單</h2>
+    <h2>報名的人（已加入 ${accepted.length + ev.seatsTaken} 人）</h2>
     <ul>${roster}</ul>
   </div>
-  <button id="joinBtn" ${joinable ? "" : "disabled"}>${joinable ? "加入這團" : escapeHtml(statusLabel(ev))}</button>
-  <p class="hint" id="joinHint"></p>
-  <a class="share" href="https://line.me/R/share?text=${encodeURIComponent(`${title} ${pageUrl}`)}">分享到 LINE</a>
+  <div class="card" id="ownerCard" hidden>
+    <h2>報名的人・團主審核</h2>
+    <div id="ownerRoster"></div>
+  </div>
+  <div class="card" id="applyBox">
+    <div id="applyForm">
+      <div class="field"><label for="fContact">聯絡方式（團主確認後找得到你）</label><input id="fContact" type="text" maxlength="100" placeholder="例：LINE ID 或電話" autocomplete="off"></div>
+      <div class="field"><label for="fNote">備註（選填）</label><input id="fNote" type="text" maxlength="200" placeholder="例：我只有一個人" autocomplete="off"></div>
+      ${needSum > 0 ? `<div class="field"><label>申請身分</label><div class="segchips" id="segRow"><button type="button" data-seg="male">男生</button><button type="button" data-seg="female">女生</button><button type="button" data-seg="any">男女不限</button></div></div>` : ""}
+    </div>
+    <button id="joinBtn" ${joinable ? "" : "disabled"}>${joinable ? "申請加入" : escapeHtml(statusLabel(ev))}</button>
+    <p class="hint" id="joinHint"></p>
+  </div>
 </div>
+<div class="dock"><button id="shareBtn" type="button">分享到群組</button></div>
 <script>
-  window.__PARTY__ = { code: ${JSON.stringify(ev.code)}, liffId: ${JSON.stringify(liffId)}, joinable: ${joinable} };
+  window.__PARTY__ = { code: ${JSON.stringify(ev.code)}, liffId: ${JSON.stringify(liffId)}, joinable: ${joinable}, eventId: ${JSON.stringify(ev.id)}, isAdmin: ${opts.isAdmin} };
 </script>
 ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>' : ""}
 <script>
@@ -164,31 +230,168 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   var cfg = window.__PARTY__;
   var btn = document.getElementById("joinBtn");
   var hint = document.getElementById("joinHint");
-  if (!cfg.joinable) return;
-  if (!cfg.liffId) {
-    btn.disabled = true;
-    btn.textContent = "加入這團";
-    hint.textContent = "加入功能要在 LINE 裡開啟此連結才能用（主揪尚未完成 LIFF 設定）；在 LINE 看到這頁的人請直接點連結開啟。";
-    return;
+  var shareBtn = document.getElementById("shareBtn");
+  shareBtn.addEventListener("click", function () {
+    var url = location.href;
+    var data = { title: document.title, text: document.title, url: url };
+    if (navigator.share) {
+      navigator.share(data).catch(function () {});
+    } else if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(function () {
+        shareBtn.textContent = "已複製連結 ✓";
+        setTimeout(function () { shareBtn.textContent = "分享到群組"; }, 2000);
+      }).catch(function () {});
+    }
+  });
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
-  var profile = null;
+  function segLabel(seg) {
+    if (seg === "male") return "男";
+    if (seg === "female") return "女";
+    if (seg === "any") return "男女不限";
+    return "";
+  }
+
+  // ── 團主審核名單（完整版含聯絡方式，只有團主看得到） ──
+  var ownerMode = null; // "admin" | "liff"
+  var myUid = "";
+  function renderOwner(ev) {
+    var box = document.getElementById("ownerRoster");
+    var card = document.getElementById("ownerCard");
+    if (!box || !ev) return;
+    card.hidden = false;
+    var joins = ev.joins || [];
+    if (!joins.length) {
+      box.innerHTML = "<p class='jmeta'>還沒有人申請。</p>";
+      return;
+    }
+    box.innerHTML = "";
+    joins.forEach(function (j) {
+      var row = document.createElement("div");
+      row.className = "jrow";
+      var stHtml = j.status === "accepted"
+        ? "<span class='st acc'>已加入</span>"
+        : j.status === "pending"
+          ? "<span class='st pen'>待審核</span>"
+          : "<span class='st dec'>已婉拒</span>";
+      var acts = "";
+      if (j.status === "pending") {
+        acts = "<span class='jacts'><button type='button' class='btn-accept' data-act='accept'>收</button><button type='button' class='btn-text' data-act='decline'>婉拒</button></span>";
+      } else if (j.status === "accepted") {
+        acts = "<span class='jacts'><button type='button' class='btn-text' data-act='remove'>移除</button></span>";
+      }
+      var meta = "";
+      if (j.contact) meta += "<div class='jmeta'>聯絡：" + esc(j.contact) + "</div>";
+      if (j.note) meta += "<div class='jmeta'>備註：" + esc(j.note) + "</div>";
+      row.innerHTML = "<div class='jtop'><span class='jname'>" + esc(j.displayName) + "</span>" +
+        (segLabel(j.segment) ? "<span class='jseg'>" + esc(segLabel(j.segment)) + "</span>" : "") +
+        stHtml + acts + "</div>" + meta;
+      row.querySelectorAll("[data-act]").forEach(function (b) {
+        b.addEventListener("click", function () { review(j.id, b.getAttribute("data-act"), b); });
+      });
+      box.appendChild(row);
+    });
+  }
+  function review(joinId, act, btnEl) {
+    btnEl.disabled = true;
+    var done = function () { setTimeout(function () { location.reload(); }, 500); };
+    var fail = function (msg) { btnEl.disabled = false; if (msg) alert(msg); };
+    if (ownerMode === "admin") {
+      var url = act === "remove"
+        ? "/api/party-admin/events/" + cfg.eventId + "/joins/" + joinId
+        : "/api/party-admin/events/" + cfg.eventId + "/joins/" + joinId + "/" + act;
+      fetch(url, { method: act === "remove" ? "DELETE" : "POST" })
+        .then(function (r) { return r.json().then(function (b) { return { s: r.status, b: b }; }); })
+        .then(function (res) { if (res.s === 200) done(); else fail(res.b && res.b.error); })
+        .catch(function () { fail("網路不穩，請再試一次"); });
+    } else {
+      fetch("/g/" + cfg.code + "/joins/" + joinId + "/review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lineUserId: myUid, action: act })
+      }).then(function (r) { return r.json().then(function (b) { return { s: r.status, b: b }; }); })
+        .then(function (res) { if (res.s === 200) done(); else fail(res.b && res.b.error); })
+        .catch(function () { fail("網路不穩，請再試一次"); });
+    }
+  }
+  function loadOwnerAdmin() {
+    ownerMode = "admin";
+    fetch("/api/party-admin/events").then(function (r) { return r.json(); }).then(function (d) {
+      var ev = (d.events || []).filter(function (e) { return e.id === cfg.eventId; })[0];
+      if (ev) renderOwner(ev);
+    }).catch(function () {});
+  }
+  function loadOwnerLiff() {
+    ownerMode = "liff";
+    fetch("/g/" + cfg.code + "/roster?uid=" + encodeURIComponent(myUid))
+      .then(function (r) { return r.json(); })
+      .then(function (d) { if (d && d.event) renderOwner(d.event); })
+      .catch(function () {});
+  }
+  if (cfg.isAdmin) loadOwnerAdmin();
+
+  // ── 申請加入 ──
+  var seg = "";
+  var segRow = document.getElementById("segRow");
+  if (segRow) {
+    segRow.querySelectorAll("button").forEach(function (b) {
+      b.addEventListener("click", function () {
+        seg = seg === b.getAttribute("data-seg") ? "" : b.getAttribute("data-seg");
+        segRow.querySelectorAll("button").forEach(function (x) {
+          x.classList.toggle("on", x.getAttribute("data-seg") === seg);
+        });
+      });
+    });
+  }
   function setJoined() {
     btn.disabled = true;
     btn.classList.add("joined");
     btn.textContent = "已加入 ✓";
+    var f = document.getElementById("applyForm"); if (f) f.style.display = "none";
     hint.textContent = "你已經在名單上了，到時見！";
   }
+  function setPending() {
+    btn.disabled = true;
+    btn.classList.add("pending");
+    btn.textContent = "申請中，等團主確認";
+    var f = document.getElementById("applyForm"); if (f) f.style.display = "none";
+    hint.textContent = "申請已送出，團主確認後會通知你。";
+  }
+  if (!cfg.joinable) return;
+  if (!cfg.liffId) {
+    btn.disabled = true;
+    btn.textContent = "申請加入";
+    hint.textContent = "申請功能要在 LINE 裡開啟此連結才能用（主揪尚未完成 LIFF 設定）；在 LINE 看到這頁的人請直接點連結開啟。";
+    return;
+  }
+  var profile = null;
   liff.init({ liffId: cfg.liffId }).then(function () {
     if (!liff.isLoggedIn()) {
-      hint.textContent = "點下方按鈕用 LINE 登入後即可加入。";
+      hint.textContent = "點下方按鈕用 LINE 登入後即可申請。";
       btn.addEventListener("click", function () { liff.login(); });
       return;
     }
     return liff.getProfile().then(function (p) {
       profile = p;
+      myUid = p.userId;
       return fetch("/g/" + cfg.code + "/status?uid=" + encodeURIComponent(p.userId))
         .then(function (r) { return r.json(); })
-        .then(function (s) { if (s && s.joined) setJoined(); })
+        .then(function (s) {
+          if (!s) return;
+          if (s.isOwner) {
+            var ab = document.getElementById("applyBox"); if (ab) ab.style.display = "none";
+            loadOwnerLiff();
+          } else if (s.myStatus === "accepted" || s.joined) {
+            setJoined();
+          } else if (s.myStatus === "pending") {
+            setPending();
+          } else if (s.myStatus === "declined") {
+            btn.textContent = "重新申請";
+            hint.textContent = "你先前的申請被婉拒了，可以再申請一次。";
+          }
+        })
         .catch(function () {});
     });
   }).catch(function () {
@@ -196,30 +399,39 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   });
   btn.addEventListener("click", function () {
     if (!profile) return;
+    var contactEl = document.getElementById("fContact");
+    var noteEl = document.getElementById("fNote");
+    var contact = contactEl ? contactEl.value.trim() : "";
+    var note = noteEl ? noteEl.value.trim() : "";
+    if (!contact) {
+      hint.textContent = "請先留聯絡方式，團主確認後才找得到你。";
+      if (contactEl) contactEl.focus();
+      return;
+    }
     btn.disabled = true;
-    btn.textContent = "加入中…";
+    btn.textContent = "送出中…";
     fetch("/g/" + cfg.code + "/join", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ lineUserId: profile.userId, displayName: profile.displayName })
+      body: JSON.stringify({ lineUserId: profile.userId, displayName: profile.displayName, contact: contact, note: note, segment: seg })
     }).then(function (r) {
       return r.json().then(function (body) { return { status: r.status, body: body }; });
     }).then(function (res) {
       if (res.status === 200) {
-        setJoined();
-        setTimeout(function () { location.reload(); }, 600);
+        if (res.body && res.body.already && res.body.status === "accepted") setJoined();
+        else setPending();
       } else if (res.status === 409) {
         hint.textContent = (res.body && res.body.error) || "本團已額滿或已截止。";
-        btn.textContent = "無法加入";
+        btn.textContent = "無法申請";
       } else {
-        hint.textContent = (res.body && res.body.error) || "加入失敗，請稍後再試。";
+        hint.textContent = (res.body && res.body.error) || "申請失敗，請稍後再試。";
         btn.disabled = false;
-        btn.textContent = "加入這團";
+        btn.textContent = "申請加入";
       }
     }).catch(function () {
-      hint.textContent = "網路不穩，加入失敗，請再試一次。";
+      hint.textContent = "網路不穩，申請失敗，請再試一次。";
       btn.disabled = false;
-      btn.textContent = "加入這團";
+      btn.textContent = "申請加入";
     });
   });
 })();
@@ -230,11 +442,21 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
 
 router.get("/g/:code", async (req, res) => {
   const ev = await getEventByCode(req.params.code);
+  if (ev) {
+    // v14：團主視角（admin session）＋場地連結（同名同城市的目錄場地）。
+    const venues = await listVenues().catch(() => []);
+    const venue = venues.find(
+      (v) => v.name === ev.venue && (!ev.city || !v.city || v.city === ev.city),
+    );
+    res.type("html").send(
+      renderEventPage(req, ev, { isAdmin: isOwnerRequest(req), venueId: venue?.id ?? null }),
+    );
+    return;
+  }
   if (!ev) {
     res.status(404).type("html").send("<!DOCTYPE html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><title>找不到這團｜不說揪團</title></head><body style=\"background:#101418;color:#e8edf1;font-family:sans-serif;padding:40px 20px;text-align:center;\"><h1>找不到這團</h1><p>連結可能打錯，或這團已被移除。</p></body></html>");
     return;
   }
-  res.type("html").send(renderEventPage(req, ev));
 });
 
 
@@ -579,9 +801,14 @@ router.get("/g/:code/status", async (req, res) => {
     res.status(404).json({ error: "event not found" });
     return;
   }
+  const mine = uid ? ev.joins.find((j) => j.lineUserId === uid) : undefined;
+  const acceptedCount = ev.joins.filter((j) => j.status === "accepted").length;
   res.json({
-    joined: uid ? ev.joins.some((j) => j.lineUserId === uid) : false,
-    count: ev.joins.length,
+    // v14：joined 只認已被收（accepted）；申請中另看 myStatus。
+    joined: mine?.status === "accepted",
+    myStatus: mine ? mine.status : "none",
+    isOwner: Boolean(uid && process.env.OWNER_LINE_USER_ID && uid === process.env.OWNER_LINE_USER_ID),
+    count: acceptedCount,
     headcount: ev.headcount,
     seatsTotal: ev.seatsTotal,
     seatsTaken: ev.seatsTaken,
@@ -593,10 +820,7 @@ router.get("/g/:code/status", async (req, res) => {
 
 router.post("/g/:code/join", async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
-  const parsed = validateJoinInput({
-    lineUserId: body.lineUserId,
-    displayName: body.displayName,
-  });
+  const parsed = validateJoinInput(body);
   if (!parsed.ok) {
     res.status(400).json({ error: parsed.error });
     return;
@@ -619,13 +843,99 @@ router.post("/g/:code/join", async (req, res) => {
     res.status(409).json({ error: "本團已截止報名" });
     return;
   }
+  // v14：申請成功（pending）→ 通知團主審核（通知在 party-bot，失敗不擋）。
+  if (result.kind === "joined") {
+    await notifyOwnerOfApplication(result.event, result.join);
+  }
   res.json({
     ok: true,
     already: result.kind === "already",
+    status: result.join.status,
     join: result.join,
-    count: result.event.joins.length,
+    count: result.event.joins.filter((j) => j.status === "accepted").length,
     spotsLeft: result.event.spotsLeft,
   });
+});
+
+/**
+ * v14：團主名單（完整版，含聯絡方式）——只有開團者本人看得到。
+ * 授權兩條路：admin session cookie（站主在瀏覽器開管理/團頁），或
+ * LIFF 帶入的 uid == OWNER_LINE_USER_ID。其他人一律 403，
+ * 聯絡方式絕不進公開頁面（隱私底線）。
+ */
+function isOwnerRequest(req: Request): boolean {
+  const cookieHeader = req.headers.cookie ?? "";
+  const m = cookieHeader.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE_NAME}=([^;]+)`));
+  if (m && isValidSessionToken(decodeURIComponent(m[1]))) return true;
+  return false;
+}
+
+router.get("/g/:code/roster", async (req, res) => {
+  const uid = typeof req.query.uid === "string" ? req.query.uid : "";
+  const ownerId = process.env.OWNER_LINE_USER_ID;
+  const byLiff = Boolean(uid && ownerId && uid === ownerId);
+  if (!byLiff && !isOwnerRequest(req)) {
+    res.status(403).json({ error: "forbidden" });
+    return;
+  }
+  const ev = await getEventByCode(req.params.code);
+  if (!ev) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  res.json({ event: ev });
+});
+
+/**
+ * v14：團主在 /g 頁直接審核（LIFF 身分路徑；admin session 路徑走
+ * /api/party-admin/* 同名端點）。body: { lineUserId, action }，
+ * action = accept | decline | remove；身分不符一律 403。
+ */
+router.post("/g/:code/joins/:joinId/review", async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const uid = typeof body.lineUserId === "string" ? body.lineUserId : "";
+  const ownerId = process.env.OWNER_LINE_USER_ID;
+  if (!uid || !ownerId || uid !== ownerId) {
+    res.status(403).json({ error: "forbidden" });
+    return;
+  }
+  const action = body.action;
+  if (action !== "accept" && action !== "decline" && action !== "remove") {
+    res.status(400).json({ error: "action 必須是 accept | decline | remove" });
+    return;
+  }
+  const ev = await getEventByCode(req.params.code);
+  if (!ev) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  const joinId = Array.isArray(req.params.joinId) ? req.params.joinId[0] : req.params.joinId;
+  if (action === "remove") {
+    const updated = await removeJoin(ev.id, joinId);
+    if (!updated) {
+      res.status(404).json({ error: "join not found" });
+      return;
+    }
+    res.json({ event: updated });
+    return;
+  }
+  const result =
+    action === "accept" ? await acceptJoin(ev.id, joinId) : await declineJoin(ev.id, joinId);
+  if (result.kind === "notfound") {
+    res.status(404).json({ error: "join not found" });
+    return;
+  }
+  if (result.kind === "full") {
+    res.status(409).json({ error: "已額滿，無法再收", event: result.event });
+    return;
+  }
+  if (result.kind !== "ok") {
+    res.status(409).json({ error: "這筆申請已處理", event: result.event });
+    return;
+  }
+  if (action === "accept") await notifyJoinAccepted(result.event, result.join);
+  else await notifyJoinDeclined(result.event, result.join);
+  res.json({ event: result.event, join: result.join });
 });
 
 // ── 主揪管理頁（殼） ────────────────────────────────────────────
@@ -1252,7 +1562,9 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       var box = $("list"); box.innerHTML = "";
       (data.events || []).forEach(function (ev) {
         var card = document.createElement("div"); card.className = "card";
-        var names = ev.joins.length ? ev.joins.map(function (j) { return j.displayName; }).join("、") : "（還沒有人）";
+        var accNames = (ev.joins || []).filter(function (j) { return j.status === "accepted"; }).map(function (j) { return j.displayName; });
+        var names = accNames.length ? accNames.join("、") : "（還沒有人）";
+        if (ev.pendingCount) names += "（另有 " + ev.pendingCount + " 人申請中）";
         var when = new Date(ev.startsAt);
         var whenStr = (when.getMonth() + 1) + "/" + when.getDate() + " " + String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0");
         var typeLabel = ev.type === "escape" ? "密室逃脫" : "劇本殺";
@@ -1267,24 +1579,41 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         var needTxt = needTextClient(ev.needFemale || 0, ev.needMale || 0, ev.needAny || 0, !!ev.canCrossdress) || ev.needNote || ev.note || "";
         card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (needTxt ? "・" + needTxt : "") + (ev.beginnerOk ? "・新手可" : "") + (ev.roleNote ? "・指定角色：" + ev.roleNote : "") + (ev.contactNote ? "・主揪的話：" + ev.contactNote : "");
         card.querySelector(".names").textContent = "名單：" + names;
-        // v6：每筆報名一列＋移除鈕（清測試/誤報名單用），人數重載即重算
+        // v6→v14：每筆申請/報名一列：狀態徽章＋性別段＋聯絡/備註（只有
+        // 團主在管理頁看得到）；pending 給「收」「婉拒」，accepted 與
+        // declined 給「移除」（decline 是改狀態留紀錄，remove 才是刪列）。
         var jbox = card.querySelector(".joinrows");
         (ev.joins || []).forEach(function (j) {
           var row = document.createElement("div");
           row.className = "venue-row";
           var lab = document.createElement("span");
-          lab.textContent = j.displayName + (j.lineUserId ? "" : "（無 LINE 身分）");
-          var jb = document.createElement("button");
-          jb.type = "button";
-          jb.className = "sub";
-          jb.textContent = "移除";
-          jb.addEventListener("click", function () {
-            if (!confirm("要把「" + j.displayName + "」從《" + ev.title + "》的名單移除嗎？")) return;
-            fetch("/api/party-admin/events/" + ev.id + "/joins/" + j.id, { method: "DELETE" })
-              .then(function () { loadList(); });
-          });
+          var segTxt = j.segment === "male" ? "男" : j.segment === "female" ? "女" : j.segment === "any" ? "男女不限" : "";
+          var stTxt = j.status === "accepted" ? "已加入" : j.status === "pending" ? "待審核" : "已婉拒";
+          lab.textContent = j.displayName + (segTxt ? "（" + segTxt + "）" : "") + "・" + stTxt + (j.lineUserId ? "" : "・無 LINE 身分") + (j.contact ? "・聯絡：" + j.contact : "") + (j.note ? "・備註：" + j.note : "");
           row.appendChild(lab);
-          row.appendChild(jb);
+          function reviewBtn(label, act) {
+            var b = document.createElement("button");
+            b.type = "button";
+            b.className = "sub";
+            b.textContent = label;
+            b.addEventListener("click", function () {
+              if (act === "remove" && !confirm("要把「" + j.displayName + "」從《" + ev.title + "》的名單移除嗎？")) return;
+              var url = "/api/party-admin/events/" + ev.id + "/joins/" + j.id + (act === "remove" ? "" : "/" + act);
+              fetch(url, { method: act === "remove" ? "DELETE" : "POST" })
+                .then(function (r) { return r.json().then(function (bd) { return { s: r.status, bd: bd }; }); })
+                .then(function (res) {
+                  if (res.s !== 200) alert((res.bd && res.bd.error) || "操作失敗");
+                  loadList();
+                });
+            });
+            return b;
+          }
+          if (j.status === "pending") {
+            row.appendChild(reviewBtn("收", "accept"));
+            row.appendChild(reviewBtn("婉拒", "decline"));
+          } else {
+            row.appendChild(reviewBtn("移除", "remove"));
+          }
           jbox.appendChild(row);
         });
         var link = card.querySelector("a"); link.href = "/g/" + ev.code; link.textContent = "打開公開頁 /g/" + ev.code;

@@ -219,20 +219,45 @@ export interface PartyEvent {
   createdAt: number;
 }
 
+/** v14：報名改申請審核制（對照缺一角單團頁）：申請先 pending、
+ * 團主按「收」才變 accepted 佔位；婉拒 declined 不佔位、列保留。 */
+export type PartyJoinStatus = "pending" | "accepted" | "declined";
+
+/** v14：申請者自選的性別段（對照缺一角名單的「男女不限」標示）。 */
+export type PartyJoinSegment = "" | "male" | "female" | "any";
+
 export interface PartyJoin {
   id: string;
   eventId: string;
   lineUserId: string;
   displayName: string;
+  /** v14：審核狀態；v14 之前的舊資料一律視為 accepted。 */
+  status: PartyJoinStatus;
+  /** v14：申請者留的聯絡方式（只有團主看得到），"" = 未留 */
+  contact: string;
+  /** v14：申請備註（例「我只有一個人」），"" = 未留 */
+  note: string;
+  /** v14：申請的性別段（"" = 未選） */
+  segment: PartyJoinSegment;
   createdAt: number;
+}
+
+/** v14：性別段顯示字（名單列用）。 */
+export function joinSegmentLabel(seg: string | undefined): string {
+  if (seg === "male") return "男";
+  if (seg === "female") return "女";
+  if (seg === "any") return "男女不限";
+  return "";
 }
 
 export interface PartyEventWithJoins extends PartyEvent {
   joins: PartyJoin[];
-  /** 缺額 = seatsTotal − seatsTaken − joins 數（v2 公式）。 */
+  /** 缺額 = seatsTotal − seatsTaken − accepted 數（v14：pending/declined 不佔位）。 */
   spotsLeft: number;
-  /** 目前總人數 = seatsTaken + joins 數。 */
+  /** 目前總人數 = seatsTaken + accepted 數。 */
   headcount: number;
+  /** v14：待審核申請數（團主視角提示用）。 */
+  pendingCount: number;
 }
 
 function partyLog(fields: Record<string, unknown>): void {
@@ -439,8 +464,27 @@ async function ensureTables(db: Db): Promise<void> {
           line_user_id text NOT NULL,
           display_name text NOT NULL,
           created_at bigint NOT NULL,
+          status text NOT NULL DEFAULT 'accepted',
+          contact text NOT NULL DEFAULT '',
+          note text NOT NULL DEFAULT '',
+          segment text NOT NULL DEFAULT '',
           UNIQUE (event_id, line_user_id)
         )`,
+      );
+      // v14：申請審核制新欄位。status 的 DEFAULT 'accepted' 是刻意的：
+      // 既有舊列在 ADD COLUMN 時會被填成 accepted（v14 之前報名即入團，
+      // 語意正確）；新申請由 dbInsertJoin 明寫 'pending'，不靠預設值。
+      await db.execute(
+        sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'accepted'`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS contact text NOT NULL DEFAULT ''`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS note text NOT NULL DEFAULT ''`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS segment text NOT NULL DEFAULT ''`,
       );
     })().catch((err: unknown) => {
       ensurePromise = null;
@@ -663,7 +707,7 @@ async function syncFromDb(): Promise<boolean> {
           FROM party_events ORDER BY created_at DESC`,
     );
     const joinRows = await mod.db.execute(
-      sql`SELECT id, event_id, line_user_id, display_name, created_at
+      sql`SELECT id, event_id, line_user_id, display_name, created_at, status, contact, note, segment
           FROM party_joins ORDER BY created_at ASC`,
     );
     const scriptRows = await mod.db.execute(
@@ -797,6 +841,15 @@ function rowToJoin(r: Record<string, unknown>): PartyJoin {
     eventId: String(r.event_id),
     lineUserId: String(r.line_user_id),
     displayName: String(r.display_name),
+    // v14：status 只認三值，其餘（含舊資料 null/缺欄）一律視為 accepted。
+    status:
+      r.status === "pending" || r.status === "declined" ? r.status : "accepted",
+    contact: String(r.contact ?? ""),
+    note: String(r.note ?? ""),
+    segment:
+      r.segment === "male" || r.segment === "female" || r.segment === "any"
+        ? r.segment
+        : "",
     createdAt: Number(r.created_at),
   };
 }
@@ -821,12 +874,27 @@ async function dbInsertJoin(j: PartyJoin): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_joins (id, event_id, line_user_id, display_name, created_at)
-          VALUES (${j.id}, ${j.eventId}, ${j.lineUserId}, ${j.displayName}, ${j.createdAt})
+      sql`INSERT INTO party_joins (id, event_id, line_user_id, display_name, created_at, status, contact, note, segment)
+          VALUES (${j.id}, ${j.eventId}, ${j.lineUserId}, ${j.displayName}, ${j.createdAt}, ${j.status}, ${j.contact}, ${j.note}, ${j.segment})
           ON CONFLICT (event_id, line_user_id) DO NOTHING`,
     );
   } catch (err) {
     partyLog({ msg: "join insert failed, memory only", err: String(err) });
+  }
+}
+
+/** v14：審核結果（accept/decline）與婉拒後重新申請的欄位更新。 */
+async function dbUpdateJoin(j: PartyJoin): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`UPDATE party_joins SET status = ${j.status}, contact = ${j.contact}, note = ${j.note}, segment = ${j.segment}, display_name = ${j.displayName}, created_at = ${j.createdAt}
+          WHERE id = ${j.id}`,
+    );
+  } catch (err) {
+    partyLog({ msg: "join update failed, memory only", err: String(err) });
   }
 }
 
@@ -1112,16 +1180,33 @@ function parseBool(v: unknown): boolean {
 
 const LINE_USER_ID_RE = /^[A-Za-z0-9_-]{5,64}$/;
 
+export interface JoinInput {
+  lineUserId: string;
+  displayName: string;
+  /** v14：聯絡方式（選填；bot 申請可留空，團主靠 LINE 身分聯絡） */
+  contact: string;
+  /** v14：申請備註（選填） */
+  note: string;
+  /** v14：申請的性別段（選填，"" = 未選） */
+  segment: PartyJoinSegment;
+}
+
 export function validateJoinInput(
   raw: Record<string, unknown>,
-): { ok: true; value: { lineUserId: string; displayName: string } } | { ok: false; error: string } {
+): { ok: true; value: JoinInput } | { ok: false; error: string } {
   const lineUserId = typeof raw.lineUserId === "string" ? raw.lineUserId.trim() : "";
   if (!LINE_USER_ID_RE.test(lineUserId)) {
     return { ok: false, error: "lineUserId 格式不正確" };
   }
   const displayName = cleanText(raw.displayName, 50);
   if (!displayName) return { ok: false, error: "displayName 必填（1–50 字）" };
-  return { ok: true, value: { lineUserId, displayName } };
+  const contact = cleanOptionalText(raw.contact, 100) ?? "";
+  const note = cleanOptionalText(raw.note, 200) ?? "";
+  const segment: PartyJoinSegment =
+    raw.segment === "male" || raw.segment === "female" || raw.segment === "any"
+      ? raw.segment
+      : "";
+  return { ok: true, value: { lineUserId, displayName, contact, note, segment } };
 }
 
 // ── 主要操作 ────────────────────────────────────────────────────
@@ -1494,9 +1579,17 @@ export async function listVenuesCatalog(filter: CatalogFilter = {}): Promise<Ven
 
 function withJoins(ev: PartyEvent): PartyEventWithJoins {
   const joins = [...(memory.joins.get(ev.id) ?? [])].sort((a, b) => a.createdAt - b.createdAt);
-  // v2 缺額公式：總名額 − 開團已卡位 − 線上加入數。
-  const spotsLeft = Math.max(0, ev.seatsTotal - ev.seatsTaken - joins.length);
-  return { ...ev, joins, spotsLeft, headcount: ev.seatsTaken + joins.length };
+  // v14 缺額公式：總名額 − 開團已卡位 − 已收（accepted）人數。
+  // pending 是申請中、declined 是婉拒，都不佔位（申請審核制）。
+  const acceptedCount = joins.filter((j) => j.status === "accepted").length;
+  const spotsLeft = Math.max(0, ev.seatsTotal - ev.seatsTaken - acceptedCount);
+  return {
+    ...ev,
+    joins,
+    spotsLeft,
+    headcount: ev.seatsTaken + acceptedCount,
+    pendingCount: joins.filter((j) => j.status === "pending").length,
+  };
 }
 
 export async function getEventByCode(code: string): Promise<PartyEventWithJoins | null> {
@@ -1635,9 +1728,23 @@ export type JoinResult =
   | { kind: "owner"; event: PartyEventWithJoins }
   | { kind: "notfound" };
 
+/**
+ * v14：申請加入（原 joinEvent 語意升級）。送出後狀態 pending、不佔位，
+ * 等團主審核。回傳 kind 沿用舊名讓既有消費者少改：
+ *   "joined" = 新申請已建立（pending）；被婉拒過的人重新申請也走這裡
+ *              （同一列改回 pending 並更新聯絡/備註）。
+ *   "already" = 已有 pending 或 accepted 的申請/名額，重複申請擋下。
+ *   "full" = accepted 已額滿，不再收新申請。
+ */
 export async function joinEvent(
   code: string,
-  input: { lineUserId: string; displayName: string },
+  input: {
+    lineUserId: string;
+    displayName: string;
+    contact?: string;
+    note?: string;
+    segment?: PartyJoinSegment;
+  },
 ): Promise<JoinResult> {
   const found = await getEventByCode(code);
   if (!found) return { kind: "notfound" };
@@ -1650,14 +1757,35 @@ export async function joinEvent(
     return { kind: "owner", event: found };
   }
   const existing = found.joins.find((j) => j.lineUserId === input.lineUserId);
-  if (existing) return { kind: "already", join: existing, event: found };
+  if (existing && existing.status !== "declined") {
+    return { kind: "already", join: existing, event: found };
+  }
   if (found.status !== "open") return { kind: "closed", event: found };
   if (found.spotsLeft <= 0) return { kind: "full", event: found };
+  if (existing) {
+    // 被婉拒過 → 重新申請：同一列改回 pending，聯絡/備註以這次為準。
+    existing.status = "pending";
+    existing.displayName = input.displayName;
+    existing.contact = input.contact ?? "";
+    existing.note = input.note ?? "";
+    existing.segment = input.segment ?? "";
+    existing.createdAt = Date.now();
+    await dbUpdateJoin(existing);
+    return {
+      kind: "joined",
+      join: existing,
+      event: withJoins(memory.events.get(found.id)!),
+    };
+  }
   const join: PartyJoin = {
     id: randomUUID(),
     eventId: found.id,
     lineUserId: input.lineUserId,
     displayName: input.displayName,
+    status: "pending",
+    contact: input.contact ?? "",
+    note: input.note ?? "",
+    segment: input.segment ?? "",
     createdAt: Date.now(),
   };
   const list = memory.joins.get(found.id) ?? [];
@@ -1665,6 +1793,44 @@ export async function joinEvent(
   memory.joins.set(found.id, list);
   await dbInsertJoin(join);
   return { kind: "joined", join, event: withJoins(memory.events.get(found.id)!) };
+}
+
+export type ReviewResult =
+  | { kind: "ok"; join: PartyJoin; event: PartyEventWithJoins }
+  | { kind: "notfound" }
+  | { kind: "notpending"; join: PartyJoin; event: PartyEventWithJoins }
+  | { kind: "full"; join: PartyJoin; event: PartyEventWithJoins };
+
+/**
+ * v14：團主按「收」——pending → accepted 開始佔位。
+ * 額滿（accepted 已達總人數）擋下回 "full"，不硬塞。
+ */
+export async function acceptJoin(eventId: string, joinId: string): Promise<ReviewResult> {
+  await syncFromDb();
+  const ev = memory.events.get(eventId);
+  if (!ev) return { kind: "notfound" };
+  const join = (memory.joins.get(eventId) ?? []).find((j) => j.id === joinId);
+  if (!join) return { kind: "notfound" };
+  const cur = withJoins(ev);
+  if (join.status !== "pending") return { kind: "notpending", join, event: cur };
+  if (cur.spotsLeft <= 0) return { kind: "full", join, event: cur };
+  join.status = "accepted";
+  await dbUpdateJoin(join);
+  return { kind: "ok", join, event: withJoins(ev) };
+}
+
+/** v14：團主按「婉拒」——pending → declined（改狀態不刪列，留紀錄）。 */
+export async function declineJoin(eventId: string, joinId: string): Promise<ReviewResult> {
+  await syncFromDb();
+  const ev = memory.events.get(eventId);
+  if (!ev) return { kind: "notfound" };
+  const join = (memory.joins.get(eventId) ?? []).find((j) => j.id === joinId);
+  if (!join) return { kind: "notfound" };
+  const cur = withJoins(ev);
+  if (join.status !== "pending") return { kind: "notpending", join, event: cur };
+  join.status = "declined";
+  await dbUpdateJoin(join);
+  return { kind: "ok", join, event: withJoins(ev) };
 }
 
 // ── 日期格式（Asia/Taipei）與 OG 文案 ───────────────────────────

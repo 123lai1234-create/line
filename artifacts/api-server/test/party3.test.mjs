@@ -277,7 +277,7 @@ test("顯示面：/g 頁與 /party 列表用新組字、徽章、指定角色", 
   assert.match(g, /想玩醫生角/);
   assert.match(g, /主揪的話/);
   assert.match(g, /加我 LINE：busay/);
-  assert.match(g, /還缺 3 人/); // 總數顯示維持 spotsLeft
+  assert.match(g, /缺 3 人/); // v14：大標改「缺 X 人」，總數維持 spotsLeft
 
   const home = await (await fetch(`${base}/party`)).text();
   assert.match(home, /阿爾戈斯遺忘循環/);

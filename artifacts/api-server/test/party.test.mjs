@@ -174,8 +174,9 @@ test("公開頁 200 且 OG 標籤齊全、組字正確", async () => {
   assert.match(html, new RegExp(`property="og:image" content="[^"]*/og/${code}\\.png\\?v=0"`));
   assert.match(html, new RegExp(`property="og:url" content="[^"]*/g/${code}"`));
   assert.match(html, /property="og:description"/);
-  assert.match(html, /還缺 2 人/);
+  assert.match(html, /缺 2 人/);
   assert.match(html, /id="joinBtn"/);
+  assert.match(html, /申請加入/);
 });
 
 test("OG 海報圖回 1200×630 PNG 且不是空白圖", async () => {
@@ -189,36 +190,64 @@ test("OG 海報圖回 1200×630 PNG 且不是空白圖", async () => {
   assert.ok(buf.length > 15000, `poster too small (${buf.length}), text may not have rendered`);
 });
 
-test("加入流程：成功 → 重複不重複 → 滿團 409", async () => {
-  const join = (uid, name) =>
+test("申請流程（v14）：申請 pending 不佔位 → 團主收了才佔位 → 額滿擋新申請", async () => {
+  const join = (uid, name, extra = {}) =>
     fetch(`${base}/g/${code}/join`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ lineUserId: uid, displayName: name }),
+      body: JSON.stringify({ lineUserId: uid, displayName: name, ...extra }),
     });
+  const accept = (joinId) =>
+    api(`/api/party-admin/events/${eventId}/joins/${joinId}/accept`, { method: "POST" });
 
   const badUid = await join("x", "阿明");
   assert.equal(badUid.status, 400);
 
-  const a = await join("Uaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1", "阿明");
+  // 阿明申請（帶聯絡/備註）：pending、不佔位（count 0、spotsLeft 仍 2）
+  const a = await join("Uaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1", "阿明", {
+    contact: "line:aming",
+    note: "我只有一個人",
+  });
   assert.equal(a.status, 200);
   const aBody = await a.json();
   assert.equal(aBody.already, false);
-  assert.equal(aBody.count, 1);
+  assert.equal(aBody.status, "pending");
+  assert.equal(aBody.count, 0);
+  assert.equal(aBody.spotsLeft, 2);
+  assert.equal(aBody.join.contact, "line:aming");
+  assert.equal(aBody.join.note, "我只有一個人");
 
+  // 重複申請被擋（already）
   const dup = await join("Uaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1", "阿明");
   assert.equal(dup.status, 200);
   const dupBody = await dup.json();
   assert.equal(dupBody.already, true);
-  assert.equal(dupBody.count, 1);
+  assert.equal(dupBody.count, 0);
 
-  const st = await fetch(`${base}/g/${code}/status?uid=Uaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1`);
-  assert.equal((await st.json()).joined, true);
+  // status：還沒被收 → joined false、myStatus pending
+  const st1 = await (await fetch(`${base}/g/${code}/status?uid=Uaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1`)).json();
+  assert.equal(st1.joined, false);
+  assert.equal(st1.myStatus, "pending");
 
+  // 團主按「收」→ accepted、開始佔位
+  const acc = await accept(aBody.join.id);
+  assert.equal(acc.status, 200);
+  const accBody = await acc.json();
+  assert.equal(accBody.join.status, "accepted");
+  assert.equal(accBody.event.spotsLeft, 1);
+  const st2 = await (await fetch(`${base}/g/${code}/status?uid=Uaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1`)).json();
+  assert.equal(st2.joined, true);
+  assert.equal(st2.myStatus, "accepted");
+
+  // 小華申請＋被收 → 額滿
   const b = await join("Ubbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2", "小華");
   assert.equal(b.status, 200);
-  assert.equal((await b.json()).spotsLeft, 0);
+  const bBody = await b.json();
+  const accB = await accept(bBody.join.id);
+  assert.equal(accB.status, 200);
+  assert.equal((await accB.json()).event.spotsLeft, 0);
 
+  // 額滿後新申請 → 409
   const c = await join("Uccccccccccccccccccccccccccccccc3", "阿花");
   assert.equal(c.status, 409);
 
