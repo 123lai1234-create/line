@@ -2,6 +2,7 @@ import { randomUUID, randomBytes } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { PARTY_SCRIPT_SEEDS_WEB, PARTY_VENUE_SEEDS_WEB } from "./party-seed-data";
 import { PARTY_SCRIPT_ENRICH, PARTY_ESCAPE_ENRICH, PARTY_VENUE_ENRICH } from "./party-enrich-data";
+import { PARTY_PLAYED_META, PARTY_PLAYED_MARKS } from "./party-played-data";
 
 /** v5 種子形狀（手寫種子與抓取種子共用；抓取種子在 party-seed-data.ts）。 */
 export interface PartyScriptSeed {
@@ -149,7 +150,40 @@ export interface PartyScript {
   female: number;
   /** v8：劇本簡介，"" = 尚無（補抓植入後才有） */
   intro: string;
+  /** v19：站主在逃脫吧玩過的標記（party-played-data.ts 對名），未玩過為 undefined */
+  played?: PartyPlayedInfo;
   createdAt: number;
+}
+
+/** v19：「玩過」標記（來源 escape.bar 站主公開清單，詳 party-played-data.ts）。 */
+export interface PartyPlayedInfo {
+  source: string;
+  /** 抓取日期（yyyy-mm-dd）；注意這不是遊玩日期，頁面不秀日期 */
+  fetchedAt: string;
+  tier: "exact" | "normalized" | "nameOnly";
+  /** 只有主題名對上、工作室對不上（tier=nameOnly 時 true，供站主確認） */
+  studioMismatch: boolean;
+  /** 逃脫吧類型標籤（密室逃脫／實境解謎／沉浸劇場／角色扮演／活動） */
+  playedType: string;
+}
+
+// 目錄主題 id 是植入時的隨機 UUID，故標記以「主題名|工作室」自然鍵
+// 對應（資料產生方式與逐筆結果見 party-played-data.ts 檔頭）。
+const PLAYED_MARK_BY_KEY = new Map(
+  PARTY_PLAYED_MARKS.map((m) => [`${m.name}|${m.studio}`, m] as const),
+);
+
+/** 查一筆目錄主題的「玩過」標記；沒玩過回 undefined。 */
+export function playedInfoFor(name: string, studio: string): PartyPlayedInfo | undefined {
+  const m = PLAYED_MARK_BY_KEY.get(`${name}|${studio}`);
+  if (!m) return undefined;
+  return {
+    source: PARTY_PLAYED_META.source,
+    fetchedAt: PARTY_PLAYED_META.fetchedAt,
+    tier: m.tier,
+    studioMismatch: m.studioMismatch,
+    playedType: m.playedType,
+  };
 }
 
 /**
@@ -1388,7 +1422,15 @@ export function validateCreateScript(
 /** 劇本目錄（照建立順序，種子在最前面）。 */
 export async function listScripts(): Promise<PartyScript[]> {
   await syncFromDb();
-  return [...memory.scripts.values()].sort((a, b) => a.createdAt - b.createdAt);
+  const all = [...memory.scripts.values()].sort((a, b) => a.createdAt - b.createdAt);
+  // v19：掛上「玩過」標記（自然鍵對名，見 playedInfoFor）。
+  for (const s of all) {
+    if (!s.played) {
+      const info = playedInfoFor(s.name, s.studio);
+      if (info) s.played = info;
+    }
+  }
+  return all;
 }
 
 export async function createScript(input: CreateScriptInput): Promise<PartyScript> {

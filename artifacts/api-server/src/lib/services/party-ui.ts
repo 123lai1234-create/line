@@ -194,6 +194,8 @@ export const UI_CSS2 = `
 .sgi b{display:block;font-size:14px;margin-top:7px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .sgi small{color:var(--mute);font-size:12px;display:block}
 .sgi .op{display:inline-block;margin-top:3px;background:#fdf0f5;color:var(--acc);font-size:11.5px;font-weight:800;border-radius:99px;padding:2px 8px}
+.sgi .pld{display:inline-block;margin-top:3px;margin-left:4px;background:#e7f6ec;color:#1e7a3c;font-size:11.5px;font-weight:800;border-radius:99px;padding:2px 8px}
+.sgi .op + .pld{margin-left:0}
 /* ---- 空狀態 ---- */
 .emp{text-align:center;padding:52px 16px 40px;color:var(--sub)}
 .emp .big{font-size:19px;font-weight:800;color:var(--ink);margin:0 0 4px}
@@ -403,8 +405,9 @@ export const UI_CSS3 = `
 .store-logo .stlogo{width:104px;height:104px}
 .store-logo .stlogo .cv i{font-size:42px}
 .fol{border:1.5px solid var(--ink);background:#fff;border-radius:99px;padding:7px 15px;font-weight:800;font-size:13.5px;flex:none}
-.insrch{display:flex;margin:10px 0 4px}
-.insrch input{flex:1;font:inherit;font-size:15.5px;padding:12px 16px;border:1px solid var(--line);border-radius:99px;background:#fff;outline:none}
+.insrch{display:flex;gap:8px;margin:10px 0 4px}
+.insrch select{font:inherit;font-size:15.5px;padding:12px 10px;border:1px solid var(--line);border-radius:99px;background:#fff;outline:none;flex:none}
+.insrch input{flex:1;min-width:0;font:inherit;font-size:15.5px;padding:12px 16px;border:1px solid var(--line);border-radius:99px;background:#fff;outline:none}
 .insrch input:focus{border-color:rgba(204,40,96,.5)}
 .sgb{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;list-style:none;margin:12px 0 0;padding:0}
 .brk a{position:relative;display:block;border-radius:14px;overflow:hidden}
@@ -606,13 +609,15 @@ export interface ScriptCardData {
   meta: string;
   open: number;
   kind: "larp" | "escape";
+  /** v19：站主玩過（逃脫吧清單對名），true 才出綠色「玩過」標 */
+  played?: boolean;
 }
 
 /** 劇本/密室小卡（翻翻劇本、目錄格共用）；meta 首段一律是類別（劇本/密室），混列時也分得清 */
 export function scriptCardHtml(s: ScriptCardData): string {
   const kindWord = s.kind === "escape" ? "密室" : "劇本";
   const meta = [kindWord, ...s.meta.split("・").filter((g) => g !== kindWord)].join("・");
-  return `<li class="sgi"><a href="/s/${esc(s.id)}">${coverHtml(s.cover, s.name)}<b>${esc(s.name)}</b><small>${esc(meta)}</small>${s.open > 0 ? `<span class="op">${s.open} 團缺人</span>` : ""}</a></li>`;
+  return `<li class="sgi"><a href="/s/${esc(s.id)}">${coverHtml(s.cover, s.name)}<b>${esc(s.name)}</b><small>${esc(meta)}</small>${s.open > 0 ? `<span class="op">${s.open} 團缺人</span>` : ""}${s.played ? `<span class="pld">✓ 玩過</span>` : ""}</a></li>`;
 }
 
 /** 店家卡：圓形 logo＋粉紅漸層環、店名、粉紅「N 團缺人」（照範本） */
