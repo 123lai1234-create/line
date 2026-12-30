@@ -270,19 +270,20 @@ test("步進器開團：缺額總數大於總名額 → 400；need 欄位爛資�
 
 test("顯示面：/g 頁與 /party 列表用新組字、徽章、指定角色", async () => {
   const g = await (await fetch(`${base}/g/${stepperCode}`)).text();
-  assert.match(g, /缺 2 女・1 男・可反串/);
+  // v16：缺額組字照範本（男→女→不限、空白分隔），徽章獨立成 chip
+  assert.match(g, /缺 1 男 2 女/);
   assert.match(g, /可反串/);
   assert.match(g, /新手可/);
   assert.match(g, /指定角色/);
   assert.match(g, /想玩醫生角/);
   assert.match(g, /主揪的話/);
   assert.match(g, /加我 LINE：busay/);
-  assert.match(g, /缺 3 人/); // v14：大標改「缺 X 人」，總數維持 spotsLeft
+  assert.match(g, /還缺 3 個/); // 座位點陣 aria-label：總缺額維持 spotsLeft
 
   const home = await (await fetch(`${base}/party`)).text();
   assert.match(home, /阿爾戈斯遺忘循環/);
-  assert.match(home, /缺 2 女・1 男・可反串/);
-  assert.match(home, /現在缺人的團/);
+  assert.match(home, /缺 1 男 2 女/);
+  assert.match(home, /團缺人/);
 });
 
 test("管理頁 HTML：點選式開團 UI 關鍵元素齊全", async () => {

@@ -284,24 +284,28 @@ test("隱私：公開 /g 頁不含聯絡方式；roster 只有團主拿得到", 
   assert.equal(byCookie.status, 200);
 });
 
-test("/g 頁 v14 版面：大字時間、缺 X 人、座位格、價格、分享到群組鈕", async () => {
+test("/g 頁 v16 版面（照範本 que1go）：日期時間、缺 X 人、座位點陣、價格、分享鈕", async () => {
   const ev = await makeEvent({ seatsTotal: 6, seatsTaken: 2, fee: 750 });
   const a = await apply(ev.code, AMIN, "阿明");
   await adminJson(`/api/party-admin/events/${ev.id}/joins/${a.body.join.id}/accept`, { method: "POST" });
   const page = await (await realFetch(`${base}/g/${ev.code}`)).text();
-  assert.match(page, /2\/14 週日 19:00/);
+  assert.match(page, /2\/14 週日/);
+  assert.match(page, /19:00/);
   assert.match(page, /缺 3 人/); // 6 − 2 − 1
-  assert.equal((page.match(/class="seat taken"/g) ?? []).length, 3);
-  assert.equal((page.match(/class="seat free"/g) ?? []).length, 3);
+  // v16 座位點陣：.seats 內共 6 點，缺額 3 點為 .need（空心）
+  const seatsSeg = page.slice(page.indexOf('class="seats"'), page.indexOf("</div>", page.indexOf('class="seats"')));
+  assert.equal((seatsSeg.match(/<i/g) ?? []).length, 6);
+  assert.equal((seatsSeg.match(/class="need"/g) ?? []).length, 3);
   assert.match(page, /750 元/);
   assert.match(page, /分享到群組/);
   assert.match(page, /這一團/);
-  assert.match(page, /申請加入/);
-  // pending 的人不進公開名單也不進座位格
+  assert.match(page, /我要加入/);
+  // pending 的人不進公開名單也不進座位點陣
   await apply(ev.code, BOB, "小寶");
   const page2 = await (await realFetch(`${base}/g/${ev.code}`)).text();
   assert.doesNotMatch(page2, /小寶/);
-  assert.equal((page2.match(/class="seat taken"/g) ?? []).length, 3);
+  const seatsSeg2 = page2.slice(page2.indexOf('class="seats"'), page2.indexOf("</div>", page2.indexOf('class="seats"')));
+  assert.equal((seatsSeg2.match(/class="need"/g) ?? []).length, 3);
 });
 
 test("LIFF 團主審核端點：身分不符 403；團主可收/婉拒/移除", async () => {

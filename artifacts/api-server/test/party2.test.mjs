@@ -279,9 +279,9 @@ test("公開首頁（v9 照 que1go 結構）：標語、缺人團清單、翻翻
   const home = await (await fetch(`${base}/party`)).text();
   assert.match(home, /property="og:title" content="不說揪團｜台灣劇本殺揪團、密室揪團"/);
   assert.match(home, /\/og\/default\.png/);
-  assert.match(home, /href="\/party-admin">主揪開團<\/a>/);
+  assert.match(home, /href="\/party-admin">我要開團<\/a>/);
   assert.match(home, /這個劇本，還缺你一角/);
-  assert.match(home, /現在缺人的團/);
+  assert.match(home, /團缺人/);
   assert.match(home, /無盡夏的謊言/);
   assert.match(home, /密室大逃脫/);
   assert.doesNotMatch(home, /過期團/);

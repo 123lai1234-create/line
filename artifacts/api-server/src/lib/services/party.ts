@@ -214,6 +214,8 @@ export interface PartyEvent {
   contactNote: string;
   /** v5：封面圖原始網址（開團選到目錄劇本時由該劇本帶入），"" = 無 */
   coverUrl: string;
+  /** v16：主揪補貼（自由文字，例「500」或「每人 500 元」），"" = 無補貼（對照缺一角 sub）。 */
+  subsidy: string;
   hostName: string;
   status: PartyEventStatus;
   createdAt: number;
@@ -439,6 +441,10 @@ async function ensureTables(db: Db): Promise<void> {
       // 公開頁仍顯示；來源存檔路徑只留在 scripts，不進公開頁資料）。
       await db.execute(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS cover_url text NOT NULL DEFAULT ''`,
+      );
+      // v16：主揪補貼（對照缺一角 sub 欄位；卡片標籤＋補貼篩選用）。
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS subsidy text NOT NULL DEFAULT ''`,
       );
       // v5 場地目錄（取代 v4 的 PARTY_VENUES 寫死常數；常數保留為種子
       // 來源與管理頁靜態退路）。
@@ -703,7 +709,7 @@ async function syncFromDb(): Promise<boolean> {
   try {
     await ensureTables(mod.db);
     const evRows = await mod.db.execute(
-      sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url
+      sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy
           FROM party_events ORDER BY created_at DESC`,
     );
     const joinRows = await mod.db.execute(
@@ -795,6 +801,7 @@ function rowToEvent(r: Record<string, unknown>): PartyEvent {
     roleNote: String(r.role_note ?? ""),
     contactNote: String(r.contact_note ?? ""),
     coverUrl: String(r.cover_url ?? ""),
+    subsidy: String(r.subsidy ?? ""),
     hostName: String(r.host_name),
     status: r.status === "closed" ? "closed" : "open",
     createdAt: Number(r.created_at),
@@ -860,8 +867,8 @@ async function dbInsertEvent(ev: PartyEvent): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url)
-          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote}, ${ev.needMale}, ${ev.needFemale}, ${ev.needAny}, ${ev.canCrossdress ? 1 : 0}, ${ev.beginnerOk ? 1 : 0}, ${ev.roleNote}, ${ev.coverUrl})`,
+      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy)
+          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote}, ${ev.needMale}, ${ev.needFemale}, ${ev.needAny}, ${ev.canCrossdress ? 1 : 0}, ${ev.beginnerOk ? 1 : 0}, ${ev.roleNote}, ${ev.coverUrl}, ${ev.subsidy})`,
     );
   } catch (err) {
     partyLog({ msg: "event insert failed, memory only", err: String(err) });
@@ -1048,6 +1055,8 @@ export interface CreateEventInput {
   contactNote: string;
   /** v5 封面圖原始網址（開團選到目錄劇本時帶入），"" = 無 */
   coverUrl: string;
+  /** v16 主揪補貼（自由文字），"" = 無 */
+  subsidy: string;
   hostName: string;
 }
 
@@ -1140,6 +1149,8 @@ export function validateCreateEvent(
   if (roleNote === null) return { ok: false, error: "roleNote 最多 100 字" };
   const coverUrl = cleanCoverUrl(raw.coverUrl);
   if (coverUrl === null) return { ok: false, error: "coverUrl 必須是 http(s) 網址（最多 500 字）" };
+  const subsidy = cleanOptionalText(raw.subsidy, 50);
+  if (subsidy === null) return { ok: false, error: "subsidy 最多 50 字" };
   return {
     ok: true,
     value: {
@@ -1149,6 +1160,7 @@ export function validateCreateEvent(
       hostName,
       city,
       coverUrl,
+      subsidy,
       needNote,
       needMale,
       needFemale,
@@ -1251,6 +1263,7 @@ export async function createEvent(input: CreateEventInput): Promise<PartyEvent> 
     roleNote: input.roleNote,
     contactNote: input.contactNote,
     coverUrl: input.coverUrl,
+    subsidy: input.subsidy,
     hostName: input.hostName,
     status: "open",
     createdAt: Date.now(),

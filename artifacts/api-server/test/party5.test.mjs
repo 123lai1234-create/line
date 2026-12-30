@@ -377,13 +377,14 @@ test("照 que1go 結構：城市頁/類型頁/店家列表/店家頁", async () 
   assert.match(groups, /台北市大安區測試路1號/);
   const genre = await (await realFetch(`${base}/scripts/${encodeURIComponent("情感")}`)).text();
   assert.match(genre, /情感劇本殺/);
-  assert.match(genre, /《城市測試本》6 人本/);
+  assert.match(genre, /城市測試本/);
+  assert.match(genre, /6 人/);
   const stores = await (await realFetch(`${base}/stores/${encodeURIComponent("台北")}`)).text();
   assert.match(stores, /城市店/);
   assert.match(stores, /台北市大安區測試路1號/);
   const store = await (await realFetch(`${base}/store/${v.id}`)).text();
   assert.match(store, /城市店/);
-  assert.match(store, /1 本劇本/);
+  assert.match(store, /1 款作品/);
   assert.match(store, new RegExp(`/s/${sc.id}`));
   assert.equal((await realFetch(`${base}/store/nope`)).status, 404);
 });
