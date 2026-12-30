@@ -147,8 +147,16 @@ function renderEventPage(
       )
       .join("");
   const rosterHtml = rosterRows
-    ? `<ul class="who">${rosterRows}</ul>${pendingCount ? `<p style="color:var(--mute);font-size:13.5px;margin:8px 0 0">另有 ${pendingCount} 人申請中，等主揪回覆。</p>` : ""}`
+    ? `<ul class="who">${rosterRows}</ul>`
     : `<p style="color:var(--mute)">還沒有人加入，快來卡位。</p>`;
+  const pendingHtml = pendingCount
+    ? `<h2>想跟的人</h2><p style="color:var(--mute)">另有 ${pendingCount} 人想跟這一團，等主揪回覆。</p>`
+    : "";
+  const needLabels = [
+    ...Array.from({ length: ev.needMale }, () => "男"),
+    ...Array.from({ length: ev.needFemale }, () => "女"),
+    ...Array.from({ length: ev.needAny }, () => ""),
+  ];
 
   const facts: Array<[string, string]> = [];
   facts.push(["分類", PARTY_TYPE_LABELS[ev.type]]);
@@ -171,19 +179,22 @@ function renderEventPage(
   <div class="gc1">
     ${ev.coverUrl ? `<div class="bg" aria-hidden="true"><img src="${escapeHtml(ev.coverUrl)}" alt=""></div>` : ""}
     <a class="fb" href="/party" aria-label="回找團">${FILTER_ICONS.back}</a>
+    <span class="gt">${escapeHtml(main)}</span>
     <button class="sh1" id="shareBtn" type="button" aria-label="分享這一團">${FILTER_ICONS.share}</button>
     <div class="im">${coverHtml(ev.coverUrl, ev.title)}</div>
   </div>
   <div class="gp1">
-    <div class="host"><span class="av" aria-hidden="true">${escapeHtml(ev.hostName.slice(0, 1) || "揪")}</span><b>${escapeHtml(ev.hostName)}</b><small>主揪</small></div>
     <h1>${escapeHtml(ev.title)}</h1>
-    <div class="ty"><span>${escapeHtml(main)}</span>${genres.filter((g) => g !== main).map((g) => `<a href="/scripts/${encodeURIComponent(g)}">${escapeHtml(g)}</a>`).join("")}${badges.map((b) => `<span>${escapeHtml(b)}</span>`).join("")}${sc ? `<a class="intro-link" href="/s/${sc.id}">劇本介紹 ›</a>` : ""}</div>
+    <p class="bigneed${full ? " full" : ""}">${escapeHtml(need)}</p>
+    <div class="host"><span class="av" aria-hidden="true">${escapeHtml(ev.hostName.slice(0, 1) || "揪")}</span><b>${escapeHtml(ev.hostName)}</b><small>主揪</small><button class="fol" id="folBtn" type="button" style="margin-left:auto">＋關注</button></div>
     <p class="dd">日期 <b>${escapeHtml(fmtD(ev.startsAt))}</b><span class="tm">${escapeHtml(fmtT(ev.startsAt))} 開始</span></p>
+    <p class="dd">人數 <b>${ev.headcount} / ${ev.seatsTotal} 人</b></p>
     ${venue ? `<a class="pl1" href="/store/${venue.id}">${FILTER_ICONS.pin}${escapeHtml(placeText)}<span class="chev">›</span></a>` : `<p class="pl1">${FILTER_ICONS.pin}${escapeHtml(placeText)}</p>`}
+    <div class="ty"><span>${escapeHtml(main)}</span>${genres.filter((g) => g !== main).map((g) => `<a href="/scripts/${encodeURIComponent(g)}">${escapeHtml(g)}</a>`).join("")}${badges.map((b) => `<span>${escapeHtml(b)}</span>`).join("")}${sc ? `<a class="intro-link" href="/s/${sc.id}">劇本介紹 ›</a>` : ""}</div>
   </div>
   <div class="gs1"><div class="card">
-    <div class="nd"><strong${full ? ' class="full"' : ""}>${escapeHtml(need)}</strong>${ev.roleNote ? `<span class="role">指定角色：${escapeHtml(ev.roleNote)}</span>` : ""}<span class="pr">${ev.subsidy ? `<span class="mo">主揪補貼 ${escapeHtml(ev.subsidy)}</span>` : ""}<b>${ev.fee > 0 ? `${ev.fee.toLocaleString("zh-Hant")} 元` : "免費"}</b><small>每人費用</small></span></div>
-    ${seatsHtml(ev.seatsTotal, ev.headcount, ev.spotsLeft)}
+    <div class="nd">${ev.roleNote ? `<span class="role">指定角色：${escapeHtml(ev.roleNote)}</span>` : ""}<span class="pr">${ev.subsidy ? `<span class="mo">主揪補貼 ${escapeHtml(ev.subsidy)}</span>` : ""}<b>${ev.fee > 0 ? `${ev.fee.toLocaleString("zh-Hant")} 元` : "免費"}</b><small>每人費用</small></span></div>
+    ${seatsHtml(ev.seatsTotal, ev.headcount, ev.spotsLeft, 0, needLabels)}
     <div class="da" id="applyBox">
       <div id="applyForm" class="joinbox">
         <label for="fContact">聯絡方式（團主確認後找得到你）</label>
@@ -198,25 +209,37 @@ function renderEventPage(
   </div></div>
   <div class="gb1">
     <div>
-      <h2>報名的人</h2>
-      ${rosterHtml}
-      <div id="ownerCard" hidden>
-        <h2>報名的人・團主審核</h2>
-        <div id="ownerRoster"></div>
-      </div>
       <h2>這一團</h2>
       <dl class="dl1">${factsHtml}</dl>
+      ${sc?.intro ? `<h2>劇本介紹</h2><p class="intro-t">${escapeHtml(sc.intro)}</p>` : ""}
       ${ev.contactNote ? `<div class="bx pk" style="margin-top:16px"><b class="t">主揪的話</b><p>${escapeHtml(ev.contactNote)}</p></div>` : ""}
-      ${sc?.intro ? `<h2>故事簡介</h2><p class="intro-t">${escapeHtml(sc.intro)}</p>` : ""}
+      <h2>團員</h2>
+      ${rosterHtml}
+      ${pendingHtml}
+      <div id="ownerCard" hidden>
+        <h2>團員・團主審核</h2>
+        <div id="ownerRoster"></div>
+      </div>
     </div>
     <div>
       ${opts.isAdmin ? `<h2>團主操作</h2><div class="ops"><a class="bt line" href="/party-admin">到管理頁修改／取消這一團</a></div>` : ""}
       <h2>分享</h2>
-      <div class="ops"><button class="bt line" id="shareBtn2" type="button">分享到群組</button></div>
+      <div class="ops"><button class="bt line" id="shareBtn2" type="button">分享這一團</button></div>
     </div>
   </div>
   ${othersHtml}
   <div class="bar"><div class="in"><span class="lf"><b${full ? ' class="full"' : ""}>${escapeHtml(need)}</b><small>${escapeHtml(fmtD(ev.startsAt))} ${escapeHtml(fmtT(ev.startsAt))}・${ev.fee > 0 ? `${ev.fee.toLocaleString("zh-Hant")} 元` : "免費"}</small></span><button class="bt pink" id="barBtn" type="button">${opts.isAdmin ? "管理這團" : joinable ? "我要加入" : escapeHtml(statusLabel(ev))}</button></div></div>
+  <div class="shm" id="shareModal" hidden><div class="shmb" role="dialog" aria-modal="true" aria-label="分享這一團">
+    <h3>分享這一團</h3>
+    <div class="pv">${coverHtml(ev.coverUrl, ev.title)}<span><b>${escapeHtml(ev.title)}</b><small>${escapeHtml(need)}・${escapeHtml(fmtD(ev.startsAt))}</small></span></div>
+    <div class="row4">
+      <a id="shLine" href="https://line.me/R/share?text=${encodeURIComponent(`${ev.title}｜${need} ${pageUrl}`)}" target="_blank" rel="noopener">LINE群組</a>
+      <button id="shOther" type="button">其他地方</button>
+      <button id="shCopy" type="button">複製文字</button>
+      <a href="/og/${escapeHtml(ev.code)}.png" download>存圖片</a>
+    </div>
+    <button class="bt line" id="shClose" type="button" style="width:100%;margin-top:12px">關閉</button>
+  </div></div>
   <div id="toast" hidden>已複製連結</div>
 </article>
 <script>window.__PARTY__ = { code: ${JSON.stringify(ev.code)}, liffId: ${JSON.stringify(liffId)}, joinable: ${joinable}, eventId: ${JSON.stringify(ev.id)}, isAdmin: ${opts.isAdmin} };</script>
@@ -232,16 +255,24 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     t.textContent = msg; t.hidden = false;
     setTimeout(function () { t.hidden = true; }, 2000);
   }
-  function doShare() {
-    var url = location.href;
-    if (navigator.share) {
-      navigator.share({ title: document.title, text: document.title, url: url }).catch(function () {});
-    } else if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(url).then(function () { toast("已複製連結，去貼到群組吧"); }).catch(function () {});
-    }
-  }
-  var sb = document.getElementById("shareBtn"); if (sb) sb.addEventListener("click", doShare);
-  var sb2 = document.getElementById("shareBtn2"); if (sb2) sb2.addEventListener("click", doShare);
+  var shareModal = document.getElementById("shareModal");
+  function openShare() { if (shareModal) shareModal.hidden = false; }
+  function closeShare() { if (shareModal) shareModal.hidden = true; }
+  var sb = document.getElementById("shareBtn"); if (sb) sb.addEventListener("click", openShare);
+  var sb2 = document.getElementById("shareBtn2"); if (sb2) sb2.addEventListener("click", openShare);
+  var shClose = document.getElementById("shClose"); if (shClose) shClose.addEventListener("click", closeShare);
+  if (shareModal) shareModal.addEventListener("click", function (e) { if (e.target === shareModal) closeShare(); });
+  var shOther = document.getElementById("shOther");
+  if (shOther) shOther.addEventListener("click", function () {
+    if (navigator.share) { navigator.share({ title: document.title, text: document.title, url: location.href }).catch(function () {}); }
+    else if (navigator.clipboard) { navigator.clipboard.writeText(location.href).then(function () { toast("已複製連結"); }).catch(function () {}); }
+  });
+  var shCopy = document.getElementById("shCopy");
+  if (shCopy) shCopy.addEventListener("click", function () {
+    if (navigator.clipboard) navigator.clipboard.writeText(document.title + " " + location.href).then(function () { toast("已複製文字，去貼到群組吧"); }).catch(function () {});
+  });
+  var folBtn = document.getElementById("folBtn");
+  if (folBtn) folBtn.addEventListener("click", function () { toast("主揪關注功能即將推出"); });
   var barBtn = document.getElementById("barBtn");
   if (barBtn) barBtn.addEventListener("click", function () {
     if (cfg.isAdmin) { location.href = "/party-admin"; return; }
@@ -468,6 +499,7 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     ogImage,
     active: "home",
     hideTab: true,
+    loggedIn: opts.isAdmin,
     extraHead: `<meta property="og:url" content="${escapeHtml(pageUrl)}">
 <meta property="og:site_name" content="不說揪團">
 <meta name="twitter:card" content="summary_large_image">
@@ -611,6 +643,7 @@ function renderScriptPage(
     desc,
     ogImage: sc.coverUrl || `${base}/og/default.png`,
     active: "scripts",
+    loggedIn: isOwnerRequest(req),
     extraHead: `<meta property="og:url" content="${escapeHtml(pageUrl)}">
 <meta property="og:site_name" content="不說揪團">
 <meta name="twitter:card" content="summary_large_image">
@@ -797,7 +830,7 @@ router.get("/party", async (req, res) => {
   // 篩選資料：劇本 picker（有開團的排前面、帶 kind 供分組）、場地（城市→店名）、私團名單
   const pickerScripts = [...scripts]
     .sort((a, b) => (openByTitle.get(b.name) ?? 0) - (openByTitle.get(a.name) ?? 0))
-    .map((s) => ({ n: s.name, c: s.coverUrl, k: s.kind }));
+    .map((s) => ({ n: s.name, c: s.coverUrl, k: s.kind, o: openByTitle.get(s.name) ?? 0 }));
   const vnMap: Record<string, string[]> = {};
   const privNames: string[] = [];
   for (const v of venues) {
@@ -830,6 +863,7 @@ router.get("/party", async (req, res) => {
     ${pill("fp-sub", "主揪補貼", false)}
   </div>
   ${bannerHtml}
+  <div class="sh"><h2>現在缺人的團</h2></div>
   <ul class="grid" id="gl">${cards.map(eventCardHtml).join("")}</ul>
   <div class="emp" id="emp" ${cards.length ? "hidden" : ""}>${cards.length ? "" : `<p class="big">目前沒有招募中的團</p><p>還沒有人開團，成為第一個主揪吧！</p><div class="row"><a class="bt pink" href="/party/host">主揪開團</a></div>`}</div>
   ${picks.length ? `<div class="sh"><h2>翻翻劇本</h2><a href="/scripts">看全部 ${larpScripts.length} 本 ›</a></div><ul class="sg">${picks.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind })).join("")}</ul>` : ""}
@@ -848,6 +882,7 @@ router.get("/party", async (req, res) => {
       desc: "看現在哪些劇本殺和密室還缺人，挑一團就能加入。",
       ogImage: `${baseUrl(req)}/og/default.png`,
       active: "home",
+      loggedIn: isOwnerRequest(req),
       body,
     }),
   );
@@ -894,6 +929,7 @@ router.get("/groups/:city", async (req, res) => {
       desc: `${city}現在缺人的劇本殺、密室團與店家一覽。`,
       ogImage: `${baseUrl(req)}/og/default.png`,
       active: "home",
+      loggedIn: isOwnerRequest(req),
       body,
     }),
   );
@@ -908,7 +944,8 @@ router.get("/scripts", async (req, res) => {
     <a href="/scripts"${!k && !q ? ' aria-current="page"' : ""}>全部</a>
     <a href="/scripts?k=larp"${k === "larp" ? ' aria-current="page"' : ""}>劇本殺</a>
     <a href="/scripts?k=escape"${k === "escape" ? ' aria-current="page"' : ""}>密室逃脫</a>
-  </div>`;
+  </div>
+  <form class="insrch" action="/scripts" method="get" role="search"><input type="search" name="q" placeholder="搜尋劇本名" aria-label="搜尋劇本名" value="${escapeHtml(q)}">${k ? `<input type="hidden" name="k" value="${k}">` : ""}</form>`;
   const toSc = (sc: PartyScript) => ({
     id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc),
     open: openByTitle.get(sc.name) ?? 0, kind: sc.kind,
@@ -927,14 +964,14 @@ router.get("/scripts", async (req, res) => {
     const larpScripts = scripts.filter((s) => s.kind !== "escape");
     const escapeScripts = scripts.filter((s) => s.kind === "escape");
     const genres = allGenres(larpScripts);
-    const brick = (href: string, label: string, count: number, cover: string) =>
-      `<li class="sgi"><a href="${escapeHtml(href)}">${coverHtml(cover, label)}<b>${escapeHtml(label)}</b><small>${count} 款</small></a></li>`;
+    const brick = (href: string, label: string, count: number, cover: string, unit = "本") =>
+      `<li class="brk"><a href="${escapeHtml(href)}">${coverHtml(cover, label)}<b>${escapeHtml(label)}</b><span class="n">${count} ${unit}</span></a></li>`;
     const bricks =
       genres.map((g) => {
         const ofG = larpScripts.filter((s) => splitGenres(s.genres).includes(g));
         return brick(`/scripts/${encodeURIComponent(g)}`, g, ofG.length, ofG.find((s) => s.coverUrl)?.coverUrl ?? "");
       }).join("") +
-      brick("/scripts/密室", "密室逃脫", escapeScripts.length, escapeScripts.find((s) => s.coverUrl)?.coverUrl ?? "");
+      brick("/scripts/密室", "密室逃脫", escapeScripts.length, escapeScripts.find((s) => s.coverUrl)?.coverUrl ?? "", "款");
     const topGenres = [...genres]
       .sort((a, b) => larpScripts.filter((s) => splitGenres(s.genres).includes(b)).length - larpScripts.filter((s) => splitGenres(s.genres).includes(a)).length)
       .slice(0, 4);
@@ -942,9 +979,16 @@ router.get("/scripts", async (req, res) => {
       list.length
         ? `<div class="sh"><h2>${escapeHtml(title)}</h2><a href="${escapeHtml(moreHref)}">看全部 ›</a></div><ul class="sg">${[...list].sort((a, b) => (openByTitle.get(b.name) ?? 0) - (openByTitle.get(a.name) ?? 0)).slice(0, 6).map((sc) => scriptCardHtml(toSc(sc))).join("")}</ul>`
         : "";
-    sections = `<div class="sh"><h2>想玩哪一種</h2></div><ul class="sg">${bricks}</ul>`
+    const allLarp = [...larpScripts].sort((a, b) => (openByTitle.get(b.name) ?? 0) - (openByTitle.get(a.name) ?? 0) || a.name.localeCompare(b.name, "zh-Hant"));
+    const allGrid = allLarp.map((sc, i) => {
+      const card = scriptCardHtml(toSc(sc));
+      return i >= 60 ? card.replace('<li class="sgi"', '<li class="sgi x60" hidden') : card;
+    }).join("");
+    sections = `<div class="sh"><h2>想玩哪一種？</h2></div><ul class="sgb">${bricks}</ul>`
       + topGenres.map((g) => rowFor(`${g}精選`, larpScripts.filter((s) => splitGenres(s.genres).includes(g) && s.coverUrl), `/scripts/${encodeURIComponent(g)}`)).join("")
-      + rowFor("密室逃脫精選", escapeScripts.filter((s) => s.coverUrl), "/scripts?k=escape");
+      + rowFor("密室逃脫精選", escapeScripts.filter((s) => s.coverUrl), "/scripts?k=escape")
+      + `<div class="sh"><h2>全部劇本</h2><a href="/scripts?k=escape">全部密室 ›</a></div><ul class="sg" id="allGrid">${allGrid}</ul>`
+      + (allLarp.length > 60 ? `<p style="text-align:center;margin:16px 0 4px"><button class="bt line" id="moreBtn" type="button">再看 60 本</button></p><script>(function(){var b=document.getElementById("moreBtn");b.addEventListener("click",function(){var hs=document.querySelectorAll("#allGrid .x60[hidden]");for(var i=0;i<Math.min(60,hs.length);i++)hs[i].hidden=false;if(document.querySelectorAll("#allGrid .x60[hidden]").length===0)b.style.display="none";});})();</script>` : "");
   }
   const larpTotal = scripts.filter((s) => s.kind !== "escape").length;
   const body = `${heroHtml("劇本・密室目錄", `<b>${larpTotal}</b> 本劇本殺・<b>${scripts.length - larpTotal}</b> 款密室`)}
@@ -958,6 +1002,7 @@ router.get("/scripts", async (req, res) => {
       desc: "全台劇本殺與密室逃脫目錄：封面、介紹、人數、時長，哪裡玩得到。",
       ogImage: `${baseUrl(req)}/og/default.png`,
       active: "scripts",
+      loggedIn: isOwnerRequest(req),
       body,
     }),
   );
@@ -983,6 +1028,7 @@ router.get("/scripts/:genre", async (req, res) => {
       desc: `${isEscape ? "密室逃脫" : `${genre}劇本殺`}清單：封面、介紹、人數、時長、哪裡玩得到。`,
       ogImage: `${baseUrl(req)}/og/default.png`,
       active: "scripts",
+      loggedIn: isOwnerRequest(req),
       body,
     }),
   );
@@ -1002,7 +1048,7 @@ router.get("/stores", async (req, res) => {
   }).join("");
   const body = `${heroHtml("全台店家", `<b>${venues.length}</b> 間`)}
 <div class="pan"><div class="w">
-  <div class="citychips">${cities.map((c) => `<a href="/stores/${encodeURIComponent(c)}">${escapeHtml(c)}</a>`).join("")}</div>
+  <div class="citychips"><a href="/stores" aria-current="page">全台</a>${cities.map((c) => `<a href="/stores/${encodeURIComponent(c)}">${escapeHtml(c)}</a>`).join("")}</div>
   ${sections || `<div class="emp"><p class="big">尚無店家資料</p></div>`}
 </div></div>`;
   res.type("html").send(
@@ -1011,6 +1057,7 @@ router.get("/stores", async (req, res) => {
       desc: "全台劇本殺店家與密室工作室：地址、作品、目前揪團。",
       ogImage: `${baseUrl(req)}/og/default.png`,
       active: "stores",
+      loggedIn: isOwnerRequest(req),
       body,
     }),
   );
@@ -1028,7 +1075,7 @@ router.get("/stores/:city", async (req, res) => {
   };
   const body = `${heroHtml(`${city}劇本・密室店家`, `<b>${cityVenues.length}</b> 間`)}
 <div class="pan"><div class="w">
-  <div class="citychips">${cities.map((c) => `<a href="/stores/${encodeURIComponent(c)}"${c === city ? ' aria-current="page"' : ""}>${escapeHtml(c)}</a>`).join("")}</div>
+  <div class="citychips"><a href="/stores">全台</a>${cities.map((c) => `<a href="/stores/${encodeURIComponent(c)}"${c === city ? ' aria-current="page"' : ""}>${escapeHtml(c)}</a>`).join("")}</div>
   ${cityVenues.length ? `<ul class="stgrid">${cityVenues.map(cardFor).join("")}</ul>` : `<div class="emp"><p class="big">這個縣市尚無店家資料</p></div>`}
   <p style="margin-top:22px"><a href="/groups/${encodeURIComponent(city)}" style="color:var(--acc);font-weight:700">${escapeHtml(city)}劇本・密室揪團 ›</a></p>
 </div></div>`;
@@ -1038,6 +1085,7 @@ router.get("/stores/:city", async (req, res) => {
       desc: `${city}劇本殺與密室店家清單：地址、作品、目前揪團。`,
       ogImage: `${baseUrl(req)}/og/default.png`,
       active: "stores",
+      loggedIn: isOwnerRequest(req),
       body,
     }),
   );
@@ -1068,9 +1116,18 @@ router.get("/store/:id", async (req, res) => {
       return `<div class="sh"><h2>${label} ${ofKind.length} 款作品</h2></div><ul class="sg">${ofKind.slice(0, 60).map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: 0, kind: sc.kind })).join("")}</ul>`;
     })
     .join("");
+  const sameCity = venues.filter((v) => v.city === venue.city && v.id !== venue.id).slice(0, 6);
+  const sameCityHtml = sameCity.length
+    ? `<div class="sh"><h2>同城其他店家</h2><a href="/stores/${encodeURIComponent(venue.city)}">看全部 ›</a></div><ul class="stgrid">${sameCity.map((v) => {
+        const atStore = scripts.filter((s) => s.studio === v.name);
+        const open = events.filter((e) => e.venue === v.name && e.spotsLeft > 0).length;
+        return storeCardHtml({ id: v.id, name: v.name, city: v.orgType === "private" ? `${v.city}・私團` : v.city, count: atStore.length, open, cover: atStore.find((s) => s.coverUrl)?.coverUrl ?? "", addr: v.address });
+      }).join("")}</ul>`
+    : "";
   const body = `${heroHtml(venue.name, `<b>${openEvents.length}</b> 團缺人`, venue.orgType === "private" ? "私團（主揪自訂，集合地點請問主揪）" : kindLabel)}
 <div class="pan"><div class="w">
-  <div class="store-h">${coverHtml(headCover, venue.name)}</div>
+  <div class="store-logo"><span class="stlogo">${coverHtml(headCover, venue.name)}</span></div>
+  <p style="text-align:center;margin:10px 0 0"><button class="fol" id="storeFol" type="button">＋追蹤店家</button></p>
   <div class="kv">
     <div class="k"><b>${openEvents.length}</b><small>團缺人</small></div>
     <div class="k"><b>${storeScripts.length}</b><small>款作品</small></div>
@@ -1082,9 +1139,13 @@ router.get("/store/:id", async (req, res) => {
     ${venue.source ? `<dt>來源</dt><dd>${escapeHtml(venue.source)}</dd>` : ""}
   </dl>
   <p style="margin:18px 0 4px"><a class="bt pink" href="/party/host">在這裡開團</a></p>
-  <div class="sh"><h2>現在缺人的團</h2></div>
+  <div class="sh"><h2>這個店家開的團</h2></div>
   ${storeEvents.length ? `<ul class="grid">${storeEvents.map((ev) => eventCardHtml(toCard(ev, scriptByName, venuesByName))).join("")}</ul>` : `<p style="color:var(--mute)">這間店現在沒有團在找人。</p>`}
-  ${worksSections || `<div class="sh"><h2>作品</h2></div><p style="color:var(--mute)">尚無作品資料</p>`}
+  <div class="sh"><h2>店家劇本</h2>${storeScripts.length ? `<a href="/scripts?q=${encodeURIComponent(venue.name)}">全部 ${storeScripts.length} 本 ›</a>` : ""}</div>
+  ${worksSections || `<p style="color:var(--mute)">尚無作品資料</p>`}
+  ${sameCityHtml}
+  <div id="toast" hidden></div>
+<script>(function(){var b=document.getElementById("storeFol");if(!b)return;b.addEventListener("click",function(){var t=document.getElementById("toast");t.textContent="店家追蹤功能即將推出";t.hidden=false;t.style.cssText="position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:var(--dark);color:#fff;padding:10px 18px;border-radius:99px;font-size:14px;z-index:80";setTimeout(function(){t.hidden=true;},2000);});})();</script>
 </div></div>`;
   res.type("html").send(
     uiShell({
@@ -1092,6 +1153,7 @@ router.get("/store/:id", async (req, res) => {
       desc: `${venue.name}：地址、現在缺人的團、作品清單。`,
       ogImage: headCover || `${baseUrl(req)}/og/default.png`,
       active: "stores",
+      loggedIn: isOwnerRequest(req),
       body,
     }),
   );
@@ -1104,9 +1166,8 @@ router.get("/me", (req, res) => {
     res.redirect(302, "/party-admin");
     return;
   }
-  const body = `${heroHtml("我的", "")}
-<div class="pan"><div class="w">
-  <div class="emp">
+  const liffId = (process.env.PARTY_LIFF_ID ?? "").trim();
+  const guide = `<div class="emp" id="meGuide" ${liffId ? "hidden" : ""}>
     <p class="big">申請與通知都在 LINE 裡</p>
     <p>在單團頁點「我要加入」申請，團主確認後會用 LINE 通知你；<br>主揪開團與審核在管理頁進行。</p>
     <div class="row">
@@ -1114,12 +1175,57 @@ router.get("/me", (req, res) => {
       <a class="bt line" href="/party">去找團</a>
       <a class="bt line" href="/party/host">主揪管理</a>
     </div>
+  </div>`;
+  const wall = liffId
+    ? `<div id="meWall">
+    <div class="melogo" aria-hidden="true"></div>
+    <p style="text-align:center;color:var(--sub);margin:0 0 16px" id="meHint">用 LINE 登入後，就能申請加入、接收通知。</p>
+    <p style="text-align:center"><button class="bt lgreen" id="meLogin" type="button" style="max-width:340px;margin:0 auto">用 LINE 登入</button></p>
   </div>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script>
+(function(){
+  var hint = document.getElementById("meHint");
+  var btn = document.getElementById("meLogin");
+  liff.init({ liffId: ${JSON.stringify(liffId)} }).then(function(){
+    if (!liff.isLoggedIn()) {
+      btn.addEventListener("click", function(){ liff.login(); });
+      return;
+    }
+    return liff.getProfile().then(function(p){
+      return fetch("/party/host/status?uid=" + encodeURIComponent(p.userId))
+        .then(function(r){ return r.json(); })
+        .then(function(s){
+          document.getElementById("meWall").hidden = true;
+          document.getElementById("meGuide").hidden = false;
+          if (s && s.isOwner) {
+            hint.textContent = "";
+            var row = document.querySelector("#meGuide .row");
+            if (row) {
+              var a = document.createElement("a");
+              a.className = "bt pink"; a.textContent = "前往開團管理";
+              a.href = "/party/host/enter?uid=" + encodeURIComponent(p.userId);
+              row.insertBefore(a, row.firstChild);
+            }
+          }
+        });
+    });
+  }).catch(function(){
+    hint.textContent = "LIFF 初始化失敗，請改在 LINE App 裡開啟此頁。";
+  });
+})();
+</script>`
+    : "";
+  const body = `${heroHtml("我的", "")}
+<div class="pan"><div class="w">
+  ${wall}
+  ${guide}
+  <p class="memini">服務條款・隱私權政策・<a href="https://line.me/R/ti/p/@787wrtgy" target="_blank" rel="noopener">聯絡我們</a></p>
 </div></div>`;
   res.type("html").send(
     uiShell({
       title: "我的｜不說揪團",
-      desc: "申請與通知都在 LINE 裡進行。",
+      desc: "用 LINE 登入後申請加入、接收通知。",
       active: "me",
       body,
     }),

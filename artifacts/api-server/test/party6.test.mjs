@@ -297,8 +297,15 @@ test("/g 頁 v16 版面（照範本 que1go）：日期時間、缺 X 人、座�
   assert.equal((seatsSeg.match(/<i/g) ?? []).length, 6);
   assert.equal((seatsSeg.match(/class="need"/g) ?? []).length, 3);
   assert.match(page, /750 元/);
-  assert.match(page, /分享到群組/);
+  // v16.4：分享改彈窗（標題「分享這一團」＋4 鈕），順序照範本：這一團→團員
+  assert.match(page, /分享這一團/);
+  assert.match(page, /id="shareModal"/);
+  assert.match(page, /LINE群組/);
+  assert.match(page, /複製文字/);
+  assert.match(page, /存圖片/);
   assert.match(page, /這一團/);
+  assert.match(page, /團員/);
+  assert.ok(page.indexOf("這一團") < page.indexOf("團員"));
   assert.match(page, /我要加入/);
   // pending 的人不進公開名單也不進座位點陣
   await apply(ev.code, BOB, "小寶");
