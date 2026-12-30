@@ -348,6 +348,42 @@ export const UI_CSS3 = `
 .venrow b{font-weight:700}
 .venrow small{color:var(--mute);display:block;font-size:12.5px}
 .venrow .chev{margin-left:auto;color:var(--mute)}
+/* ---- v21：劇本頁照範本實測全結構（返回列/封面/規格/標記/三分頁/評論/回報） ---- */
+.sp2top{display:flex;align-items:center;justify-content:space-between;padding:12px 0 10px}
+.sp2top .bk{font-size:15.5px;font-weight:700;color:var(--ink)}
+.sp2top .shb2{font-size:14.5px;font-weight:800;color:var(--acc);border:1px solid rgba(204,40,96,.45);border-radius:99px;padding:7px 16px;background:#fff;min-height:40px}
+.sp2cov .cv{display:block;width:100%;aspect-ratio:16/10;border-radius:14px;box-shadow:0 0 0 1px rgba(35,29,43,.06)}
+.sp2cov .cv i{font-size:52px}
+.sp2h1{font-size:25px;margin:16px 0 0;line-height:1.35;font-weight:900}
+.ty2{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
+.ty2 a,.ty2 span{background:var(--raise);color:var(--ink);font-size:12.5px;font-weight:800;padding:4px 11px;border-radius:12px}
+.sp-b .spec{margin-top:10px;color:var(--ink);font-size:16px;font-weight:700;font-variant-numeric:tabular-nums}
+.marks{display:flex;gap:10px;margin-top:16px}
+.mk{flex:1;border:1.5px solid var(--line);background:#fff;border-radius:99px;padding:11px 0;font-size:15.5px;font-weight:800;color:var(--ink);min-height:46px}
+.mk .n{color:var(--acc);margin-left:5px;font-variant-numeric:tabular-nums}
+.mk.on{background:#fdf0f5;border-color:var(--acc);color:var(--acc)}
+.mkhint{color:var(--mute);font-size:13px;margin:8px 0 0}
+.cguide{margin:12px 0 0;color:var(--mute);font-size:14.5px}
+.cguide a{color:var(--acc);font-weight:800;margin-left:6px}
+.roles{display:flex;gap:8px;flex-wrap:wrap}
+.role{border:1px solid var(--line);border-radius:99px;padding:8px 16px;font-size:14.5px;font-weight:700;background:#fff}
+.ptabs{display:flex;gap:4px;border-bottom:2px solid var(--line);margin:26px 0 6px}
+.ptab{flex:1;background:none;border:0;border-bottom:3px solid transparent;margin-bottom:-2px;padding:11px 0;font-size:16px;font-weight:800;color:var(--mute);min-height:46px}
+.ptab .n{color:var(--acc);margin-left:4px;font-size:13.5px;font-variant-numeric:tabular-nums}
+.ptab.on{color:var(--ink);border-bottom-color:var(--acc)}
+.ppanel{padding-top:8px}
+.cmt{padding:12px 0;border-bottom:1px solid var(--line)}
+.cmt:last-child{border-bottom:0}
+.cm-h{display:flex;align-items:baseline;gap:9px;margin:0}
+.cm-n{font-size:14.5px}
+.cm-h time{color:var(--mute);font-size:12.5px}
+.cm-t{margin:5px 0 0;font-size:15px;line-height:1.7;white-space:pre-wrap}
+.pillbtn{border:1.5px solid var(--acc);color:var(--acc);background:#fff;border-radius:99px;padding:9px 20px;font-size:14.5px;font-weight:800;min-height:44px}
+.sp-b textarea{width:100%;border:1px solid var(--line);border-radius:12px;padding:11px 13px;font-size:15px;font-family:inherit;box-sizing:border-box;background:#fff}
+.ferr{color:#c62f4d;font-size:13.5px;margin:6px 0;min-height:1em}
+.repbox{margin-top:36px;padding-top:18px;border-top:1px solid var(--line)}
+.repbtn{background:none;border:0;color:var(--mute);font-size:14px;font-weight:700;padding:8px 0;min-height:40px}
+.repbox form{margin-top:8px}
 /* ---- 店家 ---- */
 .stgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;list-style:none;margin:12px 0 0;padding:0}
 @media(max-width:760px){.stgrid{grid-template-columns:1fr}}

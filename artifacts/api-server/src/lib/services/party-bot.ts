@@ -11,6 +11,8 @@ import {
   type PartyEventWithJoins,
   type PartyJoin,
   type PartyQuestion,
+  type PartyScript,
+  type PartyScriptReport,
 } from "./party";
 
 // ════════════════════════════════════════════════════════════════════════
@@ -282,6 +284,26 @@ export async function notifyOwnerOfQuestion(
     `${q.displayName}：${q.text}`,
     `🗓 ${formatWhen(ev.startsAt)}`,
     `團頁：${partyReviewUrl(ev.code)}`,
+  ].join("\n");
+  await pushText(owner, text);
+}
+
+/**
+ * v21：劇本頁「資料有錯，回報」→ push 通知站主（回報只存 DB＋通知，
+ * 公開頁面不顯示；站主在 /party-admin 的回報區看全文）。
+ */
+export async function notifyOwnerOfScriptReport(
+  sc: PartyScript,
+  rp: PartyScriptReport,
+): Promise<void> {
+  const owner = process.env.OWNER_LINE_USER_ID;
+  if (!owner) return;
+  if (rp.lineUserId && rp.lineUserId === owner) return; // 站主自己回報不用通知
+  const base = (process.env.PUBLIC_BASE_URL || partyPublicBaseUrl()).replace(/\/+$/, "");
+  const text = [
+    `🛠《${sc.name}》收到資料回報`,
+    `${rp.displayName || "訪客"}：${rp.text}`,
+    `作品頁：${base}/s/${sc.id}`,
   ].join("\n");
   await pushText(owner, text);
 }

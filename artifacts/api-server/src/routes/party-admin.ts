@@ -9,9 +9,12 @@ import {
   declineJoin,
   deleteEvent,
   deleteScript,
+  deleteScriptComment,
   deleteVenue,
   getEventById,
   listEvents,
+  listRecentScriptComments,
+  listScriptReports,
   listScriptsCatalog,
   listVenuesCatalog,
   removeJoin,
@@ -248,6 +251,28 @@ router.delete("/party-admin/events/:id", requireAuth, async (req, res) => {
   const ok = await deleteEvent(id);
   if (!ok) {
     res.status(404).json({ error: "event not found" });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// v21：劇本頁資料回報（訪客在 /s 頁尾送出）——管理頁看全文。
+router.get("/party-admin/script-reports", requireAuth, async (_req, res) => {
+  const reports = await listScriptReports();
+  res.json({ reports });
+});
+
+// v21：劇本評論管理——最近 100 筆（附劇本名），可刪除。
+router.get("/party-admin/script-comments", requireAuth, async (_req, res) => {
+  const comments = await listRecentScriptComments(100);
+  res.json({ comments });
+});
+
+router.delete("/party-admin/script-comments/:id", requireAuth, async (req, res) => {
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const ok = await deleteScriptComment(id);
+  if (!ok) {
+    res.status(404).json({ error: "comment not found" });
     return;
   }
   res.json({ ok: true });

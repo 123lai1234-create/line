@@ -8,9 +8,10 @@
 //    兩條路）→ LINE push 第一位候補者；移除 pending 不通知。
 //  - 問主揪：POST /g/:code/ask 存題 + push 主揪（帶團名/提問者/
 //    內容）；驗證擋爛資料；roster 帶 questions；主揪問自己不 push。
-//  - /s 詳情頁（第二階段）：標題組法、規格列序（人本・類型・時長・
-//    男女比）、空狀態「現在沒有人開這本」；密室詳情頁只列密室團
-//    （同名劇本團不混入）。
+//  - /s 詳情頁（第二階段）：標題組法、空狀態「現在沒有人開這本」；
+//    規格列 v21 改範本實測格式（人本 男女比 約時長、類型走連結列）、
+//    版面改三分頁；密室詳情頁只列密室團（同名劇本團不混入）。
+//    v21 互動（標記/評論/回報）的完整覆蓋在 party8.test.mjs。
 // DB：刻意不設 DATABASE_URL，走 service 的 in-memory 退路。
 import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -298,7 +299,7 @@ test("問主揪：存題 + push 主揪；驗證；roster 帶 questions；主揪�
   assert.equal(notFound.status, 404);
 });
 
-test("/s 詳情頁 v20：標題組法、規格列序、空狀態文案", async () => {
+test("/s 詳情頁 v20→v21：標題組法、規格格式、空狀態文案", async () => {
   const sc = await partyService.createScript({
     name: "龍宴", players: 8, genres: "陣營・機制・古風", kind: "larp", city: "台北",
     studio: "宮月城", source: "", coverUrl: "", coverFile: "",
@@ -309,15 +310,22 @@ test("/s 詳情頁 v20：標題組法、規格列序、空狀態文案", async (
   const html = await res.text();
   // 標題照範本：《龍宴》8 人劇本殺｜簡介、時長、哪裡玩（尾綴換本站品牌）
   assert.match(html, /<title>《龍宴》8 人劇本殺｜簡介、時長、哪裡玩｜不說揪團<\/title>/);
-  // 規格列序：人本 → 類型 → 時長 → 男女比
+  // v21 規格列照範本實測格式「N 人本 X 男 Y 女 約 N 小時」（空白分隔；
+  // 類型改走標題下方的類型連結列，不再進規格列——v20 的・分隔序斷言
+  // 因此改版，判讀依據＝2026-12-31 瀏覽器實測範本 /s 規格列原文）。
   const specSeg = html.slice(html.indexOf('<p class="spec">'), html.indexOf("</p>", html.indexOf('<p class="spec">')));
   const iPlayers = specSeg.indexOf("8 人本");
-  const iGenre = specSeg.indexOf("陣營");
-  const iDur = specSeg.indexOf("約 5 小時");
   const iGender = specSeg.indexOf("5 男 3 女");
-  assert.ok(iPlayers >= 0 && iGenre > iPlayers && iDur > iGenre && iGender > iDur, specSeg);
-  // 沒有團 → 範本空狀態文案
-  assert.match(html, /這本現在缺人的團/);
+  const iDur = specSeg.indexOf("約 5 小時");
+  assert.ok(iPlayers >= 0 && iGender > iPlayers && iDur > iGender, specSeg);
+  assert.equal(specSeg.includes("陣營"), false, specSeg);
+  // 類型連結列在（連 /scripts/<類型>，網址有 encodeURIComponent）
+  assert.match(html, /<a href="\/scripts\/[^"]+">陣營<\/a>/);
+  // v21 三分頁標籤（揪團／評論／哪裡玩）
+  assert.match(html, /data-tab="ev"/);
+  assert.match(html, /data-tab="cm"/);
+  assert.match(html, /data-tab="pl"/);
+  // 沒有團 → 範本空狀態文案（在揪團分頁裡）
   assert.match(html, /現在沒有人開這本/);
   // 開了團 → 出現在缺人團區、連到 /g
   const ev = await makeEvent({ title: "龍宴" });

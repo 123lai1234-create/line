@@ -3,9 +3,12 @@ import {
   PARTY_TYPE_LABELS,
   acceptJoin,
   addQuestion,
+  addScriptComment,
+  addScriptReport,
   declineJoin,
   getEventByCode,
   getScriptDetail,
+  getScriptMarkState,
   joinEvent,
   joinSegmentLabel,
   listEvents,
@@ -16,8 +19,12 @@ import {
   ogDescription,
   ogTitle,
   removeJoin,
+  toggleScriptMark,
   validateJoinInput,
   validateQuestionInput,
+  validateScriptCommentInput,
+  validateScriptMarkInput,
+  validateScriptReportInput,
   type PartyEventType,
   type PartyEventWithJoins,
   type PartyScript,
@@ -45,6 +52,7 @@ import {
   notifyJoinDeclined,
   notifyOwnerOfApplication,
   notifyOwnerOfQuestion,
+  notifyOwnerOfScriptReport,
   notifyWaitlistSpotAvailable,
 } from "../lib/services/party-bot";
 import { SESSION_COOKIE_NAME, SESSION_MAX_AGE_MS, createSessionToken, isValidSessionToken } from "../lib/auth";
@@ -940,9 +948,37 @@ router.get("/g/:code", async (req, res) => {
   );
 });
 
-// ── v16：劇本專屬頁照範本 que1go /s 版面重做 ──────────────────
-// 封面頭（模糊底）＋規格列＋用這本開團＋簡介＋現在缺人的團＋哪裡玩。
-// 範本的評分/評論/想玩標記我方無資料，不做（見 DIFF.md）。
+// ── v21：劇本專屬頁照範本 que1go /s 實測全結構對齊 ──────────
+// 順序（2026-12-31 瀏覽器逐頁實測）：返回列（‹返回／分享）→封面
+// 大圖→H1→類型連結→規格列→互動列（+想玩／✓玩過，LIFF per-user
+// 標記）＋評論引導列→簡介→角色（有資料才顯示）→用這本開團（站主
+// 限定，既定分歧）→三分頁（揪團N／評論／哪裡玩N，同頁切換）→
+// 喜歡這本，也可以看→資料有錯，回報→站尾。
+// v20 的標題組法、密室 kind 分流（同名不混團）保留；密室規格列與
+// 「主題介紹」段標題維持 v20 寫法（que1go 密室分類為空、無範本）。
+
+/** v21：規格列時長正規化——範本格式「約 N 小時」；來源值雜亂
+ * （「-」「0 小時」「030分鐘」）先清掉無效值、補零與約字。 */
+function specDurationText(raw: string): string {
+  let s = (raw || "").trim();
+  if (!s || s === "-") return "";
+  s = s.replace(/^約\s*/, "");
+  if (/^0+\s*(小時|分鐘|分)?$/.test(s)) return "";
+  s = s.replace(/^0+(?=\d)/, "");
+  return `約 ${s}`;
+}
+
+function fmtCommentDate(ts: number): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  })
+    .format(new Date(ts))
+    .replace(/-/g, "/");
+}
+
 function renderScriptPage(
   req: Request,
   detail: NonNullable<Awaited<ReturnType<typeof getScriptDetail>>>,
@@ -951,30 +987,35 @@ function renderScriptPage(
   const base = baseUrl(req);
   const sc = detail.script;
   const pageUrl = `${base}/s/${sc.id}`;
+  const liffId = (process.env.PARTY_LIFF_ID ?? "").trim();
+  const isOwner = isOwnerRequest(req);
   const kindLabel = sc.kind === "escape" ? "密室主題" : "劇本殺";
   // v20：標題照範本 que1go 詳情頁組法：《龍宴》8 人劇本殺｜簡介、時長、哪裡玩｜缺一角
   //（品牌尾綴換成本站「不說揪團」，與全站其他頁一致）。
   const title = `《${sc.name}》${sc.players > 0 ? `${sc.players} 人` : ""}${sc.kind === "escape" ? "密室逃脫" : "劇本殺"}｜簡介、時長、哪裡玩｜不說揪團`;
   const genres = splitGenres(sc.genres);
-  // v20：規格列照範本序——人本・類型・時長・男女比（有的欄位才列）。
-  const specSegs: string[] = [];
-  if (sc.players > 0) specSegs.push(sc.kind === "escape" ? `${sc.players} 人` : `${sc.players} 人本`);
-  for (const g of genres) specSegs.push(g);
-  if (sc.durationText) specSegs.push(sc.durationText);
-  if (sc.male > 0 || sc.female > 0) specSegs.push(`${sc.male} 男 ${sc.female} 女`);
+  // v21：規格列照範本實測格式。劇本＝「N 人本 X 男 Y 女 約 N 小時」
+  //（空白分隔，類型走上方連結列不重複）；密室維持 v20「・」列
+  //（人數・類型・時長，無範本可對照）。
+  let specText = "";
+  if (sc.kind === "escape") {
+    const segs: string[] = [];
+    if (sc.players > 0) segs.push(`${sc.players} 人`);
+    for (const g of genres) segs.push(g);
+    if (sc.durationText) segs.push(sc.durationText);
+    if (sc.male > 0 || sc.female > 0) segs.push(`${sc.male} 男 ${sc.female} 女`);
+    specText = segs.join("・");
+  } else {
+    const segs: string[] = [];
+    if (sc.players > 0) segs.push(`${sc.players} 人本`);
+    if (sc.male > 0 || sc.female > 0) segs.push(`${sc.male} 男 ${sc.female} 女`);
+    const dur = specDurationText(sc.durationText);
+    if (dur) segs.push(dur);
+    specText = segs.join(" ");
+  }
   const desc = sc.intro
     ? sc.intro.slice(0, 120)
-    : `${sc.name}：${specSegs.join("・") || "作品資訊"}。看哪裡玩得到、現在缺人的團。`;
-
-  const facts: Array<[string, string]> = [["分類", kindLabel]];
-  if (sc.players > 0) facts.push(["人數", `${sc.players} 人`]);
-  if (sc.male > 0 || sc.female > 0) facts.push(["男女", `${sc.male} 男 ${sc.female} 女`]);
-  if (sc.durationText) facts.push(["時長", sc.durationText]);
-  if (genres.length) facts.push(["類型", genres.join("・")]);
-  if (sc.city) facts.push(["城市", sc.city]);
-  if (sc.studio) facts.push(["工作室", sc.studio]);
-  if (sc.source) facts.push(["來源", sc.source]);
-  const factsHtml = facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
+    : `${sc.name}：${specText || "作品資訊"}。看哪裡玩得到、現在缺人的團。`;
 
   const eventsHtml = detail.openEvents.length
     ? `<ul class="grid" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr))">${detail.openEvents.map((ev) => eventCardHtml(toCard(ev, ctx.scriptByName, ctx.venuesByName))).join("")}</ul>`
@@ -990,42 +1031,194 @@ function renderScriptPage(
     : sc.studio
       ? `<div class="venrow"><span><b>${escapeHtml(sc.studio)}</b>${sc.city ? `<small>${escapeHtml(sc.city)}</small>` : ""}</span></div>`
       : `<p style="color:var(--mute)">尚無店家資料</p>`;
+  const venueCount = detail.venues.length || (sc.studio ? 1 : 0);
 
-  const body = `<div class="sp-h">
-  ${sc.coverUrl ? `<div class="bg" aria-hidden="true"><img src="${escapeHtml(sc.coverUrl)}" alt=""></div>` : ""}
-  <div class="in">
-    <a class="fb" href="/scripts" aria-label="回劇本目錄">${FILTER_ICONS.back}</a>
-    <button class="sh1" id="shareBtn" type="button" aria-label="分享這本">${FILTER_ICONS.share}</button>
-    <div class="hd">
-      ${sc.coverUrl ? `<a href="${escapeHtml(sc.coverUrl)}" target="_blank" rel="noopener">${coverHtml(sc.coverUrl, sc.name)}</a>` : coverHtml("", sc.name)}
-      <div>
-        <h1>${escapeHtml(sc.name)}</h1>
-        <div class="ty"><span>${escapeHtml(kindLabel)}</span>${genres.map((g) => `<a href="${sc.kind === "escape" ? "/scripts/密室" : `/scripts/${encodeURIComponent(g)}`}">${escapeHtml(g)}</a>`).join("")}</div>
-        ${specSegs.length ? `<p class="spec">${escapeHtml(specSegs.join("・"))}</p>` : ""}
-      </div>
-    </div>
+  const commentsHtml = detail.comments.length
+    ? detail.comments
+        .map(
+          (c) =>
+            `<div class="cmt"><p class="cm-h"><b class="cm-n">${escapeHtml(c.displayName)}</b><time>${fmtCommentDate(c.createdAt)}</time></p><p class="cm-t">${escapeHtml(c.text)}</p></div>`,
+        )
+        .join("")
+    : `<p class="cm-empty" style="color:var(--mute)">還沒有人評論</p>`;
+
+  const roles = (sc.roles ?? []).filter((r) => r && r.trim());
+  const rolesHtml = roles.length
+    ? `<h2>角色</h2><div class="roles">${roles.map((r) => `<span class="role">${escapeHtml(r)}</span>`).join("")}</div>`
+    : "";
+
+  const relatedHtml = detail.related.length
+    ? `<h2>喜歡這本，也可以看</h2><ul class="sg">${detail.related.map((s) => scriptCardHtml({ id: s.id, name: s.name, cover: s.coverUrl, meta: scriptMeta(s), open: 0, kind: s.kind, played: !!s.played })).join("")}</ul>`
+    : "";
+
+  const guideHtml = detail.comments.length
+    ? `<p class="cguide"><span id="cguideTxt">${detail.comments.length} 則評論</span> <a href="#" id="guideWrite">寫評論</a></p>`
+    : `<p class="cguide"><span id="cguideTxt">還沒有人評論</span> <a href="#" id="guideWrite">寫第一則</a></p>`;
+
+  const body = `<div style="background:#fff"><div class="sp-b">
+  <div class="sp2top">
+    <a class="bk" href="/scripts">‹ 返回</a>
+    <button class="shb2" id="shareBtn" type="button">分享</button>
   </div>
-</div>
-<div style="background:#fff"><div class="sp-b">
-  <p style="margin:18px 0 4px"><a class="bt pink" style="width:100%" href="/party/host">用這本開團</a></p>
-  ${sc.intro ? `<h2>${sc.kind === "escape" ? "主題介紹" : "故事簡介"}</h2><p class="intro-t">${escapeHtml(sc.intro)}</p>` : ""}
-  <h2>作品資訊</h2>
-  <dl class="dl1">${factsHtml}</dl>
-  <h2>這本現在缺人的團</h2>
-  ${eventsHtml}
-  <h2>哪裡玩得到</h2>
-  ${venueRows}
+  <div class="sp2cov">${sc.coverUrl ? `<a href="${escapeHtml(sc.coverUrl)}" target="_blank" rel="noopener">${coverHtml(sc.coverUrl, sc.name)}</a>` : coverHtml("", sc.name)}</div>
+  <h1 class="sp2h1">${escapeHtml(sc.name)}</h1>
+  <div class="ty2"><span>${escapeHtml(kindLabel)}</span>${genres.map((g) => `<a href="${sc.kind === "escape" ? "/scripts/密室" : `/scripts/${encodeURIComponent(g)}`}">${escapeHtml(g)}</a>`).join("")}</div>
+  ${specText ? `<p class="spec">${escapeHtml(specText)}</p>` : ""}
+  <div class="marks">
+    <button class="mk" id="mkWant" type="button">+ 想玩<span class="n" id="mkWantN">${detail.markCounts.want > 0 ? detail.markCounts.want : ""}</span></button>
+    <button class="mk" id="mkPlayed" type="button">✓ 玩過<span class="n" id="mkPlayedN">${detail.markCounts.played > 0 ? detail.markCounts.played : ""}</span></button>
+  </div>
+  <p class="mkhint" id="mkHint" hidden>標記與評論要在 LINE 裡開啟此頁、登入後才能用。</p>
+  ${guideHtml}
+  ${sc.intro ? `<h2>${sc.kind === "escape" ? "主題介紹" : "簡介"}</h2><p class="intro-t">${escapeHtml(sc.intro)}</p>` : ""}
+  ${rolesHtml}
+  <p id="ctaHost" ${isOwner ? "" : "hidden"} style="margin:18px 0 4px"><a class="bt pink" style="width:100%" href="/party/host">用這本開團</a></p>
+  <div class="ptabs" role="tablist">
+    <button class="ptab on" data-tab="ev" role="tab" type="button">揪團<span class="n">${detail.openEvents.length}</span></button>
+    <button class="ptab" data-tab="cm" role="tab" type="button">評論<span class="n" id="cmTabN">${detail.comments.length}</span></button>
+    <button class="ptab" data-tab="pl" role="tab" type="button">哪裡玩<span class="n">${venueCount}</span></button>
+  </div>
+  <section class="ppanel" data-panel="ev">
+    ${eventsHtml}
+  </section>
+  <section class="ppanel" data-panel="cm" hidden>
+    <div id="cmtList">${commentsHtml}</div>
+    <p style="margin:14px 0 4px"><button class="pillbtn" id="cmtOpen" type="button">寫評論</button></p>
+    <form id="cmtForm" hidden>
+      <textarea id="cmtText" rows="3" maxlength="500" placeholder="寫下你對這本的想法"></textarea>
+      <p class="ferr" id="cmtErr"></p>
+      <button class="bt pink" type="submit">送出評論</button>
+    </form>
+  </section>
+  <section class="ppanel" data-panel="pl" hidden>
+    ${venueRows}
+  </section>
+  ${relatedHtml}
+  <div class="repbox">
+    <button class="repbtn" id="repOpen" type="button">資料有錯，回報</button>
+    <form id="repForm" hidden>
+      <textarea id="repText" rows="3" maxlength="500" placeholder="哪裡有錯？寫給站主看（例：人數不對、店家已歇業）"></textarea>
+      <p class="ferr" id="repErr"></p>
+      <button class="bt pink" type="submit">送出回報</button>
+    </form>
+  </div>
 </div></div>
-<div id="toast" hidden>已複製連結</div>
+<div id="toast" hidden></div>
+<script>window.__SP__ = { id: ${JSON.stringify(sc.id)}, liffId: ${JSON.stringify(liffId)} };</script>
+${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>' : ""}
 <script>
 (function(){
-  var b=document.getElementById("shareBtn");
-  if(!b) return;
-  b.addEventListener("click", function(){
+  var cfg = window.__SP__ || {};
+  var sid = cfg.id;
+  var uid = "", dname = "";
+  function $(id){ return document.getElementById(id); }
+  function toast(msg){ var t=$("toast"); if(!t) return; t.textContent=msg; t.hidden=false; setTimeout(function(){ t.hidden=true; },2200); }
+  var sb=$("shareBtn");
+  if(sb) sb.addEventListener("click", function(){
     var url=location.href;
     if(navigator.share){ navigator.share({title:document.title,text:document.title,url:url}).catch(function(){}); }
-    else if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(url).then(function(){ var t=document.getElementById("toast"); if(t){ t.hidden=false; setTimeout(function(){t.hidden=true;},2000); } }).catch(function(){}); }
+    else if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(url).then(function(){ toast("已複製連結"); }).catch(function(){}); }
   });
+  var tabs=document.querySelectorAll(".ptab"), panels=document.querySelectorAll(".ppanel");
+  function showTab(name){
+    tabs.forEach(function(b){ b.classList.toggle("on", b.getAttribute("data-tab")===name); });
+    panels.forEach(function(p){ p.hidden = p.getAttribute("data-panel")!==name; });
+  }
+  tabs.forEach(function(b){ b.addEventListener("click", function(){ showTab(b.getAttribute("data-tab")); }); });
+  function applyState(d){
+    if(!d) return;
+    var st=d.state||d;
+    if(typeof st.want==="number") $("mkWantN").textContent = st.want>0 ? String(st.want) : "";
+    if(typeof st.played==="number") $("mkPlayedN").textContent = st.played>0 ? String(st.played) : "";
+    if(st.mine){ $("mkWant").classList.toggle("on", !!st.mine.want); $("mkPlayed").classList.toggle("on", !!st.mine.played); }
+    if(d.isOwner){ var c=$("ctaHost"); if(c) c.hidden=false; }
+  }
+  function loadState(){
+    var q = uid ? ("?uid="+encodeURIComponent(uid)) : "";
+    fetch("/s/"+sid+"/state"+q).then(function(r){ return r.json(); }).then(applyState).catch(function(){});
+  }
+  function needLogin(){
+    if(window.liff && cfg.liffId){ try{ liff.login(); return; }catch(e){} }
+    var h=$("mkHint"); if(h) h.hidden=false;
+    toast("請在 LINE 裡開啟此頁並登入");
+  }
+  function mark(markName){
+    if(!uid){ needLogin(); return; }
+    fetch("/s/"+sid+"/marks", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ lineUserId: uid, displayName: dname, mark: markName }) })
+      .then(function(r){ return r.json(); })
+      .then(function(d){ if(d && d.state) applyState(d); else toast("標記失敗，請再試一次"); })
+      .catch(function(){ toast("標記失敗，請再試一次"); });
+  }
+  $("mkWant").addEventListener("click", function(){ mark("want"); });
+  $("mkPlayed").addEventListener("click", function(){ mark("played"); });
+  function openComment(e){
+    if(e) e.preventDefault();
+    showTab("cm");
+    var f=$("cmtForm"); if(f) f.hidden=false;
+    var t=$("cmtText"); if(t) t.focus();
+  }
+  var gw=$("guideWrite"); if(gw) gw.addEventListener("click", openComment);
+  var co=$("cmtOpen"); if(co) co.addEventListener("click", function(){ var f=$("cmtForm"); if(f){ f.hidden=!f.hidden; if(!f.hidden) $("cmtText").focus(); } });
+  function bumpComments(){
+    var n=$("cmTabN"); var nv=(parseInt(n.textContent||"0",10)||0)+1; n.textContent=String(nv);
+    var g=$("cguideTxt"); if(g) g.textContent = nv+" 則評論";
+    var a=$("guideWrite"); if(a) a.textContent="寫評論";
+  }
+  function appendComment(c){
+    var list=$("cmtList"); if(!list) return;
+    var em=list.querySelector(".cm-empty"); if(em) em.remove();
+    var div=document.createElement("div"); div.className="cmt";
+    var h=document.createElement("p"); h.className="cm-h";
+    var b=document.createElement("b"); b.className="cm-n"; b.textContent=c.displayName;
+    var tm=document.createElement("time"); tm.textContent=c.dateText||"";
+    h.appendChild(b); h.appendChild(tm);
+    var p=document.createElement("p"); p.className="cm-t"; p.textContent=c.text;
+    div.appendChild(h); div.appendChild(p);
+    list.appendChild(div);
+    bumpComments();
+  }
+  var cmtForm=$("cmtForm");
+  if(cmtForm) cmtForm.addEventListener("submit", function(e){
+    e.preventDefault();
+    if(!uid){ needLogin(); return; }
+    var text=$("cmtText").value.trim();
+    var err=$("cmtErr");
+    if(!text){ err.textContent="請先寫下評論內容"; return; }
+    err.textContent="";
+    fetch("/s/"+sid+"/comments", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ lineUserId: uid, displayName: dname, text: text }) })
+      .then(function(r){ return r.json().then(function(d){ return { status: r.status, d: d }; }); })
+      .then(function(x){
+        if(x.status!==200 || !x.d.ok){ err.textContent=(x.d&&x.d.error)||"送出失敗"; return; }
+        appendComment(x.d.comment);
+        $("cmtText").value="";
+        toast("評論已送出");
+      }).catch(function(){ err.textContent="送出失敗，請再試一次"; });
+  });
+  var ro=$("repOpen"); if(ro) ro.addEventListener("click", function(){ var f=$("repForm"); if(f) f.hidden=!f.hidden; });
+  var repForm=$("repForm");
+  if(repForm) repForm.addEventListener("submit", function(e){
+    e.preventDefault();
+    var text=$("repText").value.trim();
+    var err=$("repErr");
+    if(!text){ err.textContent="請先寫下哪裡有錯"; return; }
+    err.textContent="";
+    fetch("/s/"+sid+"/reports", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ lineUserId: uid, displayName: dname, text: text }) })
+      .then(function(r){ return r.json().then(function(d){ return { status: r.status, d: d }; }); })
+      .then(function(x){
+        if(x.status!==200 || !x.d.ok){ err.textContent=(x.d&&x.d.error)||"送出失敗"; return; }
+        repForm.hidden=true;
+        $("repText").value="";
+        toast("已送出，謝謝你的回報");
+      }).catch(function(){ err.textContent="送出失敗，請再試一次"; });
+  });
+  if(cfg.liffId && window.liff){
+    liff.init({ liffId: cfg.liffId }).then(function(){
+      if(liff.isLoggedIn()){
+        return liff.getProfile().then(function(p){ uid=p.userId||""; dname=p.displayName||""; loadState(); });
+      }
+      loadState();
+    }).catch(function(){ loadState(); });
+  } else { loadState(); }
 })();
 </script>`;
 
@@ -1059,6 +1252,78 @@ router.get("/s/:id", async (req, res) => {
       venuesByName: new Map(venues.map((v) => [v.name, v])),
     }),
   );
+});
+
+/**
+ * v21：劇本頁互動狀態（標記計數＋我的標記＋是否站主）。
+ * 身分比照 join/ask 的信任模型：LIFF 傳 uid；站主判定 uid ==
+ * OWNER_LINE_USER_ID 或 admin session cookie。
+ */
+router.get("/s/:id/state", async (req, res) => {
+  const uid = typeof req.query.uid === "string" ? req.query.uid : "";
+  const state = await getScriptMarkState(req.params.id, uid);
+  if (!state) {
+    res.status(404).json({ error: "script not found" });
+    return;
+  }
+  const ownerId = process.env.OWNER_LINE_USER_ID;
+  const isOwner = isOwnerRequest(req) || Boolean(uid && ownerId && uid === ownerId);
+  res.json({ state, isOwner });
+});
+
+/** v21：想玩／玩過標記 toggle（LIFF 身分）。 */
+router.post("/s/:id/marks", async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const parsed = validateScriptMarkInput(body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  const state = await toggleScriptMark(req.params.id, parsed.value);
+  if (!state) {
+    res.status(404).json({ error: "script not found" });
+    return;
+  }
+  res.json({ ok: true, state });
+});
+
+/** v21：發表評論（LIFF 身分；公開顯示，只存顯示名與 userId）。 */
+router.post("/s/:id/comments", async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const parsed = validateScriptCommentInput(body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  const c = await addScriptComment(req.params.id, parsed.value);
+  if (!c) {
+    res.status(404).json({ error: "script not found" });
+    return;
+  }
+  res.json({ ok: true, comment: { ...c, dateText: fmtCommentDate(c.createdAt) } });
+});
+
+/** v21：資料回報（頁尾「資料有錯，回報」）——存 DB＋push 站主，
+ * 公開頁不顯示；未登入也可送（uid/顯示名可空）。 */
+router.post("/s/:id/reports", async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const parsed = validateScriptReportInput(body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  const detail = await getScriptDetail(req.params.id);
+  if (!detail) {
+    res.status(404).json({ error: "script not found" });
+    return;
+  }
+  const rp = await addScriptReport(req.params.id, parsed.value);
+  if (!rp) {
+    res.status(404).json({ error: "script not found" });
+    return;
+  }
+  await notifyOwnerOfScriptReport(detail.script, rp);
+  res.json({ ok: true, report: rp });
 });
 
 // ── v2：站台預設海報（首頁 OG 圖用；要在 /og/:code.png 之前註冊，
@@ -2114,6 +2379,16 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     </div>
     <h2>全部的團</h2>
     <div id="list"></div>
+    <h2>資料回報（劇本頁）</h2>
+    <div class="card">
+      <p class="meta">訪客在劇本／密室頁尾「資料有錯，回報」送出的內容（新到舊）。</p>
+      <div id="reportList"><p class="meta">載入中…</p></div>
+    </div>
+    <h2>評論管理（劇本頁）</h2>
+    <div class="card">
+      <p class="meta">劇本／密室頁的公開評論（最近 100 筆，新到舊）；不當內容可直接刪除。</p>
+      <div id="commentList"><p class="meta">載入中…</p></div>
+    </div>
     ${PLAYED_UNMATCHED_HTML}
   </div>
 </div>
@@ -2123,7 +2398,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   function show(id) { $(id).classList.remove("hidden"); }
   function hide(id) { $(id).classList.add("hidden"); }
   fetch("/api/auth/me").then(function (r) { return r.json(); }).then(function (me) {
-    if (me && me.authenticated) { show("mainBox"); loadList(); initCreate(); } else { show("loginBox"); }
+    if (me && me.authenticated) { show("mainBox"); loadList(); loadReports(); loadComments(); initCreate(); } else { show("loginBox"); }
   }).catch(function () { show("loginBox"); });
   $("loginBtn").addEventListener("click", function () {
     fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("pw").value }) })
@@ -2582,6 +2857,46 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         loadList();
       }).catch(function () { $("createMsg").textContent = "建立失敗：網路不穩。"; });
   });
+  // ── v21：資料回報＋評論管理 ──────────────────────────────
+  function fmtTs(ts) {
+    var d = new Date(ts);
+    return d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+  function loadReports() {
+    fetch("/api/party-admin/script-reports").then(function (r) { return r.json(); }).then(function (data) {
+      var box = $("reportList"); box.innerHTML = "";
+      var rows = data.reports || [];
+      if (!rows.length) { box.innerHTML = "<p class='meta'>目前沒有回報。</p>"; return; }
+      rows.forEach(function (rp) {
+        var row = document.createElement("div"); row.className = "venue-row";
+        var span = document.createElement("span");
+        var kindLabel = rp.scriptKind === "escape" ? "密室" : "劇本";
+        span.textContent = "《" + rp.scriptName + "》（" + kindLabel + "）" + (rp.displayName || "訪客") + "：" + rp.text + "（" + fmtTs(rp.createdAt) + "）";
+        row.appendChild(span);
+        box.appendChild(row);
+      });
+    }).catch(function () { $("reportList").innerHTML = "<p class='meta'>載入失敗。</p>"; });
+  }
+  function loadComments() {
+    fetch("/api/party-admin/script-comments").then(function (r) { return r.json(); }).then(function (data) {
+      var box = $("commentList"); box.innerHTML = "";
+      var rows = data.comments || [];
+      if (!rows.length) { box.innerHTML = "<p class='meta'>目前沒有評論。</p>"; return; }
+      rows.forEach(function (c) {
+        var row = document.createElement("div"); row.className = "venue-row";
+        var span = document.createElement("span");
+        var kindLabel = c.scriptKind === "escape" ? "密室" : "劇本";
+        span.textContent = "《" + c.scriptName + "》（" + kindLabel + "）" + c.displayName + "：" + c.text + "（" + fmtTs(c.createdAt) + "）";
+        var del = document.createElement("button"); del.className = "danger"; del.textContent = "刪除";
+        del.addEventListener("click", function () {
+          if (!confirm("確定刪除這則評論嗎？")) return;
+          fetch("/api/party-admin/script-comments/" + c.id, { method: "DELETE" }).then(function () { loadComments(); });
+        });
+        row.appendChild(span); row.appendChild(del);
+        box.appendChild(row);
+      });
+    }).catch(function () { $("commentList").innerHTML = "<p class='meta'>載入失敗。</p>"; });
+  }
   function loadList() {
     fetch("/api/party-admin/events").then(function (r) { return r.json(); }).then(function (data) {
       var box = $("list"); box.innerHTML = "";

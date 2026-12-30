@@ -353,9 +353,12 @@ test("劇本專屬頁 /s：規格列＋簡介＋哪裡玩得到＋缺人團；�
   assert.match(html, /約 5 小時/);
   assert.match(html, /3 男 3 女/);
   assert.match(html, /一場宮廷宴席上的愛恨情仇/);
-  assert.match(html, /哪裡玩得到/);
+  // v21 改版（範本實測）：「哪裡玩得到」段改為三分頁的「哪裡玩」分頁、
+  // 「這本現在缺人的團」段改為「揪團」分頁，舊標題文字不再出現；
+  // 店家地址與缺人團連結仍在頁面（分頁面板）內。
+  assert.match(html, /哪裡玩/);
   assert.match(html, /台北市中山區天祥路35號B1/);
-  assert.match(html, /這本現在缺人的團/);
+  assert.match(html, /data-tab="ev"/);
   assert.match(html, /\/g\//);
   assert.equal((await realFetch(`${base}/s/nope-id`)).status, 404);
   const list = await (await realFetch(`${base}/party`)).text();

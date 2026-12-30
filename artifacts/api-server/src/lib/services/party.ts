@@ -152,6 +152,9 @@ export interface PartyScript {
   intro: string;
   /** v19：站主在逃脫吧玩過的標記（party-played-data.ts 對名），未玩過為 undefined */
   played?: PartyPlayedInfo;
+  /** v21：角色名清單（範本 /s 有「角色」列）——目錄目前無此資料來源，
+   * 有值才顯示、無值不顯示，絕不從簡介文字硬湊。 */
+  roles?: string[];
   createdAt: number;
 }
 
@@ -317,6 +320,37 @@ export interface PartyQuestion {
   createdAt: number;
 }
 
+/** v21：劇本標記（想玩／玩過）——per-user、LIFF 身分；與 v19 逃脫吧
+ * 「玩過」目錄標記是兩回事（那是站主自己的清單對名，這是訪客自標）。 */
+export interface PartyScriptMark {
+  scriptId: string;
+  lineUserId: string;
+  displayName: string;
+  mark: "want" | "played";
+  createdAt: number;
+}
+
+/** v21：劇本評論（基本版）——公開顯示，站主可在管理頁刪除。 */
+export interface PartyScriptComment {
+  id: string;
+  scriptId: string;
+  lineUserId: string;
+  displayName: string;
+  text: string;
+  createdAt: number;
+}
+
+/** v21：資料回報（對照範本頁尾「資料有錯，回報」）——存 DB＋push 站主，
+ * 只在 party-admin 看得到，不進公開頁面。 */
+export interface PartyScriptReport {
+  id: string;
+  scriptId: string;
+  lineUserId: string;
+  displayName: string;
+  text: string;
+  createdAt: number;
+}
+
 interface PartyStore {
   events: Map<string, PartyEvent>; // by id
   byCode: Map<string, string>; // code -> event id
@@ -324,6 +358,9 @@ interface PartyStore {
   scripts: Map<string, PartyScript>; // v4 劇本目錄 by id
   venues: Map<string, PartyVenue>; // v5 場地目錄 by id
   questions: Map<string, PartyQuestion[]>; // v20 event id -> 問主揪（照提問順序）
+  marks: Map<string, PartyScriptMark[]>; // v21 script id -> 標記
+  scriptComments: Map<string, PartyScriptComment[]>; // v21 script id -> 評論
+  scriptReports: PartyScriptReport[]; // v21 資料回報（照時間）
 }
 
 const memory: PartyStore = {
@@ -333,6 +370,9 @@ const memory: PartyStore = {
   scripts: new Map(),
   venues: new Map(),
   questions: new Map(),
+  marks: new Map(),
+  scriptComments: new Map(),
+  scriptReports: [],
 };
 
 type DbModule = typeof import("@workspace/db");
@@ -550,6 +590,37 @@ async function ensureTables(db: Db): Promise<void> {
           event_id text NOT NULL,
           line_user_id text NOT NULL,
           display_name text NOT NULL,
+          text text NOT NULL,
+          created_at bigint NOT NULL
+        )`,
+      );
+      // v21：劇本標記（想玩／玩過，per-user toggle）、評論、資料回報。
+      await db.execute(
+        sql`CREATE TABLE IF NOT EXISTS party_script_marks (
+          script_id text NOT NULL,
+          line_user_id text NOT NULL,
+          display_name text NOT NULL DEFAULT '',
+          mark text NOT NULL,
+          created_at bigint NOT NULL,
+          PRIMARY KEY (script_id, line_user_id, mark)
+        )`,
+      );
+      await db.execute(
+        sql`CREATE TABLE IF NOT EXISTS party_script_comments (
+          id text PRIMARY KEY,
+          script_id text NOT NULL,
+          line_user_id text NOT NULL,
+          display_name text NOT NULL,
+          text text NOT NULL,
+          created_at bigint NOT NULL
+        )`,
+      );
+      await db.execute(
+        sql`CREATE TABLE IF NOT EXISTS party_script_reports (
+          id text PRIMARY KEY,
+          script_id text NOT NULL,
+          line_user_id text NOT NULL DEFAULT '',
+          display_name text NOT NULL DEFAULT '',
           text text NOT NULL,
           created_at bigint NOT NULL
         )`,
@@ -794,12 +865,27 @@ async function syncFromDb(): Promise<boolean> {
       sql`SELECT id, event_id, line_user_id, display_name, text, created_at
           FROM party_questions ORDER BY created_at ASC`,
     );
+    const markRows = await mod.db.execute(
+      sql`SELECT script_id, line_user_id, display_name, mark, created_at
+          FROM party_script_marks ORDER BY created_at ASC`,
+    );
+    const scriptCommentRows = await mod.db.execute(
+      sql`SELECT id, script_id, line_user_id, display_name, text, created_at
+          FROM party_script_comments ORDER BY created_at ASC`,
+    );
+    const scriptReportRows = await mod.db.execute(
+      sql`SELECT id, script_id, line_user_id, display_name, text, created_at
+          FROM party_script_reports ORDER BY created_at ASC`,
+    );
     memory.events.clear();
     memory.byCode.clear();
     memory.joins.clear();
     memory.scripts.clear();
     memory.venues.clear();
     memory.questions.clear();
+    memory.marks.clear();
+    memory.scriptComments.clear();
+    memory.scriptReports = [];
     for (const r of evRows.rows as Record<string, unknown>[]) {
       const ev = rowToEvent(r);
       memory.events.set(ev.id, ev);
@@ -828,6 +914,22 @@ async function syncFromDb(): Promise<boolean> {
       const list = memory.questions.get(q.eventId) ?? [];
       list.push(q);
       memory.questions.set(q.eventId, list);
+    }
+    for (const r of markRows.rows as Record<string, unknown>[]) {
+      const mk = rowToScriptMark(r);
+      if (!mk) continue;
+      const list = memory.marks.get(mk.scriptId) ?? [];
+      list.push(mk);
+      memory.marks.set(mk.scriptId, list);
+    }
+    for (const r of scriptCommentRows.rows as Record<string, unknown>[]) {
+      const c = rowToScriptComment(r);
+      const list = memory.scriptComments.get(c.scriptId) ?? [];
+      list.push(c);
+      memory.scriptComments.set(c.scriptId, list);
+    }
+    for (const r of scriptReportRows.rows as Record<string, unknown>[]) {
+      memory.scriptReports.push(rowToScriptReport(r));
     }
     await ensureScriptSeeds();
     await ensureVenueSeeds();
@@ -946,6 +1048,107 @@ function rowToQuestion(r: Record<string, unknown>): PartyQuestion {
     text: String(r.text),
     createdAt: Number(r.created_at),
   };
+}
+
+function rowToScriptMark(r: Record<string, unknown>): PartyScriptMark | null {
+  if (r.mark !== "want" && r.mark !== "played") return null;
+  return {
+    scriptId: String(r.script_id),
+    lineUserId: String(r.line_user_id),
+    displayName: String(r.display_name ?? ""),
+    mark: r.mark,
+    createdAt: Number(r.created_at),
+  };
+}
+
+function rowToScriptComment(r: Record<string, unknown>): PartyScriptComment {
+  return {
+    id: String(r.id),
+    scriptId: String(r.script_id),
+    lineUserId: String(r.line_user_id),
+    displayName: String(r.display_name),
+    text: String(r.text),
+    createdAt: Number(r.created_at),
+  };
+}
+
+function rowToScriptReport(r: Record<string, unknown>): PartyScriptReport {
+  return {
+    id: String(r.id),
+    scriptId: String(r.script_id),
+    lineUserId: String(r.line_user_id ?? ""),
+    displayName: String(r.display_name ?? ""),
+    text: String(r.text),
+    createdAt: Number(r.created_at),
+  };
+}
+
+async function dbUpsertScriptMark(mk: PartyScriptMark): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`INSERT INTO party_script_marks (script_id, line_user_id, display_name, mark, created_at)
+          VALUES (${mk.scriptId}, ${mk.lineUserId}, ${mk.displayName}, ${mk.mark}, ${mk.createdAt})
+          ON CONFLICT (script_id, line_user_id, mark) DO NOTHING`,
+    );
+  } catch (err) {
+    partyLog({ msg: "script mark insert failed, memory only", err: String(err) });
+  }
+}
+
+async function dbDeleteScriptMark(scriptId: string, lineUserId: string, mark: string): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`DELETE FROM party_script_marks
+          WHERE script_id = ${scriptId} AND line_user_id = ${lineUserId} AND mark = ${mark}`,
+    );
+  } catch (err) {
+    partyLog({ msg: "script mark delete failed, memory only", err: String(err) });
+  }
+}
+
+async function dbInsertScriptComment(c: PartyScriptComment): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`INSERT INTO party_script_comments (id, script_id, line_user_id, display_name, text, created_at)
+          VALUES (${c.id}, ${c.scriptId}, ${c.lineUserId}, ${c.displayName}, ${c.text}, ${c.createdAt})`,
+    );
+  } catch (err) {
+    partyLog({ msg: "script comment insert failed, memory only", err: String(err) });
+  }
+}
+
+async function dbDeleteScriptComment(id: string): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(sql`DELETE FROM party_script_comments WHERE id = ${id}`);
+  } catch (err) {
+    partyLog({ msg: "script comment delete failed, memory only", err: String(err) });
+  }
+}
+
+async function dbInsertScriptReport(rp: PartyScriptReport): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`INSERT INTO party_script_reports (id, script_id, line_user_id, display_name, text, created_at)
+          VALUES (${rp.id}, ${rp.scriptId}, ${rp.lineUserId}, ${rp.displayName}, ${rp.text}, ${rp.createdAt})`,
+    );
+  } catch (err) {
+    partyLog({ msg: "script report insert failed, memory only", err: String(err) });
+  }
 }
 
 async function dbInsertQuestion(q: PartyQuestion): Promise<void> {
@@ -1584,6 +1787,12 @@ export interface ScriptDetail {
   venues: PartyVenue[];
   /** 這本現在缺人的團（title 同名、open、未過期），照時間近到遠 */
   openEvents: PartyEventWithJoins[];
+  /** v21：評論列表（舊到新） */
+  comments: PartyScriptComment[];
+  /** v21：想玩／玩過計數（per-user 標記彙總） */
+  markCounts: { want: number; played: number };
+  /** v21：「喜歡這本，也可以看」——同 kind、類型重疊優先，最多 10 本（同名去重） */
+  related: PartyScript[];
 }
 
 /**
@@ -1618,7 +1827,36 @@ export async function getScriptDetail(id: string): Promise<ScriptDetail | null> 
         e.spotsLeft > 0,
     )
     .sort((a, b) => a.startsAt - b.startsAt);
-  return { script, venues, openEvents };
+  // v21：評論與標記計數（memory 已由 listScripts 的 sync 載入）。
+  const comments = [...(memory.scriptComments.get(script.id) ?? [])].sort(
+    (a, b) => a.createdAt - b.createdAt,
+  );
+  const marks = memory.marks.get(script.id) ?? [];
+  const markCounts = {
+    want: marks.filter((m) => m.mark === "want").length,
+    played: marks.filter((m) => m.mark === "played").length,
+  };
+  // v21：相關推薦——同 kind、排除同名（含自己其他城市列），類型重疊
+  // 多的優先，其次同城市；同名只取一列（封面優先）。
+  const myGenres = new Set(
+    script.genres.split(/[・、,\/／\s]+/).map((g) => g.trim()).filter(Boolean),
+  );
+  const seenNames = new Set<string>([script.name]);
+  const candidates: Array<{ sc: PartyScript; score: number }> = [];
+  for (const s of all) {
+    if (s.kind !== script.kind || seenNames.has(s.name)) continue;
+    seenNames.add(s.name);
+    const overlap = s.genres
+      .split(/[・、,\/／\s]+/)
+      .map((g) => g.trim())
+      .filter((g) => g && myGenres.has(g)).length;
+    candidates.push({ sc: s, score: overlap * 10 + (s.city === script.city && s.city ? 1 : 0) });
+  }
+  const related = candidates
+    .sort((a, b) => b.score - a.score || a.sc.createdAt - b.sc.createdAt)
+    .slice(0, 10)
+    .map((c) => c.sc);
+  return { script, venues, openEvents, comments, markCounts, related };
 }
 
 // ── v5 場地目錄 CRUD ────────────────────────────────────────────
@@ -2091,6 +2329,224 @@ export async function listQuestions(eventId: string): Promise<PartyQuestion[]> {
   );
 }
 
+// ── v21 劇本頁互動（對照範本 /s：想玩／玩過、評論、資料回報） ──────
+
+export interface ScriptMarkInput {
+  lineUserId: string;
+  displayName: string;
+  mark: "want" | "played";
+}
+
+export function validateScriptMarkInput(
+  raw: Record<string, unknown>,
+): { ok: true; value: ScriptMarkInput } | { ok: false; error: string } {
+  const lineUserId = typeof raw.lineUserId === "string" ? raw.lineUserId.trim() : "";
+  const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : "";
+  if (!lineUserId) return { ok: false, error: "缺少 lineUserId" };
+  if (raw.mark !== "want" && raw.mark !== "played") {
+    return { ok: false, error: "mark 必須是 want / played" };
+  }
+  return {
+    ok: true,
+    value: { lineUserId, displayName: displayName || "LINE 好友", mark: raw.mark },
+  };
+}
+
+export interface ScriptMarkState {
+  want: number;
+  played: number;
+  mine: { want: boolean; played: boolean };
+}
+
+function scriptMarkState(scriptId: string, lineUserId: string): ScriptMarkState {
+  const list = memory.marks.get(scriptId) ?? [];
+  return {
+    want: list.filter((m) => m.mark === "want").length,
+    played: list.filter((m) => m.mark === "played").length,
+    mine: {
+      want: list.some((m) => m.mark === "want" && m.lineUserId === lineUserId),
+      played: list.some((m) => m.mark === "played" && m.lineUserId === lineUserId),
+    },
+  };
+}
+
+/** 某人在某本的標記狀態＋全站計數（uid 空字串＝未登入，只回計數）。 */
+export async function getScriptMarkState(
+  scriptId: string,
+  lineUserId: string,
+): Promise<ScriptMarkState | null> {
+  await syncFromDb();
+  if (!memory.scripts.has(scriptId)) return null;
+  return scriptMarkState(scriptId, lineUserId);
+}
+
+/** 標記 toggle：已標過再按＝取消。劇本不存在回 null。 */
+export async function toggleScriptMark(
+  scriptId: string,
+  input: ScriptMarkInput,
+): Promise<ScriptMarkState | null> {
+  await syncFromDb();
+  if (!memory.scripts.has(scriptId)) return null;
+  const list = memory.marks.get(scriptId) ?? [];
+  const idx = list.findIndex(
+    (m) => m.lineUserId === input.lineUserId && m.mark === input.mark,
+  );
+  if (idx >= 0) {
+    list.splice(idx, 1);
+    await dbDeleteScriptMark(scriptId, input.lineUserId, input.mark);
+  } else {
+    const mk: PartyScriptMark = {
+      scriptId,
+      lineUserId: input.lineUserId,
+      displayName: input.displayName,
+      mark: input.mark,
+      createdAt: Date.now(),
+    };
+    list.push(mk);
+    await dbUpsertScriptMark(mk);
+  }
+  memory.marks.set(scriptId, list);
+  return scriptMarkState(scriptId, input.lineUserId);
+}
+
+export interface ScriptCommentInput {
+  lineUserId: string;
+  displayName: string;
+  text: string;
+}
+
+export function validateScriptCommentInput(
+  raw: Record<string, unknown>,
+): { ok: true; value: ScriptCommentInput } | { ok: false; error: string } {
+  const lineUserId = typeof raw.lineUserId === "string" ? raw.lineUserId.trim() : "";
+  const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : "";
+  const text = typeof raw.text === "string" ? raw.text.trim() : "";
+  if (!lineUserId) return { ok: false, error: "缺少 lineUserId" };
+  if (!text) return { ok: false, error: "請先寫下評論內容" };
+  if (text.length > 500) return { ok: false, error: "評論太長了（上限 500 字）" };
+  return {
+    ok: true,
+    value: { lineUserId, displayName: displayName || "LINE 好友", text },
+  };
+}
+
+/** 某本的評論列表（照時間舊到新，公開顯示）。 */
+export async function listScriptComments(scriptId: string): Promise<PartyScriptComment[]> {
+  await syncFromDb();
+  return [...(memory.scriptComments.get(scriptId) ?? [])].sort(
+    (a, b) => a.createdAt - b.createdAt,
+  );
+}
+
+/** 新增評論；劇本不存在回 null。 */
+export async function addScriptComment(
+  scriptId: string,
+  input: ScriptCommentInput,
+): Promise<PartyScriptComment | null> {
+  await syncFromDb();
+  if (!memory.scripts.has(scriptId)) return null;
+  const c: PartyScriptComment = {
+    id: randomUUID(),
+    scriptId,
+    lineUserId: input.lineUserId,
+    displayName: input.displayName,
+    text: input.text,
+    createdAt: Date.now(),
+  };
+  const list = memory.scriptComments.get(scriptId) ?? [];
+  list.push(c);
+  memory.scriptComments.set(scriptId, list);
+  await dbInsertScriptComment(c);
+  return c;
+}
+
+/** 站主刪評論（管理頁用）；刪到回 true。 */
+export async function deleteScriptComment(id: string): Promise<boolean> {
+  await syncFromDb();
+  for (const [scriptId, list] of memory.scriptComments) {
+    const idx = list.findIndex((c) => c.id === id);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+      memory.scriptComments.set(scriptId, list);
+      await dbDeleteScriptComment(id);
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface ScriptCommentWithScript extends PartyScriptComment {
+  scriptName: string;
+  scriptKind: PartyEventType;
+}
+
+/** 管理頁用：最近的評論（新到舊，附劇本名），上限 100 筆。 */
+export async function listRecentScriptComments(limit = 100): Promise<ScriptCommentWithScript[]> {
+  await syncFromDb();
+  const all: ScriptCommentWithScript[] = [];
+  for (const list of memory.scriptComments.values()) {
+    for (const c of list) {
+      const sc = memory.scripts.get(c.scriptId);
+      all.push({ ...c, scriptName: sc?.name ?? "（已刪除）", scriptKind: sc?.kind ?? "larp" });
+    }
+  }
+  return all.sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
+}
+
+export interface ScriptReportInput {
+  lineUserId: string;
+  displayName: string;
+  text: string;
+}
+
+export function validateScriptReportInput(
+  raw: Record<string, unknown>,
+): { ok: true; value: ScriptReportInput } | { ok: false; error: string } {
+  // 回報開放未登入訪客（範本頁尾鈕人人可按）：uid/顯示名可空。
+  const lineUserId = typeof raw.lineUserId === "string" ? raw.lineUserId.trim() : "";
+  const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : "";
+  const text = typeof raw.text === "string" ? raw.text.trim() : "";
+  if (!text) return { ok: false, error: "請先寫下哪裡有錯" };
+  if (text.length > 500) return { ok: false, error: "回報太長了（上限 500 字）" };
+  return { ok: true, value: { lineUserId, displayName, text } };
+}
+
+/** 新增資料回報；劇本不存在回 null。 */
+export async function addScriptReport(
+  scriptId: string,
+  input: ScriptReportInput,
+): Promise<PartyScriptReport | null> {
+  await syncFromDb();
+  if (!memory.scripts.has(scriptId)) return null;
+  const rp: PartyScriptReport = {
+    id: randomUUID(),
+    scriptId,
+    lineUserId: input.lineUserId,
+    displayName: input.displayName,
+    text: input.text,
+    createdAt: Date.now(),
+  };
+  memory.scriptReports.push(rp);
+  await dbInsertScriptReport(rp);
+  return rp;
+}
+
+export interface ScriptReportWithScript extends PartyScriptReport {
+  scriptName: string;
+  scriptKind: PartyEventType;
+}
+
+/** 管理頁用：全部資料回報（新到舊，附劇本名）。 */
+export async function listScriptReports(): Promise<ScriptReportWithScript[]> {
+  await syncFromDb();
+  return memory.scriptReports
+    .map((rp) => {
+      const sc = memory.scripts.get(rp.scriptId);
+      return { ...rp, scriptName: sc?.name ?? "（已刪除）", scriptKind: sc?.kind ?? ("larp" as PartyEventType) };
+    })
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
+
 // ── 日期格式（Asia/Taipei）與 OG 文案 ───────────────────────────
 
 const WEEKDAYS = ["週日", "週一", "週二", "週三", "週四", "週五", "週六"];
@@ -2149,4 +2605,7 @@ export function __resetPartyMemory(): void {
   memory.scripts.clear();
   memory.venues.clear();
   memory.questions.clear();
+  memory.marks.clear();
+  memory.scriptComments.clear();
+  memory.scriptReports = [];
 }
