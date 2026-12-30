@@ -821,7 +821,7 @@ router.get("/party", async (req, res) => {
   </div>
   ${bannerHtml}
   <ul class="grid" id="gl">${cards.map(eventCardHtml).join("")}</ul>
-  <div class="emp" id="emp" ${cards.length ? "hidden" : ""}></div>
+  <div class="emp" id="emp" ${cards.length ? "hidden" : ""}>${cards.length ? "" : `<p class="big">目前沒有招募中的團</p><p>還沒有人開團，成為第一個主揪吧！</p><div class="row"><a class="bt pink" href="/party-admin">主揪開團</a></div>`}</div>
   ${picks.length ? `<div class="sh"><h2>翻翻劇本</h2><a href="/scripts">看全部 ${scripts.length} 本 ›</a></div><ul class="sg">${picks.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind })).join("")}</ul>` : ""}
   ${linkSeg("各縣市劇本殺揪團", groupCities.map((c) => [`/groups/${encodeURIComponent(c)}`, `${c}劇本殺揪團`] as [string, string]))}
   ${linkSeg("劇本類型", genres.map((g) => [`/scripts/${encodeURIComponent(g)}`, `${g}劇本殺`] as [string, string]))}

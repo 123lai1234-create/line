@@ -598,7 +598,7 @@ function apply(){
     emp.hidden=false;
     emp.innerHTML = hasFilter()
       ? '<p class="big">這個條件現在沒有團</p><p>換個條件看看，或自己開一團。</p><div class="row"><button class="bt line" id="empClear">清除條件</button><a class="bt pink" href="/party-admin">我要開團</a></div>'
-      : '<p class="big">現在還沒有人開團</p><p>成為第一個主揪，開一團找人一起玩。</p><div class="row"><a class="bt pink" href="/party-admin">開第一團</a></div>';
+      : '<p class="big">目前沒有招募中的團</p><p>還沒有人開團，成為第一個主揪吧！</p><div class="row"><a class="bt pink" href="/party-admin">主揪開團</a></div>';
     var c=$("empClear"); if(c) c.addEventListener("click", function(){ F={place:"",date:"",d1:"",d2:"",scripts:[],type:"",sex:"",sub:false}; syncPills(); apply(); });
   }
   syncPills();
@@ -684,6 +684,7 @@ $("fp-type").addEventListener("click", openType);
 $("fp-sex").addEventListener("click", openSex);
 $("fp-sub").addEventListener("click", function(){ F.sub=!F.sub; apply(); });
 syncPills();
+apply();
 /* 橫幅 dots */
 var bnr=$("bnr"), bnd=$("bnd");
 if(bnr&&bnd){ bnr.addEventListener("scroll", function(){ var i=Math.round(bnr.scrollLeft/Math.max(1,bnr.clientWidth*0.86)); var ds=bnd.children; for(var k=0;k<ds.length;k++) ds[k].className = k===i? "on":""; }, {passive:true}); }
