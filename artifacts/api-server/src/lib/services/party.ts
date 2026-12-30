@@ -256,8 +256,10 @@ export interface PartyEvent {
 }
 
 /** v14：報名改申請審核制（對照缺一角單團頁）：申請先 pending、
- * 團主按「收」才變 accepted 佔位；婉拒 declined 不佔位、列保留。 */
-export type PartyJoinStatus = "pending" | "accepted" | "declined";
+ * 團主按「收」才變 accepted 佔位；婉拒 declined 不佔位、列保留。
+ * v20：新增 waitlist（候補）——滿團時以候補身分排隊，不佔位、不算
+ * pending；有名額空出時通知第一位候補者，他再正式申請（轉 pending）。 */
+export type PartyJoinStatus = "pending" | "accepted" | "declined" | "waitlist";
 
 /** v14：申請者自選的性別段（對照缺一角名單的「男女不限」標示）。 */
 export type PartyJoinSegment = "" | "male" | "female" | "any";
@@ -294,6 +296,8 @@ export interface PartyEventWithJoins extends PartyEvent {
   headcount: number;
   /** v14：待審核申請數（團主視角提示用）。 */
   pendingCount: number;
+  /** v20：候補人數（不佔位）。 */
+  waitlistCount: number;
 }
 
 function partyLog(fields: Record<string, unknown>): void {
@@ -302,12 +306,24 @@ function partyLog(fields: Record<string, unknown>): void {
 
 // ── 儲存層（DB + in-memory 雙軌，比照 mt5-quotes） ─────────────────
 
+/** v20：「問主揪」私訊（對照缺一角單團頁）——只有主揪看得到，
+ * 不進公開頁面；存 party_questions 表＋memory 雙軌（比照 joins）。 */
+export interface PartyQuestion {
+  id: string;
+  eventId: string;
+  lineUserId: string;
+  displayName: string;
+  text: string;
+  createdAt: number;
+}
+
 interface PartyStore {
   events: Map<string, PartyEvent>; // by id
   byCode: Map<string, string>; // code -> event id
   joins: Map<string, PartyJoin[]>; // event id -> joins（照加入順序）
   scripts: Map<string, PartyScript>; // v4 劇本目錄 by id
   venues: Map<string, PartyVenue>; // v5 場地目錄 by id
+  questions: Map<string, PartyQuestion[]>; // v20 event id -> 問主揪（照提問順序）
 }
 
 const memory: PartyStore = {
@@ -316,6 +332,7 @@ const memory: PartyStore = {
   joins: new Map(),
   scripts: new Map(),
   venues: new Map(),
+  questions: new Map(),
 };
 
 type DbModule = typeof import("@workspace/db");
@@ -525,6 +542,17 @@ async function ensureTables(db: Db): Promise<void> {
       );
       await db.execute(
         sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS segment text NOT NULL DEFAULT ''`,
+      );
+      // v20：「問主揪」私訊表（只有主揪看得到）。
+      await db.execute(
+        sql`CREATE TABLE IF NOT EXISTS party_questions (
+          id text PRIMARY KEY,
+          event_id text NOT NULL,
+          line_user_id text NOT NULL,
+          display_name text NOT NULL,
+          text text NOT NULL,
+          created_at bigint NOT NULL
+        )`,
       );
     })().catch((err: unknown) => {
       ensurePromise = null;
@@ -762,11 +790,16 @@ async function syncFromDb(): Promise<boolean> {
       sql`SELECT id, name, city, kind, district, address, source, created_at, org_type
           FROM party_venues ORDER BY created_at ASC`,
     );
+    const questionRows = await mod.db.execute(
+      sql`SELECT id, event_id, line_user_id, display_name, text, created_at
+          FROM party_questions ORDER BY created_at ASC`,
+    );
     memory.events.clear();
     memory.byCode.clear();
     memory.joins.clear();
     memory.scripts.clear();
     memory.venues.clear();
+    memory.questions.clear();
     for (const r of evRows.rows as Record<string, unknown>[]) {
       const ev = rowToEvent(r);
       memory.events.set(ev.id, ev);
@@ -789,6 +822,12 @@ async function syncFromDb(): Promise<boolean> {
     for (const r of venueRows.rows as Record<string, unknown>[]) {
       const v = rowToVenue(r);
       memory.venues.set(v.id, v);
+    }
+    for (const r of questionRows.rows as Record<string, unknown>[]) {
+      const q = rowToQuestion(r);
+      const list = memory.questions.get(q.eventId) ?? [];
+      list.push(q);
+      memory.questions.set(q.eventId, list);
     }
     await ensureScriptSeeds();
     await ensureVenueSeeds();
@@ -882,9 +921,12 @@ function rowToJoin(r: Record<string, unknown>): PartyJoin {
     eventId: String(r.event_id),
     lineUserId: String(r.line_user_id),
     displayName: String(r.display_name),
-    // v14：status 只認三值，其餘（含舊資料 null/缺欄）一律視為 accepted。
+    // v14：status 只認已知值，其餘（含舊資料 null/缺欄）一律視為 accepted。
+    // v20：waitlist（候補）為第四值。
     status:
-      r.status === "pending" || r.status === "declined" ? r.status : "accepted",
+      r.status === "pending" || r.status === "declined" || r.status === "waitlist"
+        ? r.status
+        : "accepted",
     contact: String(r.contact ?? ""),
     note: String(r.note ?? ""),
     segment:
@@ -893,6 +935,31 @@ function rowToJoin(r: Record<string, unknown>): PartyJoin {
         : "",
     createdAt: Number(r.created_at),
   };
+}
+
+function rowToQuestion(r: Record<string, unknown>): PartyQuestion {
+  return {
+    id: String(r.id),
+    eventId: String(r.event_id),
+    lineUserId: String(r.line_user_id),
+    displayName: String(r.display_name),
+    text: String(r.text),
+    createdAt: Number(r.created_at),
+  };
+}
+
+async function dbInsertQuestion(q: PartyQuestion): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`INSERT INTO party_questions (id, event_id, line_user_id, display_name, text, created_at)
+          VALUES (${q.id}, ${q.eventId}, ${q.lineUserId}, ${q.displayName}, ${q.text}, ${q.createdAt})`,
+    );
+  } catch (err) {
+    partyLog({ msg: "question insert failed, memory only", err: String(err) });
+  }
 }
 
 async function dbInsertEvent(ev: PartyEvent): Promise<void> {
@@ -982,6 +1049,7 @@ async function dbDeleteEvent(id: string): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(sql`DELETE FROM party_joins WHERE event_id = ${id}`);
+    await mod.db.execute(sql`DELETE FROM party_questions WHERE event_id = ${id}`);
     await mod.db.execute(sql`DELETE FROM party_events WHERE id = ${id}`);
   } catch (err) {
     partyLog({ msg: "event delete failed, memory only", err: String(err) });
@@ -1235,6 +1303,8 @@ export interface JoinInput {
   note: string;
   /** v14：申請的性別段（選填，"" = 未選） */
   segment: PartyJoinSegment;
+  /** v20：候補模式（滿團時改排候補，不回額滿錯誤） */
+  waitlist?: boolean;
 }
 
 export function validateJoinInput(
@@ -1252,7 +1322,9 @@ export function validateJoinInput(
     raw.segment === "male" || raw.segment === "female" || raw.segment === "any"
       ? raw.segment
       : "";
-  return { ok: true, value: { lineUserId, displayName, contact, note, segment } };
+  // v20：滿團候補模式旗標（/g 頁「我要候補」才會帶；bot 路徑不帶）。
+  const waitlist = raw.waitlist === true;
+  return { ok: true, value: { lineUserId, displayName, contact, note, segment, waitlist } };
 }
 
 // ── 主要操作 ────────────────────────────────────────────────────
@@ -1522,14 +1594,29 @@ export async function getScriptDetail(id: string): Promise<ScriptDetail | null> 
   const all = await listScripts();
   const script = all.find((s) => s.id === id);
   if (!script) return null;
+  // v20：劇本殺與密室嚴格分開——同名彙整只看同 kind 的列，店家也只配
+  // 同 kind 的場地，不混表。
   const studioNames = new Set(
-    all.filter((s) => s.name === script.name).map((s) => s.studio).filter(Boolean),
+    all
+      .filter((s) => s.name === script.name && s.kind === script.kind)
+      .map((s) => s.studio)
+      .filter(Boolean),
   );
-  const venues = (await listVenues()).filter((v) => studioNames.has(v.name));
+  const venues = (await listVenues()).filter(
+    (v) => studioNames.has(v.name) && (v.kind === script.kind || v.kind === "both"),
+  );
   const events = await listEvents();
   const now = Date.now();
+  // v20：「這本現在缺人的團」只列未滿且還沒開始的同 kind 團（照範本）。
   const openEvents = events
-    .filter((e) => e.title === script.name && e.status === "open" && e.startsAt >= now - 6 * 3600_000)
+    .filter(
+      (e) =>
+        e.title === script.name &&
+        e.type === script.kind &&
+        e.status === "open" &&
+        e.startsAt > now &&
+        e.spotsLeft > 0,
+    )
     .sort((a, b) => a.startsAt - b.startsAt);
   return { script, venues, openEvents };
 }
@@ -1644,6 +1731,7 @@ function withJoins(ev: PartyEvent): PartyEventWithJoins {
     spotsLeft,
     headcount: ev.seatsTaken + acceptedCount,
     pendingCount: joins.filter((j) => j.status === "pending").length,
+    waitlistCount: joins.filter((j) => j.status === "waitlist").length,
   };
 }
 
@@ -1708,6 +1796,7 @@ export async function deleteEvent(id: string): Promise<boolean> {
   memory.events.delete(id);
   memory.byCode.delete(ev.code);
   memory.joins.delete(id);
+  memory.questions.delete(id);
   await dbDeleteEvent(id);
   return true;
 }
@@ -1750,6 +1839,7 @@ export async function cancelEvent(id: string): Promise<PartyEventWithJoins | nul
   memory.events.delete(id);
   memory.byCode.delete(ev.code);
   memory.joins.delete(id);
+  memory.questions.delete(id);
   await dbDeleteEvent(id);
   return snapshot;
 }
@@ -1778,6 +1868,7 @@ export async function removeJoin(
 export type JoinResult =
   | { kind: "joined"; join: PartyJoin; event: PartyEventWithJoins }
   | { kind: "already"; join: PartyJoin; event: PartyEventWithJoins }
+  | { kind: "waitlisted"; join: PartyJoin; event: PartyEventWithJoins }
   | { kind: "full"; event: PartyEventWithJoins }
   | { kind: "closed"; event: PartyEventWithJoins }
   | { kind: "owner"; event: PartyEventWithJoins }
@@ -1799,6 +1890,9 @@ export async function joinEvent(
     contact?: string;
     note?: string;
     segment?: PartyJoinSegment;
+    /** v20：滿團候補模式（/g 頁「我要候補」）——額滿時不回 full，
+     * 改以 waitlist 身分排隊；未滿時給了也照一般申請走 pending。 */
+    waitlist?: boolean;
   },
 ): Promise<JoinResult> {
   const found = await getEventByCode(code);
@@ -1812,13 +1906,56 @@ export async function joinEvent(
     return { kind: "owner", event: found };
   }
   const existing = found.joins.find((j) => j.lineUserId === input.lineUserId);
-  if (existing && existing.status !== "declined") {
+  if (existing && existing.status !== "declined" && existing.status !== "waitlist") {
     return { kind: "already", join: existing, event: found };
   }
   if (found.status !== "open") return { kind: "closed", event: found };
-  if (found.spotsLeft <= 0) return { kind: "full", event: found };
+  if (found.spotsLeft <= 0) {
+    // 已在候補列的人重送（不論有沒有帶旗標）→ already，不要 409。
+    if (existing && existing.status === "waitlist") {
+      return { kind: "already", join: existing, event: found };
+    }
+    if (!input.waitlist) return { kind: "full", event: found };
+    // v20 候補：滿團排隊。已有列（declined/waitlist）就地更新，否則新建。
+    if (existing) {
+      const wasWaitlist = existing.status === "waitlist";
+      existing.status = "waitlist";
+      existing.displayName = input.displayName;
+      existing.contact = input.contact ?? "";
+      existing.note = input.note ?? "";
+      existing.segment = input.segment ?? "";
+      if (!wasWaitlist) existing.createdAt = Date.now();
+      await dbUpdateJoin(existing);
+      return {
+        kind: "waitlisted",
+        join: existing,
+        event: withJoins(memory.events.get(found.id)!),
+      };
+    }
+    const wjoin: PartyJoin = {
+      id: randomUUID(),
+      eventId: found.id,
+      lineUserId: input.lineUserId,
+      displayName: input.displayName,
+      status: "waitlist",
+      contact: input.contact ?? "",
+      note: input.note ?? "",
+      segment: input.segment ?? "",
+      createdAt: Date.now(),
+    };
+    const wlist = memory.joins.get(found.id) ?? [];
+    wlist.push(wjoin);
+    memory.joins.set(found.id, wlist);
+    await dbInsertJoin(wjoin);
+    return {
+      kind: "waitlisted",
+      join: wjoin,
+      event: withJoins(memory.events.get(found.id)!),
+    };
+  }
   if (existing) {
-    // 被婉拒過 → 重新申請：同一列改回 pending，聯絡/備註以這次為準。
+    // 被婉拒過 → 重新申請；候補中遇到名額空出 → 轉正式申請：
+    // 同一列改回 pending，聯絡/備註以這次為準。
     existing.status = "pending";
     existing.displayName = input.displayName;
     existing.contact = input.contact ?? "";
@@ -1888,6 +2025,72 @@ export async function declineJoin(eventId: string, joinId: string): Promise<Revi
   return { kind: "ok", join, event: withJoins(ev) };
 }
 
+// ── v20：候補與問主揪 ─────────────────────────────────────────
+
+/** 候補列（照排隊順序，第一位先）。 */
+export function waitlistJoins(ev: PartyEventWithJoins): PartyJoin[] {
+  return ev.joins
+    .filter((j) => j.status === "waitlist")
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/** 第一個候補者（名額空出通知用）；沒有回 null。 */
+export function firstWaitlistJoin(ev: PartyEventWithJoins): PartyJoin | null {
+  return waitlistJoins(ev)[0] ?? null;
+}
+
+export interface QuestionInput {
+  lineUserId: string;
+  displayName: string;
+  text: string;
+}
+
+export function validateQuestionInput(
+  raw: Record<string, unknown>,
+): { ok: true; value: QuestionInput } | { ok: false; error: string } {
+  const lineUserId = typeof raw.lineUserId === "string" ? raw.lineUserId.trim() : "";
+  const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : "";
+  const text = typeof raw.text === "string" ? raw.text.trim() : "";
+  if (!lineUserId) return { ok: false, error: "缺少 lineUserId" };
+  if (!text) return { ok: false, error: "請先寫下想問主揪的問題" };
+  if (text.length > 500) return { ok: false, error: "問題太長了（上限 500 字）" };
+  return {
+    ok: true,
+    value: { lineUserId, displayName: displayName || "LINE 好友", text },
+  };
+}
+
+/** 存一筆「問主揪」；事件不存在回 null。 */
+export async function addQuestion(
+  eventId: string,
+  input: QuestionInput,
+): Promise<PartyQuestion | null> {
+  await syncFromDb();
+  const ev = memory.events.get(eventId);
+  if (!ev) return null;
+  const q: PartyQuestion = {
+    id: randomUUID(),
+    eventId,
+    lineUserId: input.lineUserId,
+    displayName: input.displayName,
+    text: input.text,
+    createdAt: Date.now(),
+  };
+  const list = memory.questions.get(eventId) ?? [];
+  list.push(q);
+  memory.questions.set(eventId, list);
+  await dbInsertQuestion(q);
+  return q;
+}
+
+/** 某團的提問列表（照提問順序）；只有主揪視角的端點會呼叫。 */
+export async function listQuestions(eventId: string): Promise<PartyQuestion[]> {
+  await syncFromDb();
+  return [...(memory.questions.get(eventId) ?? [])].sort(
+    (a, b) => a.createdAt - b.createdAt,
+  );
+}
+
 // ── 日期格式（Asia/Taipei）與 OG 文案 ───────────────────────────
 
 const WEEKDAYS = ["週日", "週一", "週二", "週三", "週四", "週五", "週六"];
@@ -1945,4 +2148,5 @@ export function __resetPartyMemory(): void {
   memory.joins.clear();
   memory.scripts.clear();
   memory.venues.clear();
+  memory.questions.clear();
 }

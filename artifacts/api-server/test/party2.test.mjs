@@ -248,8 +248,15 @@ test("/g 頁顯示分類、城市、聯絡備註與新公式人數", async () =>
   assert.match(html, /台北/);
   assert.match(html, /加我 LINE：busay/);
   assert.match(html, /缺 3 女/);
-  assert.match(html, /6 \/ 6 人/);
-  assert.match(html, /主揪先卡位 3 人/);
+  // v20：人數改座位方格 aria-label 呈現；「主揪先卡位」是名單列，
+  // 只出現在主揪 roster 裡——公開頁的可見內容（<script> 之前）沒有它
+  // （字串只存在於主揪專用 JS 模板，未登入主揪不會執行）。
+  assert.match(html, /共 6 個位置/);
+  assert.doesNotMatch(html.slice(0, html.indexOf("<script")), /主揪先卡位/);
+  const rosterRes = await fetch(`${base}/g/${larpCode}/roster`, { headers: { cookie } });
+  assert.equal(rosterRes.status, 200);
+  const rosterBody = await rosterRes.json();
+  assert.equal(rosterBody.event.seatsTaken, 3);
 });
 
 test("公開首頁（v9 照 que1go 結構）：標語、缺人團清單、翻翻劇本、縣市/類型/店家區、排除過期、OG 標籤", async () => {

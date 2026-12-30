@@ -253,8 +253,10 @@ test("申請流程（v14）：申請 pending 不佔位 → 團主收了才佔位
 
   const page = await (await fetch(`${base}/g/${code}`)).text();
   assert.match(page, /已額滿/);
-  assert.match(page, /阿明/);
-  assert.match(page, /小華/);
+  // v20：照範本訪客頁沒有公開團員名單——已加入者暱稱也不出現在公開頁
+  // （名單只有主揪在 roster 看得到）。
+  assert.doesNotMatch(page, /阿明/);
+  assert.doesNotMatch(page, /小華/);
 });
 
 test("截止 → 加入 409；重開後狀態恢復 open（仍額滿則改擋滿團）；管理頁殼 200", async () => {

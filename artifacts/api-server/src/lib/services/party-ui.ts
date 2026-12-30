@@ -30,6 +30,16 @@ export function fmtT(ts: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+/** v20：單團頁日期大字用——「1/16」與「週六」拆開（範本日期數字特大） */
+export function fmtMD(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+export function fmtWD(ts: number): string {
+  return `週${WD[new Date(ts).getDay()]}`;
+}
+
 /** 2026/12/31 週三 19:00（單團頁日期塊） */
 export function fmtFull(ts: number): string {
   const d = new Date(ts);
@@ -434,6 +444,66 @@ export const UI_CSS3 = `
 .shmb .pv small{color:#ffd7e6;font-weight:700}
 .shmb .row4{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}
 .shmb .row4 a,.shmb .row4 button{border:1px solid var(--line);border-radius:12px;padding:11px 2px;font-weight:700;font-size:13.5px;text-align:center;background:#fff}
+/* ---- v20：單團頁照範本全頁對齊 ---- */
+.gc1 .fb,.gc1 .sh1{background:#fff;color:var(--dark);box-shadow:0 4px 16px rgba(0,0,0,.35);backdrop-filter:none}
+.gc1 .im{padding-bottom:58px}
+.gc1 .bg.gry img{filter:blur(26px) brightness(.55) grayscale(1)}
+.gc1 .im .cvwrap.gry .cv img{filter:grayscale(1)}
+.gcard{position:relative;z-index:2;max-width:860px;margin:-46px auto 0;background:#fff;border-radius:24px 24px 0 0;padding:0 20px 22px}
+.gcard .hostrow{display:flex;align-items:flex-end;gap:12px}
+.gcard .hav{width:78px;height:78px;border-radius:50%;background:var(--raise);color:var(--mute);display:flex;align-items:center;justify-content:center;font-weight:900;font-size:30px;margin-top:-39px;border:4px solid #fff;flex:none;overflow:hidden}
+.gcard .hav img{width:100%;height:100%;object-fit:cover}
+.gcard .hname{font-size:17px;font-weight:800;padding-bottom:8px}
+.gcard .hcnt{margin-left:auto;color:var(--mute);font-size:14px;padding-bottom:10px;white-space:nowrap}
+.gcard h1{font-size:30px;margin:12px 0 4px}
+.gcard .spec{color:var(--sub);font-size:15px;margin:2px 0 0}
+.gcard .spec .intro-link{color:var(--acc);font-weight:700;margin-left:10px;white-space:nowrap}
+.gcard .dd2{display:flex;align-items:baseline;gap:10px;margin:16px 0 0}
+.gcard .dd2 .md{font-size:42px;font-weight:900;letter-spacing:.01em;line-height:1}
+.gcard .dd2 .wt{font-size:19px;font-weight:700}
+.gcard .pl1{margin-top:8px;font-size:16.5px}
+.gcard .seatrow{border-top:1.5px dashed var(--line);margin-top:18px;padding-top:16px;display:flex;gap:16px;justify-content:space-between;align-items:flex-start}
+.gcard .needtxt{font-size:19px;font-weight:900;color:var(--acc);display:block;margin-bottom:10px}
+.gcard .needtxt.full{color:#4a4450;font-size:26px}
+.seatsq{display:flex;gap:6px;flex-wrap:wrap}
+.seatsq i{width:30px;height:34px;border-radius:9px;background:#e8e4ef;font-style:normal}
+.seatsq-t{color:var(--sub);font-size:14.5px;margin:0}
+.gcard .pr2{text-align:right;flex:none}
+.gcard .pr2 b{font-size:23px;font-weight:900}
+.gcard .pr2 small{display:block;color:var(--mute);font-size:12.5px}
+.gcard .subnote{margin-top:10px}
+.gcard .subnote .mo{display:inline-block;background:#fff0d6;color:#8a5a00;border:1px solid #f0d48a;font-size:12.5px;font-weight:800;padding:3px 10px;border-radius:99px}
+.gcard .subnote .role{color:var(--sub);font-size:14px}
+.gsec{max-width:860px;margin:0 auto;padding:6px 20px 10px}
+.gsec h2{font-size:18.5px;margin:24px 0 10px;font-weight:900}
+.gsec .intro-t{white-space:pre-wrap}
+.ogrid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:560px){.ogrid{gap:10px}}
+.askbox textarea{width:100%;border:1.5px solid var(--line);border-radius:14px;padding:12px 14px;font:inherit;font-size:15.5px;resize:vertical;min-height:84px;background:#fff}
+.askbox .bt{width:100%;margin-top:10px}
+.bar .bt.only{flex:1;margin-left:0}
+/* v20 分享 sheet：票券卡改本站設計語言（深紫黑底＋粉紅強調） */
+.shmb .shhd{display:flex;align-items:center;justify-content:center;position:relative}
+.shmb .shhd h3{margin:4px 0 12px}
+.shmb .shx{position:absolute;right:0;top:0;width:38px;height:38px;border-radius:50%;background:var(--raise);font-size:15px}
+.tkt{display:flex;background:var(--dark);color:#fff;border-radius:16px;overflow:hidden;margin-bottom:14px;text-align:left;width:100%}
+.tkt .tk-cv{flex:none;width:104px;min-height:128px;position:relative;background:#372e45}
+.tkt .tk-cv img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.tkt .tk-cv.gry img{filter:grayscale(1)}
+.tkt .tk-cv .tk-i{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:40px;font-weight:900;color:#8f86a3;font-style:normal}
+.tkt .tk-in{flex:1;min-width:0;padding:13px 14px}
+.tkt .tk-top{display:flex;align-items:baseline;gap:8px}
+.tkt .tk-top b{font-size:19px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tkt .tk-pr{margin-left:auto;color:#ff8fb8;font-weight:900;font-size:16.5px;white-space:nowrap}
+.tkt .tk-spec{color:#cfc9d6;font-size:13px;margin:3px 0 0}
+.tkt .tk-when{font-size:16.5px;font-weight:800;margin:8px 0 0}
+.tkt .tk-pl{color:#cfc9d6;font-size:13.5px;margin:2px 0 0}
+.tkt .tk-st{flex:none;width:42px;background:var(--acc);color:#fff;display:flex;align-items:center;justify-content:center}
+.tkt .tk-st span{writing-mode:vertical-rl;font-weight:900;font-size:15.5px;letter-spacing:.28em}
+.shmb .row5{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.shmb .row5 button{border:1px solid var(--line);border-radius:12px;padding:10px 1px;font-weight:700;font-size:13px;text-align:center;background:#fff}
+.shmb .row5 button:disabled{opacity:.55}
+.who .st.wl{background:#ece7f5;color:#5b4a8a}
 `;
 export const UI_CSS_ALL = UI_CSS + UI_CSS2 + UI_CSS3;
 
@@ -539,6 +609,21 @@ export function heroHtml(h1: string, cntHtml: string, sub?: string): string {
 export function coverHtml(url: string, name: string): string {
   const ch = esc((name || "？").slice(0, 1));
   return `<span class="cv"><i aria-hidden="true">${ch}</i>${url ? `<img src="${esc(url)}" alt="${esc(name)}封面" loading="lazy" onerror="this.remove()">` : ""}</span>`;
+}
+
+/**
+ * v20：座位方格（照範本 que1go 單團頁）——一排淺灰圓角方格，已佔與
+ * 空位同外觀（範本座位圖本身就不標人名/狀態），數量資訊走 aria-label。
+ * 總數 >12 時方格會太擠，改出文字摘要。
+ */
+export function seatsSqHtml(total: number, filled: number, need: number): string {
+  if (total <= 0) return "";
+  if (total > 12) {
+    return `<p class="seatsq-t">共 ${total} 個位置，已佔 ${filled} 個${need > 0 ? `，還缺 ${need} 個` : ""}</p>`;
+  }
+  let s = `<div class="seatsq" role="img" aria-label="共 ${total} 個位置，還缺 ${need} 個">`;
+  for (let i = 0; i < total; i++) s += "<i></i>";
+  return s + "</div>";
 }
 
 /** 座位圓格（總數 ≤12 才出）：filled 已佔、need 缺額（粉紅虛線＋性別字，needLabels 對應缺額序）、me 我的 */

@@ -270,10 +270,11 @@ test("步進器開團：缺額總數大於總名額 → 400；need 欄位爛資�
 
 test("顯示面：/g 頁與 /party 列表用新組字、徽章、指定角色", async () => {
   const g = await (await fetch(`${base}/g/${stepperCode}`)).text();
-  // v16：缺額組字照範本（男→女→不限、空白分隔），徽章獨立成 chip
+  // v16：缺額組字照範本（男→女→不限、空白分隔）
   assert.match(g, /缺 1 男 2 女/);
-  assert.match(g, /可反串/);
-  assert.match(g, /新手可/);
+  // v20：徽章 chip 改「這一團」定義清單（範本版式：反串/新手為 dt/dd）
+  assert.match(g, /<dt>反串<\/dt><dd>可以<\/dd>/);
+  assert.match(g, /<dt>新手<\/dt><dd>可以，第一次玩也歡迎<\/dd>/);
   assert.match(g, /指定角色/);
   assert.match(g, /想玩醫生角/);
   assert.match(g, /主揪的話/);

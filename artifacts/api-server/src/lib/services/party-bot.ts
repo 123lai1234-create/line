@@ -3,12 +3,14 @@ import {
   listPublicEvents,
   getEventByCode,
   joinEvent,
+  firstWaitlistJoin,
   formatNeed,
   formatWhen,
   needBadges,
   PARTY_TYPE_LABELS,
   type PartyEventWithJoins,
   type PartyJoin,
+  type PartyQuestion,
 } from "./party";
 
 // ════════════════════════════════════════════════════════════════════════
@@ -262,6 +264,51 @@ export async function notifyJoinDeclined(ev: PartyEventWithJoins, join: PartyJoi
     join.lineUserId,
     `《${ev.title}》這次沒能收你 🙏\n名額有限，歡迎下次再來一起玩！傳「揪團」看看其他還缺人的團。`,
   );
+}
+
+/**
+ * v20：「問主揪」→ push 通知站主本人（帶團名、提問者與內容＋團頁連結，
+ * 主揪在團頁名單區看得到完整列表）。失敗只記 log，不擋提問流程。
+ */
+export async function notifyOwnerOfQuestion(
+  ev: PartyEventWithJoins,
+  q: PartyQuestion,
+): Promise<void> {
+  const owner = process.env.OWNER_LINE_USER_ID;
+  if (!owner) return;
+  if (q.lineUserId && q.lineUserId === owner) return; // 主揪問自己不用通知
+  const text = [
+    `❓《${ev.title}》有人問主揪`,
+    `${q.displayName}：${q.text}`,
+    `🗓 ${formatWhen(ev.startsAt)}`,
+    `團頁：${partyReviewUrl(ev.code)}`,
+  ].join("\n");
+  await pushText(owner, text);
+}
+
+/**
+ * v20：名額空出（移除已收的人等）→ push 通知第一位候補者。
+ * 只通知、不自動轉正：候補者點連結回來正式申請才進審核。
+ * ev 必須是異動後的最新狀態；spotsLeft <= 0 或無候補就不送。
+ * 回傳實際通知到的候補者（沒有回 null），供呼叫端/測試判讀。
+ */
+export async function notifyWaitlistSpotAvailable(
+  ev: PartyEventWithJoins,
+): Promise<PartyJoin | null> {
+  if (ev.status !== "open" || ev.spotsLeft <= 0) return null;
+  const first = firstWaitlistJoin(ev);
+  if (!first || !first.lineUserId) return null;
+  const ok = await pushText(
+    first.lineUserId,
+    [
+      `🎉《${ev.title}》有名額空出來了！`,
+      `🗓 ${formatWhen(ev.startsAt)}`,
+      `📍 ${ev.city ? `${ev.city}・` : ""}${ev.venue}`,
+      `你是候補第一位，點連結回來正式申請（送出後等主揪確認）：`,
+      `${partyPublicBaseUrl()}/g/${ev.code}`,
+    ].join("\n"),
+  );
+  return ok ? first : null;
 }
 
 /**

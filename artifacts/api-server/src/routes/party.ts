@@ -2,19 +2,22 @@ import { Router, type IRouter, type Request } from "express";
 import {
   PARTY_TYPE_LABELS,
   acceptJoin,
+  addQuestion,
   declineJoin,
   getEventByCode,
   getScriptDetail,
   joinEvent,
   joinSegmentLabel,
+  listEvents,
+  listQuestions,
   listScripts,
   listPublicEvents,
   listVenues,
-  needBadges,
   ogDescription,
   ogTitle,
   removeJoin,
   validateJoinInput,
+  validateQuestionInput,
   type PartyEventType,
   type PartyEventWithJoins,
   type PartyScript,
@@ -26,11 +29,13 @@ import {
   coverHtml,
   eventCardHtml,
   fmtD,
+  fmtMD,
   fmtT,
+  fmtWD,
   heroHtml,
   needText,
   scriptCardHtml,
-  seatsHtml,
+  seatsSqHtml,
   storeCardHtml,
   uiShell,
   type CardData,
@@ -39,6 +44,8 @@ import {
   notifyJoinAccepted,
   notifyJoinDeclined,
   notifyOwnerOfApplication,
+  notifyOwnerOfQuestion,
+  notifyWaitlistSpotAvailable,
 } from "../lib/services/party-bot";
 import { SESSION_COOKIE_NAME, SESSION_MAX_AGE_MS, createSessionToken, isValidSessionToken } from "../lib/auth";
 import { loadDefaultPng, renderOgPng } from "../lib/services/party-og";
@@ -108,9 +115,13 @@ function statusLabel(ev: PartyEventWithJoins): string {
   return `還缺 ${ev.spotsLeft} 人`;
 }
 
-// ── v16：單團頁照範本 que1go 版面重做（.gp 版式） ─────────────
-// 保留 v14 全部功能與 element ID：LIFF 申請（joinBtn/fContact/fNote/
-// segRow/joinHint）、團主審核（ownerCard/ownerRoster）、__PARTY__ cfg。
+// ── v20：單團頁照範本 que1go 全頁對齊（.gp 版式） ─────────────
+// 區塊順序（訪客視角）：封面區（模糊底＋海報置中＋白色圓形浮動鈕）→
+// 白卡（主揪列/標題/規格/日期大字/地點/缺額+座位+價格）→ 申請・候補
+// → 其他缺人的團 → 這一團 → 故事簡介 → 問主揪 → 頁尾。
+// 滿團：封面灰階、缺額改「已滿」、底列依角色（主揪=分享到群組、
+// 訪客=我要候補）。名單只給主揪看（ownerCard，LIFF/管理 session 驗身分
+// 後由 client 載入 roster），訪客頁不再有公開團員名單與關注鈕。
 function renderEventPage(
   req: Request,
   ev: PartyEventWithJoins,
@@ -121,6 +132,7 @@ function renderEventPage(
     others: PartyEventWithJoins[];
     scriptByName: Map<string, PartyScript>;
     venuesByName: Map<string, PartyVenue>;
+    hostCount: number;
   },
 ): string {
   const base = baseUrl(req);
@@ -132,19 +144,20 @@ function renderEventPage(
   const sc = opts.script;
   const main = ev.type === "escape" ? "密室" : (sc ? (splitGenres(sc.genres)[0] ?? "劇本") : "劇本");
   const genres = sc ? splitGenres(sc.genres) : [];
-  const full = ev.status !== "open" || ev.spotsLeft <= 0;
-  const need = needText({
-    m: ev.needMale,
-    f: ev.needFemale,
-    a: ev.needAny,
-    spots: ev.spotsLeft,
-    full,
-  });
-  const accepted = ev.joins.filter((j) => j.status === "accepted");
-  const pendingCount = ev.joins.filter((j) => j.status === "pending").length;
-  const joinable = ev.status === "open" && ev.spotsLeft > 0;
+  const closed = ev.status !== "open";
+  const full = closed || ev.spotsLeft <= 0;
+  const need = closed
+    ? "已截止"
+    : needText({
+        m: ev.needMale,
+        f: ev.needFemale,
+        a: ev.needAny,
+        spots: ev.spotsLeft,
+        full,
+      });
+  const joinable = !closed && ev.spotsLeft > 0;
+  const waitlistMode = !closed && ev.spotsLeft <= 0;
   const needSum = ev.needMale + ev.needFemale + ev.needAny;
-  const badges = needBadges(ev);
   const venue = opts.venue;
   const placeText = venue?.orgType === "private" ? "私團" : ev.city ? `${ev.city}-${ev.venue}` : ev.venue;
   const mapsUrl = venue?.address
@@ -161,206 +174,476 @@ function renderEventPage(
     offers: { "@type": "Offer", price: ev.fee, priceCurrency: "TWD", availability: full ? "https://schema.org/SoldOut" : "https://schema.org/InStock", url: pageUrl },
   };
 
-  const rosterRows =
-    (ev.seatsTaken > 0
-      ? `<li><span class="av" aria-hidden="true">揪</span><span><b>主揪先卡位 ${ev.seatsTaken} 人</b><small>主揪的朋友先報</small></span><span class="st ok">已加入</span></li>`
-      : "") +
-    accepted
-      .map(
-        (j) =>
-          `<li><span class="av" aria-hidden="true">${escapeHtml(j.displayName.slice(0, 1))}</span><span><b>${escapeHtml(j.displayName)}</b>${j.segment ? `<small>${escapeHtml(joinSegmentLabel(j.segment))}</small>` : ""}</span><span class="st ok">已加入</span></li>`,
-      )
-      .join("");
-  const rosterHtml = rosterRows
-    ? `<ul class="who">${rosterRows}</ul>`
-    : `<p style="color:var(--mute)">還沒有人加入，快來卡位。</p>`;
-  const pendingHtml = pendingCount
-    ? `<h2>想跟的人</h2><p style="color:var(--mute)">另有 ${pendingCount} 人想跟這一團，等主揪回覆。</p>`
-    : "";
-  const needLabels = [
-    ...Array.from({ length: ev.needMale }, () => "男"),
-    ...Array.from({ length: ev.needFemale }, () => "女"),
-    ...Array.from({ length: ev.needAny }, () => ""),
-  ];
+  // 規格列（範本序：人本・類型・時長・男女比；本站有的欄位才列）
+  const specSegs: string[] = [];
+  const players = sc?.players || ev.seatsTotal;
+  if (players > 0) specSegs.push(ev.type === "escape" ? `${players} 人` : `${players} 人本`);
+  for (const g of genres) specSegs.push(g);
+  if (sc?.durationText) specSegs.push(sc.durationText);
+  if (sc && (sc.male > 0 || sc.female > 0)) specSegs.push(`${sc.male} 男 ${sc.female} 女`);
+  const specText = specSegs.join("・");
+  const whenText = `${fmtD(ev.startsAt)} ${fmtT(ev.startsAt)}`;
+  const ticketStatus = closed ? "已截止" : full ? "已滿" : `缺 ${ev.spotsLeft} 位`;
+  const feeText = ev.fee > 0 ? `${ev.fee.toLocaleString("zh-Hant")} 元` : "免費";
 
-  const facts: Array<[string, string]> = [];
-  facts.push(["分類", PARTY_TYPE_LABELS[ev.type]]);
+  // 這一團（範本定義清單：時長/新手/反串/地址；有資料才列）
+  const facts: Array<[string, string, string?]> = [];
   if (sc?.durationText) facts.push(["時長", sc.durationText]);
-  if (sc && (sc.male > 0 || sc.female > 0)) facts.push(["男女", `${sc.male} 男 ${sc.female} 女`]);
-  facts.push(["人數", `${ev.headcount} / ${ev.seatsTotal} 人`]);
-  facts.push(["新手", ev.beginnerOk ? "可以" : "—"]);
-  facts.push(["反串", ev.canCrossdress ? "可以" : "—"]);
+  facts.push(["新手", ev.beginnerOk ? "可以，第一次玩也歡迎" : "建議有經驗"]);
+  facts.push(["反串", ev.canCrossdress ? "可以" : "不可以"]);
   if (ev.roleNote) facts.push(["指定角色", ev.roleNote]);
-  if (venue?.address) facts.push(["地址", venue.address]);
+  if (venue?.address) facts.push(["地址", venue.address, mapsUrl]);
   const factsHtml = facts
-    .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}${k === "地址" && mapsUrl ? `（<a href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener" style="color:var(--acc);font-weight:700">Google Maps</a>）` : ""}</dd>`)
+    .map(([k, v, link]) =>
+      link
+        ? `<dt>${escapeHtml(k)}</dt><dd><a href="${escapeHtml(link)}" target="_blank" rel="noopener" style="color:var(--acc);font-weight:700">${escapeHtml(v)}</a></dd>`
+        : `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`,
+    )
     .join("");
 
   const othersHtml = opts.others.length
-    ? `<div class="w" style="max-width:1100px"><div class="sh"><h2>其他缺人的團（同劇本）</h2></div><ul class="grid">${opts.others.map((o) => eventCardHtml(toCard(o, opts.scriptByName, opts.venuesByName))).join("")}</ul></div>`
+    ? `<div class="gsec"><h2>其他缺人的團</h2><ul class="ogrid">${opts.others.map((o) => eventCardHtml(toCard(o, opts.scriptByName, opts.venuesByName))).join("")}</ul></div>`
     : "";
+
+  const barLabel = opts.isAdmin
+    ? full && !closed
+      ? "分享到群組"
+      : "管理這團"
+    : joinable
+      ? "我要加入"
+      : waitlistMode
+        ? "我要候補"
+        : escapeHtml(statusLabel(ev));
+  const barMode = opts.isAdmin ? (full && !closed ? "share" : "admin") : joinable || waitlistMode ? "apply" : "none";
 
   const body = `<article class="gp" data-t="${escapeHtml(main)}">
   <div class="gc1">
-    ${ev.coverUrl ? `<div class="bg" aria-hidden="true"><img src="${escapeHtml(ev.coverUrl)}" alt=""></div>` : ""}
+    ${ev.coverUrl ? `<div class="bg${full ? " gry" : ""}" aria-hidden="true"><img src="${escapeHtml(ev.coverUrl)}" alt=""></div>` : ""}
     <a class="fb" href="/party" aria-label="回找團">${FILTER_ICONS.back}</a>
-    <span class="gt">${escapeHtml(main)}</span>
     <button class="sh1" id="shareBtn" type="button" aria-label="分享這一團">${FILTER_ICONS.share}</button>
-    <div class="im">${coverHtml(ev.coverUrl, ev.title)}</div>
+    <div class="im"><span class="cvwrap${full ? " gry" : ""}">${coverHtml(ev.coverUrl, ev.title)}</span></div>
   </div>
-  <div class="gp1">
+  <div class="gcard">
+    <div class="hostrow"><span class="hav" aria-hidden="true">${escapeHtml(ev.hostName.slice(0, 1) || "揪")}</span><span class="hname">${escapeHtml(ev.hostName)}</span><span class="hcnt">開過 ${opts.hostCount} 團</span></div>
     <h1>${escapeHtml(ev.title)}</h1>
-    <p class="bigneed${full ? " full" : ""}">${escapeHtml(need)}</p>
-    <div class="host"><span class="av" aria-hidden="true">${escapeHtml(ev.hostName.slice(0, 1) || "揪")}</span><b>${escapeHtml(ev.hostName)}</b><small>主揪</small><button class="fol" id="folBtn" type="button" style="margin-left:auto">＋關注</button></div>
-    <p class="dd">日期 <b>${escapeHtml(fmtD(ev.startsAt))}</b><span class="tm">${escapeHtml(fmtT(ev.startsAt))} 開始</span></p>
-    <p class="dd">人數 <b>${ev.headcount} / ${ev.seatsTotal} 人</b></p>
+    <p class="spec">${escapeHtml(specText)}${sc ? `<a class="intro-link" href="/s/${sc.id}">劇本介紹 ›</a>` : ""}</p>
+    <p class="dd2"><b class="md">${escapeHtml(fmtMD(ev.startsAt))}</b><span class="wt">${escapeHtml(fmtWD(ev.startsAt))} ${escapeHtml(fmtT(ev.startsAt))}</span></p>
     ${venue ? `<a class="pl1" href="/store/${venue.id}">${FILTER_ICONS.pin}${escapeHtml(placeText)}<span class="chev">›</span></a>` : `<p class="pl1">${FILTER_ICONS.pin}${escapeHtml(placeText)}</p>`}
-    <div class="ty"><span>${escapeHtml(main)}</span>${genres.filter((g) => g !== main).map((g) => `<a href="/scripts/${encodeURIComponent(g)}">${escapeHtml(g)}</a>`).join("")}${badges.map((b) => `<span>${escapeHtml(b)}</span>`).join("")}${sc ? `<a class="intro-link" href="/s/${sc.id}">劇本介紹 ›</a>` : ""}</div>
-  </div>
-  <div class="gs1"><div class="card">
-    <div class="nd">${ev.roleNote ? `<span class="role">指定角色：${escapeHtml(ev.roleNote)}</span>` : ""}<span class="pr">${ev.subsidy ? `<span class="mo">主揪補貼 ${escapeHtml(ev.subsidy)}</span>` : ""}<b>${ev.fee > 0 ? `${ev.fee.toLocaleString("zh-Hant")} 元` : "免費"}</b><small>每人費用</small></span></div>
-    ${seatsHtml(ev.seatsTotal, ev.headcount, ev.spotsLeft, 0, needLabels)}
+    <div class="seatrow">
+      <div><span class="needtxt${full ? " full" : ""}">${escapeHtml(need)}</span>${seatsSqHtml(ev.seatsTotal, ev.headcount, ev.spotsLeft)}</div>
+      <div class="pr2"><b>${escapeHtml(feeText)}</b><small>每人費用</small></div>
+    </div>
+    ${ev.subsidy ? `<p class="subnote"><span class="mo">主揪補貼 ${escapeHtml(ev.subsidy)}</span></p>` : ""}
+    ${ev.roleNote ? `<p class="subnote"><span class="role">指定角色：${escapeHtml(ev.roleNote)}</span></p>` : ""}
     <div class="da" id="applyBox">
-      <div id="applyForm" class="joinbox">
+      ${closed ? "" : `<div id="applyForm" class="joinbox">
         <label for="fContact">聯絡方式（團主確認後找得到你）</label>
         <input id="fContact" type="text" maxlength="100" placeholder="例：LINE ID 或電話" autocomplete="off">
         <label for="fNote">備註（選填）</label>
         <input id="fNote" type="text" maxlength="200" placeholder="例：我只有一個人" autocomplete="off">
-        ${needSum > 0 ? `<label>申請身分</label><div class="seg" id="segRow"><button type="button" data-seg="male" aria-pressed="false">男生</button><button type="button" data-seg="female" aria-pressed="false">女生</button><button type="button" data-seg="any" aria-pressed="false">男女不限</button></div>` : ""}
-      </div>
-      <button class="bt pink" id="joinBtn" ${joinable ? "" : "disabled"}>${joinable ? "我要加入" : escapeHtml(statusLabel(ev))}</button>
+        ${needSum > 0 && joinable ? `<label>申請身分</label><div class="seg" id="segRow"><button type="button" data-seg="male" aria-pressed="false">男生</button><button type="button" data-seg="female" aria-pressed="false">女生</button><button type="button" data-seg="any" aria-pressed="false">男女不限</button></div>` : ""}
+      </div>`}
+      <button class="bt pink" id="joinBtn" ${joinable || waitlistMode ? "" : "disabled"}>${joinable ? "我要加入" : waitlistMode ? "我要候補" : escapeHtml(statusLabel(ev))}</button>
       <p class="joinmsg" id="joinHint"></p>
     </div>
-  </div></div>
-  <div class="gb1">
-    <div>
-      <h2>這一團</h2>
-      <dl class="dl1">${factsHtml}</dl>
-      ${sc?.intro ? `<h2>劇本介紹</h2><p class="intro-t">${escapeHtml(sc.intro)}</p>` : ""}
-      ${ev.contactNote ? `<div class="bx pk" style="margin-top:16px"><b class="t">主揪的話</b><p>${escapeHtml(ev.contactNote)}</p></div>` : ""}
-      <h2>團員</h2>
-      ${rosterHtml}
-      ${pendingHtml}
-      <div id="ownerCard" hidden>
-        <h2>團員・團主審核</h2>
-        <div id="ownerRoster"></div>
-      </div>
-    </div>
-    <div>
-      ${opts.isAdmin ? `<h2>團主操作</h2><div class="ops"><a class="bt line" href="/party-admin">到管理頁修改／取消這一團</a></div>` : ""}
-      <h2>分享</h2>
-      <div class="ops"><button class="bt line" id="shareBtn2" type="button">分享這一團</button></div>
-    </div>
+  </div>
+  <div class="gsec" id="ownerCard" hidden>
+    <h2>報名的人</h2>
+    <div id="ownerRoster"></div>
+    ${opts.isAdmin ? `<div class="ops" style="margin-top:14px"><a class="bt line" href="/party-admin">到管理頁修改／取消這一團</a></div>` : ""}
   </div>
   ${othersHtml}
-  <div class="bar"><div class="in"><span class="lf"><b${full ? ' class="full"' : ""}>${escapeHtml(need)}</b><small>${escapeHtml(fmtD(ev.startsAt))} ${escapeHtml(fmtT(ev.startsAt))}・${ev.fee > 0 ? `${ev.fee.toLocaleString("zh-Hant")} 元` : "免費"}</small></span><button class="bt pink" id="barBtn" type="button">${opts.isAdmin ? "管理這團" : joinable ? "我要加入" : escapeHtml(statusLabel(ev))}</button></div></div>
+  <div class="gsec">
+    <h2>這一團</h2>
+    <dl class="dl1">${factsHtml}</dl>
+    ${ev.contactNote ? `<div class="bx pk" style="margin-top:16px"><b class="t">主揪的話</b><p>${escapeHtml(ev.contactNote)}</p></div>` : ""}
+    ${sc?.intro ? `<h2>${ev.type === "escape" ? "主題介紹" : "故事簡介"}</h2><p class="intro-t">${escapeHtml(sc.intro)}</p>` : ""}
+    <h2>問主揪</h2>
+    <div class="askbox">
+      <textarea id="askText" rows="3" maxlength="500" placeholder="想問主揪的事寫在這裡（只有主揪看得到）" aria-label="問主揪"></textarea>
+      <button class="bt pink" id="askBtn" type="button">送出</button>
+      <p class="joinmsg" id="askHint"></p>
+    </div>
+  </div>
+  <div class="bar"><div class="in"><button class="bt pink only" id="barBtn" type="button" data-mode="${barMode}" ${barMode === "none" ? "disabled" : ""}>${barLabel}</button></div></div>
   <div class="shm" id="shareModal" hidden><div class="shmb" role="dialog" aria-modal="true" aria-label="分享這一團">
-    <h3>分享這一團</h3>
-    <div class="pv">${coverHtml(ev.coverUrl, ev.title)}<span><b>${escapeHtml(ev.title)}</b><small>${escapeHtml(need)}・${escapeHtml(fmtD(ev.startsAt))}</small></span></div>
-    <div class="row4">
-      <a id="shLine" href="https://line.me/R/share?text=${encodeURIComponent(`${ev.title}｜${need} ${pageUrl}`)}" target="_blank" rel="noopener">LINE群組</a>
+    <div class="shhd"><h3>分享這一團</h3><button class="shx" id="shClose" type="button" aria-label="關閉">✕</button></div>
+    <div class="tkt" id="ticketCard">
+      <span class="tk-cv${full ? " gry" : ""}">${ev.coverUrl ? `<img src="${escapeHtml(ev.coverUrl)}" alt="" crossorigin="anonymous">` : ""}<i class="tk-i" aria-hidden="true">${escapeHtml(ev.title.slice(0, 1))}</i></span>
+      <span class="tk-in">
+        <span class="tk-top"><b>${escapeHtml(ev.title)}</b><span class="tk-pr">${escapeHtml(feeText)}</span></span>
+        <span class="tk-spec" style="display:block">${escapeHtml(specText)}</span>
+        <span class="tk-when" style="display:block">${escapeHtml(whenText)}</span>
+        <span class="tk-pl" style="display:block">${escapeHtml(placeText)}</span>
+      </span>
+      <span class="tk-st"><span>${escapeHtml(ticketStatus)}</span></span>
+    </div>
+    <div class="row5">
+      <button id="shLine" type="button">LINE群組</button>
       <button id="shOther" type="button">其他地方</button>
       <button id="shCopy" type="button">複製文字</button>
-      <a href="/og/${escapeHtml(ev.code)}.png" download>存圖片</a>
+      <button id="shImg" type="button">存圖片</button>
+      <button id="shVid" type="button">存影片</button>
     </div>
-    <button class="bt line" id="shClose" type="button" style="width:100%;margin-top:12px">關閉</button>
   </div></div>
   <div id="toast" hidden>已複製連結</div>
 </article>
-<script>window.__PARTY__ = { code: ${JSON.stringify(ev.code)}, liffId: ${JSON.stringify(liffId)}, joinable: ${joinable}, eventId: ${JSON.stringify(ev.id)}, isAdmin: ${opts.isAdmin} };</script>
+<script>window.__PARTY__ = { code: ${JSON.stringify(ev.code)}, liffId: ${JSON.stringify(liffId)}, joinable: ${joinable}, waitlistMode: ${waitlistMode}, closed: ${closed}, full: ${full}, eventId: ${JSON.stringify(ev.id)}, isAdmin: ${opts.isAdmin} };</script>
+<script>window.__TICKET__ = { title: ${JSON.stringify(ev.title)}, spec: ${JSON.stringify(specText)}, when: ${JSON.stringify(whenText)}, place: ${JSON.stringify(placeText)}, price: ${JSON.stringify(feeText)}, status: ${JSON.stringify(ticketStatus)}, cover: ${JSON.stringify(ev.coverUrl || "")}, full: ${full}, url: ${JSON.stringify(pageUrl)} };</script>
 ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>' : ""}
 <script>
 (function () {
   var cfg = window.__PARTY__;
+  var TK = window.__TICKET__ || {};
   var btn = document.getElementById("joinBtn");
   var hint = document.getElementById("joinHint");
   function toast(msg) {
     var t = document.getElementById("toast");
     if (!t) return;
     t.textContent = msg; t.hidden = false;
-    setTimeout(function () { t.hidden = true; }, 2000);
+    setTimeout(function () { t.hidden = true; }, 2200);
   }
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  // ── 分享 sheet ──
   var shareModal = document.getElementById("shareModal");
   function openShare() { if (shareModal) shareModal.hidden = false; }
   function closeShare() { if (shareModal) shareModal.hidden = true; }
   var sb = document.getElementById("shareBtn"); if (sb) sb.addEventListener("click", openShare);
-  var sb2 = document.getElementById("shareBtn2"); if (sb2) sb2.addEventListener("click", openShare);
   var shClose = document.getElementById("shClose"); if (shClose) shClose.addEventListener("click", closeShare);
   if (shareModal) shareModal.addEventListener("click", function (e) { if (e.target === shareModal) closeShare(); });
+  var shareText = TK.title + "｜" + TK.when + " " + TK.place;
+  var shLine = document.getElementById("shLine");
+  if (shLine) shLine.addEventListener("click", function () {
+    var fallback = function () {
+      window.open("https://line.me/R/share?text=" + encodeURIComponent(shareText + " " + TK.url), "_blank");
+    };
+    try {
+      if (window.liff && cfg.liffId && liff.isInClient() && liff.shareTargetPicker) {
+        liff.shareTargetPicker([{ type: "text", text: shareText + "\\n" + TK.url }]).catch(fallback);
+      } else fallback();
+    } catch (e) { fallback(); }
+  });
   var shOther = document.getElementById("shOther");
   if (shOther) shOther.addEventListener("click", function () {
-    if (navigator.share) { navigator.share({ title: document.title, text: document.title, url: location.href }).catch(function () {}); }
-    else if (navigator.clipboard) { navigator.clipboard.writeText(location.href).then(function () { toast("已複製連結"); }).catch(function () {}); }
+    if (navigator.share) { navigator.share({ title: document.title, text: shareText, url: TK.url }).catch(function () {}); }
+    else if (navigator.clipboard) { navigator.clipboard.writeText(TK.url).then(function () { toast("已複製連結"); }).catch(function () {}); }
   });
   var shCopy = document.getElementById("shCopy");
   if (shCopy) shCopy.addEventListener("click", function () {
-    if (navigator.clipboard) navigator.clipboard.writeText(document.title + " " + location.href).then(function () { toast("已複製文字，去貼到群組吧"); }).catch(function () {});
-  });
-  var folBtn = document.getElementById("folBtn");
-  if (folBtn) folBtn.addEventListener("click", function () { toast("主揪關注功能即將推出"); });
-  var barBtn = document.getElementById("barBtn");
-  if (barBtn) barBtn.addEventListener("click", function () {
-    if (cfg.isAdmin) { location.href = "/party-admin"; return; }
-    var box = document.getElementById("applyBox");
-    if (box) {
-      box.scrollIntoView({ behavior: "smooth", block: "center" });
-      var c = document.getElementById("fContact");
-      if (c && cfg.joinable) setTimeout(function () { c.focus({ preventScroll: true }); }, 450);
-    }
+    if (navigator.clipboard) navigator.clipboard.writeText(shareText + "\\n" + TK.url).then(function () { toast("已複製文字，去貼到群組吧"); }).catch(function () {});
   });
 
-  function esc(s) {
-    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  // ── 票券卡 canvas（存圖片／存影片共用繪法，本站設計語言） ──
+  function ph(t, a, b) { var p = (t - a) / (b - a); return p < 0 ? 0 : p > 1 ? 1 : p; }
+  function drawTicket(ctx, W, H, t, img) {
+    ctx.fillStyle = "#231d2b"; ctx.fillRect(0, 0, W, H);
+    var cw = Math.round(W * 0.38);
+    // 封面（進場：淡入＋左移收斂；滿團灰階）
+    var cp = ph(t, 0, 0.25);
+    ctx.save();
+    ctx.globalAlpha = cp;
+    ctx.beginPath(); ctx.rect(0, 0, cw, H); ctx.clip();
+    if (img) {
+      try { ctx.filter = TK.full ? "grayscale(1)" : "none"; } catch (e) {}
+      var sc = Math.max(cw / img.width, H / img.height);
+      var dw = img.width * sc, dh = img.height * sc;
+      ctx.drawImage(img, (cw - dw) / 2 - (1 - cp) * 30, (H - dh) / 2, dw, dh);
+      try { ctx.filter = "none"; } catch (e) {}
+    } else {
+      ctx.fillStyle = "#372e45"; ctx.fillRect(0, 0, cw, H);
+      ctx.fillStyle = "#8f86a3";
+      ctx.font = "900 150px 'Noto Sans TC','PingFang TC',sans-serif";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText((TK.title || "？").slice(0, 1), cw / 2, H / 2);
+      ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+    }
+    ctx.restore();
+    var grd = ctx.createLinearGradient(cw - 90, 0, cw + 60, 0);
+    grd.addColorStop(0, "rgba(35,29,43,0)"); grd.addColorStop(1, "rgba(35,29,43,1)");
+    ctx.fillStyle = grd; ctx.fillRect(cw - 90, 0, 150, H);
+    var x = cw + 44;
+    function line(txt, y, font, color, a, dy) {
+      ctx.save(); ctx.globalAlpha = a;
+      ctx.fillStyle = color; ctx.font = font;
+      ctx.fillText(txt, x, y + (dy || 0));
+      ctx.restore();
+    }
+    // 價格（右上，粉紅）
+    var pp = ph(t, 0.5, 0.7);
+    ctx.save(); ctx.globalAlpha = pp;
+    ctx.fillStyle = "#ff8fb8"; ctx.font = "900 46px 'Noto Sans TC','PingFang TC',sans-serif";
+    ctx.textAlign = "right"; ctx.fillText(TK.price || "", W - 48, 92);
+    ctx.restore(); ctx.textAlign = "left";
+    // 標題（過長縮字）
+    var tp = ph(t, 0.15, 0.4);
+    var tfs = 76;
+    ctx.font = "900 " + tfs + "px 'Noto Sans TC','PingFang TC',sans-serif";
+    while (ctx.measureText(TK.title || "").width > W - x - 240 && tfs > 40) {
+      tfs -= 6; ctx.font = "900 " + tfs + "px 'Noto Sans TC','PingFang TC',sans-serif";
+    }
+    line(TK.title || "", 168, "900 " + tfs + "px 'Noto Sans TC','PingFang TC',sans-serif", "#ffffff", tp, (1 - tp) * -18);
+    line(TK.spec || "", 232, "34px 'Noto Sans TC','PingFang TC',sans-serif", "#cfc9d6", ph(t, 0.3, 0.5), 0);
+    line(TK.when || "", 322, "800 54px 'Noto Sans TC','PingFang TC',sans-serif", "#ffffff", ph(t, 0.45, 0.65), 0);
+    line(TK.place || "", 382, "38px 'Noto Sans TC','PingFang TC',sans-serif", "#cfc9d6", ph(t, 0.55, 0.75), 0);
+    // 狀態戳（最後蓋印進場）
+    var sp = ph(t, 0.75, 0.95);
+    if (sp > 0) {
+      var label = TK.status || "";
+      ctx.font = "900 42px 'Noto Sans TC','PingFang TC',sans-serif";
+      var tw = ctx.measureText(label).width + 52;
+      var cx = x + tw / 2, cy = 492;
+      ctx.save();
+      ctx.translate(cx, cy); ctx.scale(1 + (1 - sp) * 0.7, 1 + (1 - sp) * 0.7);
+      ctx.globalAlpha = sp;
+      ctx.fillStyle = "#cc2860";
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(-tw / 2, -34, tw, 68, 34); else ctx.rect(-tw / 2, -34, tw, 68);
+      ctx.fill();
+      ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(label, 0, 3);
+      ctx.restore();
+      ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+    }
+    ctx.save(); ctx.globalAlpha = ph(t, 0.6, 0.85);
+    ctx.fillStyle = "#8f86a3"; ctx.font = "28px 'Noto Sans TC','PingFang TC',sans-serif";
+    ctx.fillText("不說揪團", x, H - 42);
+    ctx.restore();
   }
+  function loadCover() {
+    return new Promise(function (resolve) {
+      if (!TK.cover) { resolve(null); return; }
+      var img = new Image();
+      img.crossOrigin = "anonymous";
+      var done = false;
+      var to = setTimeout(function () { if (!done) { done = true; resolve(null); } }, 3000);
+      img.onload = function () { if (!done) { done = true; clearTimeout(to); resolve(img); } };
+      img.onerror = function () { if (!done) { done = true; clearTimeout(to); resolve(null); } };
+      img.src = TK.cover;
+    });
+  }
+  function ticketCanvas(img, t) {
+    var c = document.createElement("canvas");
+    c.width = 1200; c.height = 630;
+    drawTicket(c.getContext("2d"), 1200, 630, t, img);
+    return c;
+  }
+  function saveBlob(blob, name) {
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+  }
+  function makeImage() {
+    return loadCover().then(function (img) {
+      var c = ticketCanvas(img, 1);
+      return new Promise(function (resolve, reject) {
+        try {
+          c.toBlob(function (b) {
+            if (b) { resolve(b); return; }
+            // 封面跨域污染 canvas 時退回無封面版，至少存得到票券
+            try {
+              var c2 = ticketCanvas(null, 1);
+              c2.toBlob(function (b2) { b2 ? resolve(b2) : reject(new Error("toBlob failed")); }, "image/png");
+            } catch (e2) { reject(e2); }
+          }, "image/png");
+        } catch (e) {
+          try {
+            var c3 = ticketCanvas(null, 1);
+            c3.toBlob(function (b3) { b3 ? resolve(b3) : reject(e); }, "image/png");
+          } catch (e3) { reject(e); }
+        }
+      });
+    });
+  }
+  function makeVideo() {
+    if (!window.MediaRecorder) return Promise.reject(new Error("MediaRecorder 不支援"));
+    return loadCover().then(function (img) {
+      var c = document.createElement("canvas");
+      c.width = 1200; c.height = 630;
+      var ctx = c.getContext("2d");
+      if (!c.captureStream) throw new Error("captureStream 不支援");
+      var stream = c.captureStream(30);
+      var mime = "";
+      var candidates = ["video/mp4", "video/webm;codecs=vp9", "video/webm"];
+      for (var i = 0; i < candidates.length; i++) {
+        if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(candidates[i])) { mime = candidates[i]; break; }
+      }
+      var rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 4000000 } : { videoBitsPerSecond: 4000000 });
+      var chunks = [];
+      rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+      return new Promise(function (resolve, reject) {
+        rec.onstop = function () {
+          var type = mime || "video/webm";
+          resolve({ blob: new Blob(chunks, { type: type }), ext: type.indexOf("mp4") >= 0 ? "mp4" : "webm" });
+        };
+        rec.onerror = function () { reject(new Error("MediaRecorder 錯誤")); };
+        var DUR = 5000, t0 = performance.now();
+        (function frame(now) {
+          var p = Math.min(1, ((now || performance.now()) - t0) / DUR);
+          try { drawTicket(ctx, 1200, 630, p, img); } catch (e) {
+            try { drawTicket(ctx, 1200, 630, p, null); } catch (e2) {}
+          }
+          if (p < 1) requestAnimationFrame(frame);
+          else setTimeout(function () { try { rec.stop(); } catch (e) { reject(e); } }, 120);
+        })(t0);
+        rec.start(200);
+      });
+    });
+  }
+  window.__partyTicket = { makeImage: makeImage, makeVideo: makeVideo, drawTicket: drawTicket };
+  var shImg = document.getElementById("shImg");
+  if (shImg) shImg.addEventListener("click", function () {
+    shImg.disabled = true;
+    makeImage().then(function (b) { saveBlob(b, "party-" + cfg.code + ".png"); toast("圖片已下載"); })
+      .catch(function () { toast("存圖片失敗，請改用截圖"); })
+      .then(function () { shImg.disabled = false; });
+  });
+  var shVid = document.getElementById("shVid");
+  if (shVid) shVid.addEventListener("click", function () {
+    shVid.disabled = true; var old = shVid.textContent; shVid.textContent = "錄影中…";
+    makeVideo().then(function (r) { saveBlob(r.blob, "party-" + cfg.code + "." + r.ext); toast("影片已下載"); })
+      .catch(function () { toast("這台裝置不支援存影片，請改用存圖片"); })
+      .then(function () { shVid.disabled = false; shVid.textContent = old; });
+  });
+
+  // ── 底部列 ──
+  var barBtn = document.getElementById("barBtn");
+  function barToShare() {
+    if (!barBtn) return;
+    barBtn.textContent = "分享到群組";
+    barBtn.disabled = false;
+    barBtn.onclick = openShare;
+  }
+  if (barBtn) {
+    var mode = barBtn.getAttribute("data-mode");
+    if (mode === "share") barBtn.addEventListener("click", openShare);
+    else if (mode === "admin") barBtn.addEventListener("click", function () { location.href = "/party-admin"; });
+    else if (mode === "apply") barBtn.addEventListener("click", function () {
+      var box = document.getElementById("applyBox");
+      if (box) {
+        box.scrollIntoView({ behavior: "smooth", block: "center" });
+        var c = document.getElementById("fContact");
+        if (c) setTimeout(function () { c.focus({ preventScroll: true }); }, 450);
+      }
+    });
+  }
+
+  // ── 主揪名單（完整版含聯絡方式，只有主揪看得到） ──
+  var ownerMode = null; // "admin" | "liff"
+  var myUid = "";
+  var profile = null;
   function segLabel(seg) {
     if (seg === "male") return "男";
     if (seg === "female") return "女";
     if (seg === "any") return "男女不限";
     return "";
   }
-
-  // ── 團主審核名單（完整版含聯絡方式，只有團主看得到） ──
-  var ownerMode = null; // "admin" | "liff"
-  var myUid = "";
-  function renderOwner(ev) {
+  function contactLine(j) {
+    if (!j.contact) return "";
+    var raw = String(j.contact);
+    var digits = raw.replace(/[^0-9]/g, "");
+    var isPhone = /^\\+?[0-9][0-9\\- ]{6,}$/.test(raw.trim()) && digits.length >= 8;
+    if (isPhone) {
+      return "<small>聯絡：<a class='flink' href='tel:" + esc(digits) + "'>" + esc(raw) + "</a></small>";
+    }
+    var idFor = raw.replace(/^line\\s*id[:：]?\\s*/i, "").trim();
+    var link = /^[A-Za-z0-9._-]+$/.test(idFor)
+      ? " <a class='flink' href='https://line.me/ti/p/~" + encodeURIComponent(idFor) + "' target='_blank' rel='noopener'>加好友</a>"
+      : "";
+    return "<small>聯絡：" + esc(raw) + link + "</small>";
+  }
+  function rosterRow(j, ev) {
+    var row = document.createElement("li");
+    var stHtml = j.status === "accepted"
+      ? "<span class='st ok'>已加入</span>"
+      : j.status === "pending"
+        ? "<span class='st wait'>待審核</span>"
+        : j.status === "waitlist"
+          ? "<span class='st wl'>候補</span>"
+          : "<span class='st'>已婉拒</span>";
+    var acts = "";
+    if (j.status === "pending") {
+      acts = "<span class='acts'><button type='button' class='ok' data-act='accept'>收</button><button type='button' data-act='decline'>婉拒</button></span>";
+    } else if (j.status === "accepted" || j.status === "waitlist") {
+      acts = "<span class='acts'><button type='button' class='danger' data-act='remove'>移除</button></span>";
+    }
+    var seg = segLabel(j.segment);
+    row.innerHTML = "<span class='av' aria-hidden='true'>" + esc((j.displayName || "？").slice(0, 1)) + "</span>"
+      + "<span><b>" + esc(j.displayName) + "</b>" + (seg ? " <span class='segt'>" + esc(seg) + "</span>" : "")
+      + contactLine(j)
+      + (j.note ? "<small class='notel'>" + esc(j.note) + "</small>" : "")
+      + "</span>" + (acts || stHtml);
+    row.querySelectorAll("[data-act]").forEach(function (b) {
+      b.addEventListener("click", function () { review(j.id, b.getAttribute("data-act"), b); });
+    });
+    return row;
+  }
+  function renderOwner(ev, questions) {
     var box = document.getElementById("ownerRoster");
     var card = document.getElementById("ownerCard");
     if (!box || !ev) return;
     card.hidden = false;
     var joins = ev.joins || [];
-    if (!joins.length) {
-      box.innerHTML = "<p style='color:var(--mute)'>還沒有人申請。</p>";
-      return;
-    }
+    var main = joins.filter(function (j) { return j.status === "pending" || j.status === "accepted"; });
+    var wl = joins.filter(function (j) { return j.status === "waitlist"; });
+    var declined = joins.filter(function (j) { return j.status === "declined"; });
     box.innerHTML = "";
-    var ul = document.createElement("ul");
-    ul.className = "who";
-    joins.forEach(function (j) {
-      var row = document.createElement("li");
-      var stHtml = j.status === "accepted"
-        ? "<span class='st ok'>已加入</span>"
-        : j.status === "pending"
-          ? "<span class='st wait'>待審核</span>"
-          : "<span class='st'>已婉拒</span>";
-      var acts = "";
-      if (j.status === "pending") {
-        acts = "<span class='acts'><button type='button' class='ok' data-act='accept'>收</button><button type='button' data-act='decline'>婉拒</button></span>";
-      } else if (j.status === "accepted") {
-        acts = "<span class='acts'><button type='button' class='danger' data-act='remove'>移除</button></span>";
+    function addList(rows, emptyText) {
+      if (!rows.length && !ev.seatsTaken) {
+        var p = document.createElement("p");
+        p.style.color = "var(--mute)";
+        p.textContent = emptyText;
+        box.appendChild(p);
+        return;
       }
-      var meta = "";
-      var bits = [];
-      if (segLabel(j.segment)) bits.push(esc(segLabel(j.segment)));
-      if (j.contact) bits.push("聯絡：" + esc(j.contact));
-      if (j.note) bits.push("備註：" + esc(j.note));
-      if (bits.length) meta = "<small>" + bits.join("・") + "</small>";
-      row.innerHTML = "<span class='av' aria-hidden='true'>" + esc((j.displayName || "？").slice(0, 1)) + "</span><span><b>" + esc(j.displayName) + "</b>" + meta + "</span>" + (acts || stHtml);
-      row.querySelectorAll("[data-act]").forEach(function (b) {
-        b.addEventListener("click", function () { review(j.id, b.getAttribute("data-act"), b); });
+      var ul = document.createElement("ul");
+      ul.className = "who";
+      if (ev.seatsTaken > 0) {
+        var li = document.createElement("li");
+        li.innerHTML = "<span class='av' aria-hidden='true'>揪</span><span><b>主揪先卡位 " + ev.seatsTaken + " 人</b><small>主揪的朋友先報</small></span><span class='st ok'>已加入</span>";
+        ul.appendChild(li);
+      }
+      rows.forEach(function (j) { ul.appendChild(rosterRow(j, ev)); });
+      box.appendChild(ul);
+    }
+    addList(main, "還沒有人申請。");
+    if (wl.length) {
+      var h = document.createElement("h3");
+      h.className = "ownh";
+      h.textContent = "候補名單（" + wl.length + "）";
+      box.appendChild(h);
+      var ul2 = document.createElement("ul");
+      ul2.className = "who";
+      wl.forEach(function (j) { ul2.appendChild(rosterRow(j, ev)); });
+      box.appendChild(ul2);
+    }
+    if (declined.length) {
+      var dp = document.createElement("p");
+      dp.style.color = "var(--mute)";
+      dp.style.fontSize = "13.5px";
+      dp.textContent = "已婉拒 " + declined.length + " 人（紀錄保留，不佔位）";
+      box.appendChild(dp);
+    }
+    if (questions && questions.length) {
+      var qh = document.createElement("h3");
+      qh.className = "ownh";
+      qh.textContent = "問主揪的問題（" + questions.length + "）";
+      box.appendChild(qh);
+      var ul3 = document.createElement("ul");
+      ul3.className = "who";
+      questions.forEach(function (q) {
+        var li = document.createElement("li");
+        var dt = new Date(q.createdAt);
+        var ts = (dt.getMonth() + 1) + "/" + dt.getDate() + " " + String(dt.getHours()).padStart(2, "0") + ":" + String(dt.getMinutes()).padStart(2, "0");
+        li.innerHTML = "<span class='av' aria-hidden='true'>" + esc((q.displayName || "？").slice(0, 1)) + "</span><span><b>" + esc(q.displayName) + "</b> <span class='segt'>" + ts + "</span><small class='notel'>" + esc(q.text) + "</small></span>";
+        ul3.appendChild(li);
       });
-      ul.appendChild(row);
-    });
-    box.appendChild(ul);
+      box.appendChild(ul3);
+    }
   }
   function review(joinId, act, btnEl) {
     btnEl.disabled = true;
@@ -388,19 +671,24 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     ownerMode = "admin";
     fetch("/api/party-admin/events").then(function (r) { return r.json(); }).then(function (d) {
       var ev = (d.events || []).filter(function (e) { return e.id === cfg.eventId; })[0];
-      if (ev) renderOwner(ev);
+      if (!ev) return;
+      // 問題列表走 roster 端點（admin session 同樣授權），與名單分開取
+      fetch("/g/" + cfg.code + "/roster")
+        .then(function (r) { return r.json(); })
+        .then(function (rd) { renderOwner(ev, (rd && rd.questions) || []); })
+        .catch(function () { renderOwner(ev, []); });
     }).catch(function () {});
   }
   function loadOwnerLiff() {
     ownerMode = "liff";
     fetch("/g/" + cfg.code + "/roster?uid=" + encodeURIComponent(myUid))
       .then(function (r) { return r.json(); })
-      .then(function (d) { if (d && d.event) renderOwner(d.event); })
+      .then(function (d) { if (d && d.event) renderOwner(d.event, d.questions || []); })
       .catch(function () {});
   }
   if (cfg.isAdmin) loadOwnerAdmin();
 
-  // ── 申請加入 ──
+  // ── 申請加入／候補 ──
   var seg = "";
   var segRow = document.getElementById("segRow");
   if (segRow) {
@@ -416,37 +704,87 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     });
   }
   function setBarDone(text) {
-    var bb = document.getElementById("barBtn");
-    if (bb) { bb.textContent = text; bb.disabled = true; }
+    if (barBtn) { barBtn.textContent = text; barBtn.disabled = true; barBtn.onclick = null; }
+  }
+  function hideForm() {
+    var f = document.getElementById("applyForm"); if (f) f.style.display = "none";
   }
   function setJoined() {
-    btn.disabled = true;
-    btn.classList.add("joined");
-    btn.textContent = "已加入 ✓";
+    if (btn) { btn.disabled = true; btn.classList.add("joined"); btn.textContent = "已加入 ✓"; }
     setBarDone("已加入 ✓");
-    var f = document.getElementById("applyForm"); if (f) f.style.display = "none";
+    hideForm();
     hint.className = "joinmsg okm";
     hint.textContent = "你已經在名單上了，到時見！";
   }
   function setPending() {
-    btn.disabled = true;
-    btn.classList.add("pending");
-    btn.textContent = "申請中，等團主確認";
+    if (btn) { btn.disabled = true; btn.classList.add("pending"); btn.textContent = "申請中，等團主確認"; }
     setBarDone("申請中");
-    var f = document.getElementById("applyForm"); if (f) f.style.display = "none";
+    hideForm();
     hint.textContent = "申請已送出，團主確認後會通知你。";
   }
-  if (!cfg.joinable) return;
-  if (!cfg.liffId) {
-    btn.disabled = true;
-    btn.textContent = "申請加入";
-    hint.textContent = "申請功能要在 LINE 裡開啟此連結才能用（主揪尚未完成 LIFF 設定）；在 LINE 看到這頁的人請直接點連結開啟。";
+  function setWaitlisted() {
+    if (btn) { btn.disabled = true; btn.classList.add("pending"); btn.textContent = "候補中"; }
+    setBarDone("候補中");
+    hideForm();
+    hint.className = "joinmsg okm";
+    hint.textContent = "已排進候補名單，有名額空出會第一時間用 LINE 通知你。";
+  }
+
+  // ── 問主揪 ──
+  var askBtn = document.getElementById("askBtn");
+  var askHint = document.getElementById("askHint");
+  if (askBtn) askBtn.addEventListener("click", function () {
+    var ta = document.getElementById("askText");
+    var text = ta ? ta.value.trim() : "";
+    if (!text) {
+      askHint.className = "joinmsg err";
+      askHint.textContent = "請先寫下想問的問題。";
+      if (ta) ta.focus();
+      return;
+    }
+    if (!profile) {
+      askHint.className = "joinmsg err";
+      askHint.textContent = "請先用 LINE 登入（點下方申請按鈕會帶你登入），或改在 LINE 裡開啟此頁。";
+      return;
+    }
+    askBtn.disabled = true;
+    askBtn.textContent = "送出中…";
+    fetch("/g/" + cfg.code + "/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lineUserId: profile.userId, displayName: profile.displayName, text: text })
+    }).then(function (r) {
+      return r.json().then(function (b) { return { s: r.status, b: b }; });
+    }).then(function (res) {
+      askBtn.disabled = false;
+      askBtn.textContent = "送出";
+      if (res.s === 200) {
+        if (ta) ta.value = "";
+        askHint.className = "joinmsg okm";
+        askHint.textContent = "已送出，主揪看得到你的問題。";
+      } else {
+        askHint.className = "joinmsg err";
+        askHint.textContent = (res.b && res.b.error) || "送出失敗，請稍後再試。";
+      }
+    }).catch(function () {
+      askBtn.disabled = false;
+      askBtn.textContent = "送出";
+      askHint.className = "joinmsg err";
+      askHint.textContent = "網路不穩，送出失敗，請再試一次。";
+    });
+  });
+
+  if (cfg.closed) return;
+  if (!cfg.liffId || !btn) {
+    if (btn) {
+      btn.disabled = true;
+      hint.textContent = "申請／候補要在 LINE 裡開啟此連結才能用（主揪尚未完成 LIFF 設定）；在 LINE 看到這頁的人請直接點連結開啟。";
+    }
     return;
   }
-  var profile = null;
   liff.init({ liffId: cfg.liffId }).then(function () {
     if (!liff.isLoggedIn()) {
-      hint.textContent = "點下方按鈕用 LINE 登入後即可申請。";
+      hint.textContent = "點下方按鈕用 LINE 登入後即可" + (cfg.waitlistMode ? "候補" : "申請") + "。";
       btn.addEventListener("click", function () { liff.login(); });
       return;
     }
@@ -459,14 +797,26 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
           if (!s) return;
           if (s.isOwner) {
             var ab = document.getElementById("applyBox"); if (ab) ab.style.display = "none";
+            var ask = document.querySelector(".askbox"); if (ask) ask.style.display = "none";
+            if (cfg.full) barToShare();
+            else if (barBtn) {
+              barBtn.textContent = "報名的人";
+              barBtn.disabled = false;
+              barBtn.onclick = function () {
+                var oc = document.getElementById("ownerCard");
+                if (oc) oc.scrollIntoView({ behavior: "smooth", block: "start" });
+              };
+            }
             loadOwnerLiff();
           } else if (s.myStatus === "accepted" || s.joined) {
             setJoined();
           } else if (s.myStatus === "pending") {
             setPending();
+          } else if (s.myStatus === "waitlist") {
+            setWaitlisted();
           } else if (s.myStatus === "declined") {
-            btn.textContent = "重新申請";
-            hint.textContent = "你先前的申請被婉拒了，可以再申請一次。";
+            btn.textContent = cfg.waitlistMode ? "重新候補" : "重新申請";
+            hint.textContent = "你先前的申請被婉拒了，可以再" + (cfg.waitlistMode ? "候補" : "申請") + "一次。";
           }
         })
         .catch(function () {});
@@ -491,12 +841,13 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     fetch("/g/" + cfg.code + "/join", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ lineUserId: profile.userId, displayName: profile.displayName, contact: contact, note: note, segment: seg })
+      body: JSON.stringify({ lineUserId: profile.userId, displayName: profile.displayName, contact: contact, note: note, segment: seg, waitlist: cfg.waitlistMode })
     }).then(function (r) {
       return r.json().then(function (body) { return { status: r.status, body: body }; });
     }).then(function (res) {
       if (res.status === 200) {
-        if (res.body && res.body.already && res.body.status === "accepted") setJoined();
+        if (res.body && res.body.status === "waitlist") setWaitlisted();
+        else if (res.body && res.body.already && res.body.status === "accepted") setJoined();
         else setPending();
       } else if (res.status === 409) {
         hint.className = "joinmsg err";
@@ -506,13 +857,13 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
         hint.className = "joinmsg err";
         hint.textContent = (res.body && res.body.error) || "申請失敗，請稍後再試。";
         btn.disabled = false;
-        btn.textContent = "申請加入";
+        btn.textContent = cfg.waitlistMode ? "我要候補" : "申請加入";
       }
     }).catch(function () {
       hint.className = "joinmsg err";
       hint.textContent = "網路不穩，申請失敗，請再試一次。";
       btn.disabled = false;
-      btn.textContent = "申請加入";
+      btn.textContent = cfg.waitlistMode ? "我要候補" : "申請加入";
     });
   });
 })();
@@ -536,10 +887,15 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
 #toast{position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--dark);color:#fff;padding:10px 18px;border-radius:99px;font-size:14px;z-index:80;box-shadow:0 8px 24px rgba(0,0,0,.3)}
 .gp{background:#fff}
 body{background:var(--dark)}
+.who .flink{color:var(--acc);font-weight:700;text-decoration:underline}
+.who .segt{color:var(--mute);font-size:13.5px}
+.who .notel{white-space:pre-wrap}
+.ownh{font-size:16px;font-weight:900;margin:20px 0 6px}
 </style>`,
     body,
   });
 }
+
 
 function notFoundPage(title: string, msg: string): string {
   return uiShell({
@@ -555,15 +911,20 @@ router.get("/g/:code", async (req, res) => {
     res.status(404).type("html").send(notFoundPage("找不到這團", "連結可能打錯，或這團已被移除。"));
     return;
   }
-  const [venues, scripts, allEvents] = await Promise.all([
+  const [venues, scripts, allEvents, everyEvent] = await Promise.all([
     listVenues().catch(() => [] as PartyVenue[]),
     listScripts().catch(() => [] as PartyScript[]),
     listPublicEvents({}).catch(() => [] as PartyEventWithJoins[]),
+    listEvents().catch(() => [] as PartyEventWithJoins[]),
   ]);
   const venue =
     venues.find((v) => v.name === ev.venue && (!ev.city || !v.city || v.city === ev.city)) ?? null;
   const script = scripts.find((s) => s.name === ev.title && s.kind === ev.type) ?? null;
-  const others = allEvents.filter((o) => o.title === ev.title && o.type === ev.type && o.code !== ev.code).slice(0, 6);
+  // v20：「其他缺人的團」照範本——不限同劇本，列未滿且未來的其他團，
+  // 排除本團，最多 4 張。
+  const others = allEvents.filter((o) => o.code !== ev.code && o.spotsLeft > 0).slice(0, 4);
+  // v20：主揪列「開過 N 團」——同主揪名下的團數（含已結束）。
+  const hostCount = everyEvent.filter((e) => e.hostName === ev.hostName).length;
   const scriptByName = new Map(scripts.map((s) => [s.name, s]));
   const venuesByName = new Map(venues.map((v) => [v.name, v]));
   res.type("html").send(
@@ -574,6 +935,7 @@ router.get("/g/:code", async (req, res) => {
       others,
       scriptByName,
       venuesByName,
+      hostCount,
     }),
   );
 });
@@ -590,12 +952,16 @@ function renderScriptPage(
   const sc = detail.script;
   const pageUrl = `${base}/s/${sc.id}`;
   const kindLabel = sc.kind === "escape" ? "密室主題" : "劇本殺";
-  const title = `《${sc.name}》${sc.players > 0 ? `${sc.players} 人` : ""}${kindLabel}｜簡介、時長、哪裡玩｜不說揪團`;
+  // v20：標題照範本 que1go 詳情頁組法：《龍宴》8 人劇本殺｜簡介、時長、哪裡玩｜缺一角
+  //（品牌尾綴換成本站「不說揪團」，與全站其他頁一致）。
+  const title = `《${sc.name}》${sc.players > 0 ? `${sc.players} 人` : ""}${sc.kind === "escape" ? "密室逃脫" : "劇本殺"}｜簡介、時長、哪裡玩｜不說揪團`;
   const genres = splitGenres(sc.genres);
+  // v20：規格列照範本序——人本・類型・時長・男女比（有的欄位才列）。
   const specSegs: string[] = [];
-  if (sc.players > 0) specSegs.push(`${sc.players} 人本`);
-  if (sc.male > 0 || sc.female > 0) specSegs.push(`${sc.male} 男 ${sc.female} 女`);
+  if (sc.players > 0) specSegs.push(sc.kind === "escape" ? `${sc.players} 人` : `${sc.players} 人本`);
+  for (const g of genres) specSegs.push(g);
   if (sc.durationText) specSegs.push(sc.durationText);
+  if (sc.male > 0 || sc.female > 0) specSegs.push(`${sc.male} 男 ${sc.female} 女`);
   const desc = sc.intro
     ? sc.intro.slice(0, 120)
     : `${sc.name}：${specSegs.join("・") || "作品資訊"}。看哪裡玩得到、現在缺人的團。`;
@@ -612,7 +978,7 @@ function renderScriptPage(
 
   const eventsHtml = detail.openEvents.length
     ? `<ul class="grid" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr))">${detail.openEvents.map((ev) => eventCardHtml(toCard(ev, ctx.scriptByName, ctx.venuesByName))).join("")}</ul>`
-    : `<p style="color:var(--mute)">目前沒有這本缺人的團。</p>`;
+    : `<p style="color:var(--mute)">現在沒有人開這本</p>`;
 
   const venueRows = detail.venues.length
     ? detail.venues
@@ -1440,11 +1806,38 @@ router.post("/g/:code/join", async (req, res) => {
   res.json({
     ok: true,
     already: result.kind === "already",
-    status: result.join.status,
+    status: result.kind === "waitlisted" ? "waitlist" : result.join.status,
     join: result.join,
     count: result.event.joins.filter((j) => j.status === "accepted").length,
     spotsLeft: result.event.spotsLeft,
   });
+});
+
+/**
+ * v20：「問主揪」（對照缺一角單團頁）——訪客私訊主揪，只有主揪看得到。
+ * 身分走 LIFF 傳入的 lineUserId + displayName（同 join 的信任模型）；
+ * 存檔後 push 通知主揪（party-bot，失敗不擋）。主揪本人在 /g 頁的
+ * 名單區（roster）看得到完整問題列表。
+ */
+router.post("/g/:code/ask", async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const parsed = validateQuestionInput(body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  const ev = await getEventByCode(req.params.code);
+  if (!ev) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  const q = await addQuestion(ev.id, parsed.value);
+  if (!q) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  await notifyOwnerOfQuestion(ev, q);
+  res.json({ ok: true, question: q });
 });
 
 /**
@@ -1473,7 +1866,9 @@ router.get("/g/:code/roster", async (req, res) => {
     res.status(404).json({ error: "event not found" });
     return;
   }
-  res.json({ event: ev });
+  // v20：主揪名單區一併回「問主揪」問題列表（同樣只有主揪拿得到）。
+  const questions = await listQuestions(ev.id);
+  res.json({ event: ev, questions });
 });
 
 /**
@@ -1501,10 +1896,15 @@ router.post("/g/:code/joins/:joinId/review", async (req, res) => {
   }
   const joinId = Array.isArray(req.params.joinId) ? req.params.joinId[0] : req.params.joinId;
   if (action === "remove") {
+    const removedJoin = ev.joins.find((j) => j.id === joinId);
     const updated = await removeJoin(ev.id, joinId);
     if (!updated) {
       res.status(404).json({ error: "join not found" });
       return;
+    }
+    // v20：移除已收的人騰出名額 → 通知第一位候補者（失敗不擋）。
+    if (removedJoin?.status === "accepted") {
+      await notifyWaitlistSpotAvailable(updated);
     }
     res.json({ event: updated });
     return;

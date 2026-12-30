@@ -10,6 +10,7 @@ import {
   deleteEvent,
   deleteScript,
   deleteVenue,
+  getEventById,
   listEvents,
   listScriptsCatalog,
   listVenuesCatalog,
@@ -27,6 +28,7 @@ import {
   notifyEventTimeChanged,
   notifyJoinAccepted,
   notifyJoinDeclined,
+  notifyWaitlistSpotAvailable,
 } from "../lib/services/party-bot";
 
 // ════════════════════════════════════════════════════════════════════════
@@ -209,13 +211,19 @@ router.post("/party-admin/events/:id/joins/:joinId/decline", requireAuth, async 
 });
 
 // v6：移除單筆報名（主揪清掉測試/誤報名單）；人數即時重算。
+// v20：移除的是已收的人且因此騰出名額 → 通知第一位候補者。
 router.delete("/party-admin/events/:id/joins/:joinId", requireAuth, async (req, res) => {
   const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const joinId = Array.isArray(req.params.joinId) ? req.params.joinId[0] : req.params.joinId;
+  const before = await getEventById(id);
+  const removedJoin = before?.joins.find((j) => j.id === joinId);
   const event = await removeJoin(id, joinId);
   if (!event) {
     res.status(404).json({ error: "event or join not found" });
     return;
+  }
+  if (removedJoin?.status === "accepted") {
+    await notifyWaitlistSpotAvailable(event);
   }
   res.json({ event });
 });

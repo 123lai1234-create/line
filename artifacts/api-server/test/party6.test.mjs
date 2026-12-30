@@ -268,7 +268,9 @@ test("隱私：公開 /g 頁不含聯絡方式；roster 只有團主拿得到", 
   await adminJson(`/api/party-admin/events/${ev.id}/joins/${a.body.join.id}/accept`, { method: "POST" });
 
   const page = await (await realFetch(`${base}/g/${ev.code}`)).text();
-  assert.match(page, /阿明/); // 已加入者暱稱公開
+  // v20：照範本，訪客頁沒有團員名單——已加入者暱稱也不公開（v16 時
+  // 只藏聯絡/備註、暱稱公開；v20 起名單整段只有主揪看得到）。
+  assert.doesNotMatch(page, /阿明/);
   assert.doesNotMatch(page, /aming-secret/); // 聯絡方式絕不出現
   assert.doesNotMatch(page, /note-secret-456/); // 備註也不公開
 
@@ -284,35 +286,40 @@ test("隱私：公開 /g 頁不含聯絡方式；roster 只有團主拿得到", 
   assert.equal(byCookie.status, 200);
 });
 
-test("/g 頁 v16 版面（照範本 que1go）：日期時間、缺 X 人、座位點陣、價格、分享鈕", async () => {
+test("/g 頁 v20 版面（照範本 que1go）：日期大字、缺 X 人、座位方格、價格、分享 sheet、問主揪", async () => {
   const ev = await makeEvent({ seatsTotal: 6, seatsTaken: 2, fee: 750 });
   const a = await apply(ev.code, AMIN, "阿明");
   await adminJson(`/api/party-admin/events/${ev.id}/joins/${a.body.join.id}/accept`, { method: "POST" });
   const page = await (await realFetch(`${base}/g/${ev.code}`)).text();
-  assert.match(page, /2\/14 週日/);
-  assert.match(page, /19:00/);
+  // v20：日期「M/D」大字與「週X HH:MM」分開元素（範本版式）
+  assert.match(page, /2\/14/);
+  assert.match(page, /週日 19:00/);
   assert.match(page, /缺 3 人/); // 6 − 2 − 1
-  // v16 座位點陣：.seats 內共 6 點，缺額 3 點為 .need（空心）
-  const seatsSeg = page.slice(page.indexOf('class="seats"'), page.indexOf("</div>", page.indexOf('class="seats"')));
+  // v20 座位方格：.seatsq 內共 6 格，已佔/空位同外觀（無 .need 區分）
+  const seatsSeg = page.slice(page.indexOf('class="seatsq"'), page.indexOf("</div>", page.indexOf('class="seatsq"')));
   assert.equal((seatsSeg.match(/<i/g) ?? []).length, 6);
-  assert.equal((seatsSeg.match(/class="need"/g) ?? []).length, 3);
+  assert.doesNotMatch(seatsSeg, /class="need"/);
   assert.match(page, /750 元/);
-  // v16.4：分享改彈窗（標題「分享這一團」＋4 鈕），順序照範本：這一團→團員
+  // v20 分享 sheet：票券卡＋五動作（LINE群組/其他地方/複製文字/存圖片/存影片）
   assert.match(page, /分享這一團/);
   assert.match(page, /id="shareModal"/);
   assert.match(page, /LINE群組/);
   assert.match(page, /複製文字/);
   assert.match(page, /存圖片/);
+  assert.match(page, /存影片/);
   assert.match(page, /這一團/);
-  assert.match(page, /團員/);
-  assert.ok(page.indexOf("這一團") < page.indexOf("團員"));
+  // v20：主揪名單區（報名的人）只在主揪 session 時由 JS 填入；訪客頁
+  // 只有容器、沒有任何團員姓名。順序照範本：這一團 → 問主揪。
+  assert.match(page, /報名的人/);
+  assert.match(page, /問主揪/);
+  assert.ok(page.indexOf("這一團") < page.indexOf("問主揪"));
   assert.match(page, /我要加入/);
-  // pending 的人不進公開名單也不進座位點陣
+  // pending 的人不進公開頁也不影響座位方格
   await apply(ev.code, BOB, "小寶");
   const page2 = await (await realFetch(`${base}/g/${ev.code}`)).text();
   assert.doesNotMatch(page2, /小寶/);
-  const seatsSeg2 = page2.slice(page2.indexOf('class="seats"'), page2.indexOf("</div>", page2.indexOf('class="seats"')));
-  assert.equal((seatsSeg2.match(/class="need"/g) ?? []).length, 3);
+  const seatsSeg2 = page2.slice(page2.indexOf('class="seatsq"'), page2.indexOf("</div>", page2.indexOf('class="seatsq"')));
+  assert.equal((seatsSeg2.match(/<i/g) ?? []).length, 6);
 });
 
 test("LIFF 團主審核端點：身分不符 403；團主可收/婉拒/移除", async () => {
