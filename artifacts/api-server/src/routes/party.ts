@@ -1643,8 +1643,6 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         <p class="msg" id="nvMsg"></p>
         <div id="nvList"></div>
       </details>
-      <label id="mainGenreLabel">主要類型（選劇本後自動帶入，可改）</label>
-      <select id="fGenre"><option value="">未選</option></select>
       <div class="row2">
         <div><label>日期</label><input id="fDate" type="date"></div>
         <div><label>時間</label><input id="fTime" type="time"></div>
@@ -1655,7 +1653,6 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       <div id="venueCustomBox" class="hidden">
         <label>自訂地點</label><input id="fVenue" placeholder="例：某桌遊店">
       </div>
-      <label>城市</label><input id="fCity" value="台北" placeholder="例：台北">
       <label id="capLabel">總名額（選劇本後自動帶入人數，可改）</label><input id="fCap" type="number" min="1" max="99" value="6">
       <label>缺幾位（用 + / − 調整）</label>
       <div class="stepper" data-need="needFemale"><button type="button" class="step minus">−</button><span class="step-val">缺 0 女</span><button type="button" class="step plus">＋</button></div>
@@ -1703,6 +1700,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   var needs = { needFemale: 0, needMale: 0, needAny: 0 };
   // ── v5 地區動態 ────────────────────────────────────────────
   var selCity = null; // null=未選地區；""=不限；"台北"=指定城市
+  var eventCity = ""; // 送出用的城市（v18 去重複：原本「地區」選單與「城市」輸入欄各一份，改只留地區選單；選到帶城市的劇本/場地時以那邊為準）
   var citiesFromScripts = [];
   var citiesFromVenues = [];
   var venuesCache = [];
@@ -1741,26 +1739,24 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   }
   // v17：分類/地區/類型改下拉選單（站主指示：不佔版面，推翻 v10 的
   // 點選清單）；選作品區文案跟著分類走（劇本殺=劇本、密室=主題），
-  // 兩邊的已選狀態（選中作品/類型篩選/搜尋字/主要類型/自訂名）分開
+  // 兩邊的已選狀態（選中作品/類型篩選/搜尋字/自訂名）分開
   // 存進 kindState，切換時存舊取新、不互相污染。
   function curKind() { return $("fType").value === "escape" ? "escape" : "larp"; }
   function kindNoun() { return curKind() === "escape" ? "主題" : "劇本"; }
   var lastKind = "larp";
-  var pendingMainGenre = null; // 切換分類後、目錄載入前先記住的主要類型
   var kindState = {
-    larp: { selected: null, genre: "", q: "", mainGenre: "", customTitle: "" },
-    escape: { selected: null, genre: "", q: "", mainGenre: "", customTitle: "" }
+    larp: { selected: null, genre: "", q: "", customTitle: "" },
+    escape: { selected: null, genre: "", q: "", customTitle: "" }
   };
   function saveKindState(k) {
     var st = kindState[k];
     st.selected = selected; st.genre = selGenre; st.q = $("sSearch").value;
-    st.mainGenre = $("fGenre").value; st.customTitle = $("fTitle").value;
+    st.customTitle = $("fTitle").value;
   }
   function restoreKindState(k) {
     var st = kindState[k];
     selected = st.selected; selGenre = st.genre;
     $("sSearch").value = st.q; $("fTitle").value = st.customTitle;
-    pendingMainGenre = st.mainGenre;
     if (selected && selected.kind === "custom") show("customTitleBox"); else hide("customTitleBox");
     if (selected && selected.kind === "script" && selected.script.players > 0) $("fCap").value = selected.script.players;
   }
@@ -1769,7 +1765,6 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     $("scriptLabel").textContent = esc ? "主題（點一款，或打字搜尋）" : "劇本（點一本，或打字搜尋）";
     $("sSearch").placeholder = esc ? "打一兩個字找主題" : "打一兩個字找劇本";
     $("customTitleLabel").textContent = esc ? "自訂主題名／標題" : "自訂劇本名／標題";
-    $("mainGenreLabel").textContent = esc ? "主要類型（選主題後自動帶入，可改）" : "主要類型（選劇本後自動帶入，可改）";
     $("capLabel").textContent = esc ? "總名額（選主題後自動帶入人數，可改）" : "總名額（選劇本後自動帶入人數，可改）";
   }
   function fillSelect(sel, defs, want) {
@@ -1793,7 +1788,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     if (name === "__custom__") { show("venueCustomBox"); }
     else {
       hide("venueCustomBox");
-      if (city) $("fCity").value = city;
+      if (city) eventCity = city;
     }
     $("venueList").classList.add("hidden");
     renderVenueList();
@@ -1828,8 +1823,9 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   }
   var selGenre = "";
   // v17：類型改下拉——選項由目前分類目錄的 genres 即時彙總（劇本殺與
-  // 密室各用各的目錄，不共用一面類型牆）；同份清單供「類型篩選」與
-  // 「主要類型」兩個 select 用。
+  // 密室各用各的目錄，不共用一面類型牆）。v18 去重複：原本另有一個
+  // 「主要類型」select 與此共用同一份清單（畫面兩個類型欄、且其值未
+  // 進送出 body），已移除，只留這個篩選用的。
   function buildGenreOptions() {
     var seen = [];
     scripts.forEach(function (sc) {
@@ -1839,9 +1835,6 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     });
     var defs = seen.map(function (g) { return { v: g, label: g }; });
     selGenre = fillSelect($("genreSel"), [{ v: "", label: "全部類型" }].concat(defs), selGenre);
-    var wantMain = pendingMainGenre !== null ? pendingMainGenre : $("fGenre").value;
-    pendingMainGenre = null;
-    fillSelect($("fGenre"), [{ v: "", label: "未選" }].concat(defs), wantMain);
   }
   function renderGrid() {
     var q = $("sSearch").value.trim();
@@ -1910,13 +1903,11 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     selected = { kind: "script", script: s };
     hide("customTitleBox");
     if (s.players > 0) $("fCap").value = s.players;
-    var first = (s.genres || "").split(/[・、,\/／\s]+/).filter(Boolean)[0];
-    if (first) $("fGenre").value = first;
     // v5：劇本帶城市 → 地區跟著切（目錄與場地重新抓）；帶 studio →
     // 場地清單就緒後自動帶入地點。
     if (s.city && s.city !== selCity) {
       selCity = s.city;
-      $("fCity").value = s.city;
+      eventCity = s.city;
       pendingStudio = s.studio || "";
       renderCityOptions();
       loadCatalog();
@@ -1998,11 +1989,12 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         $("fVenueBtn").textContent = "選擇場地";
       }
       renderVenueList();
+      renderVenueManageList();
       applyStudioVenue();
       refresh();
     }).catch(function () {});
   }
-  function renderVenueList() {
+  function renderVenueManageList() {
     var box = $("nvList");
     if (!box) return;
     box.innerHTML = "";
@@ -2029,9 +2021,9 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     var title = currentTitle();
     var genreText = "";
     if (selected && selected.kind === "script") genreText = scriptMeta(selected.script);
-    else genreText = [$("fCap").value ? $("fCap").value + (curKind() === "escape" ? " 人" : " 人本") : "", $("fGenre").value].filter(Boolean).join("・");
+    else genreText = [$("fCap").value ? $("fCap").value + (curKind() === "escape" ? " 人" : " 人本") : "", selGenre].filter(Boolean).join("・");
     $("pvTile").childNodes[0].textContent = title || kindNoun();
-    $("pvTile").style.background = tileColor(selected && selected.kind === "script" ? selected.script.genres : $("fGenre").value);
+    $("pvTile").style.background = tileColor(selected && selected.kind === "script" ? selected.script.genres : selGenre);
     var pvImg = $("pvCover");
     var coverUrl = selected && selected.kind === "script" ? selected.script.coverUrl || "" : "";
     if (coverUrl) { pvImg.src = coverUrl; pvImg.classList.remove("hidden"); }
@@ -2076,7 +2068,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     $("citySel").addEventListener("change", function () {
       var v = this.value;
       selCity = v === "__none__" ? null : v;
-      if (selCity !== null) $("fCity").value = selCity;
+      if (selCity !== null) eventCity = selCity;
       loadCatalog();
       loadVenues();
       refresh();
@@ -2090,7 +2082,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     });
     $("sSearch").addEventListener("input", renderGrid);
     $("fTitle").addEventListener("input", refresh);
-    ["fDate", "fTime", "fCity", "fCap", "fGenre", "fVenue"].forEach(function (id) {
+    ["fDate", "fTime", "fCap", "fVenue"].forEach(function (id) {
       $(id).addEventListener("input", refresh);
       $(id).addEventListener("change", refresh);
     });
@@ -2138,7 +2130,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     var when = ($("fDate").value && $("fTime").value) ? new Date($("fDate").value + "T" + $("fTime").value).getTime() : 0;
     var total = Number($("fCap").value || 0);
     var sum = needSum();
-    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, city: $("fCity").value, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: $("fSubsidy").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : "" };
+    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: $("fSubsidy").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : "" };
     fetch("/api/party-admin/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
       .then(function (res) {
