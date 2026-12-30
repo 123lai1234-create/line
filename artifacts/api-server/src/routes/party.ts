@@ -1598,17 +1598,17 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         </div>
       </div>
       <label>分類</label>
-      <input type="hidden" id="fType" value="larp">
-      <div class="chips" id="typeChips"><button type="button" class="chip sel" data-v="larp">劇本殺</button><button type="button" class="chip" data-v="escape">密室逃脫</button></div>
-      <label>地區（點選城市；選「不限」也算選好）</label>
-      <div class="chips" id="cityChips"></div>
+      <select id="fType"><option value="larp">劇本殺</option><option value="escape">密室逃脫</option></select>
+      <label>地區（選城市；選「不限」也算選好）</label>
+      <select id="citySel"><option value="__none__">選擇地區</option></select>
       <p class="summary-line" id="catalogSummary"></p>
-      <label>劇本（點一本，或打字搜尋）</label>
+      <label id="scriptLabel">劇本（點一本，或打字搜尋）</label>
       <input id="sSearch" placeholder="打一兩個字找劇本">
-      <div class="chips" id="genreChips"></div>
+      <label>類型</label>
+      <select id="genreSel"><option value="">全部類型</option></select>
       <div class="grid" id="scriptGrid"></div>
       <div id="customTitleBox" class="hidden">
-        <label>自訂劇本名／標題</label><input id="fTitle" placeholder="例：無盡夏的謊言">
+        <label id="customTitleLabel">自訂劇本名／標題</label><input id="fTitle" placeholder="例：無盡夏的謊言">
       </div>
       <details class="mini">
         <summary>管理劇本目錄（新增／刪除劇本）</summary>
@@ -1618,7 +1618,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           <div><label>類型</label><input id="nsGenres" placeholder="例：情感・歡樂"></div>
         </div>
         <div class="row2">
-          <div><label>分類</label><input type="hidden" id="nsKind" value="larp"><div class="chips" id="nsKindChips"><button type="button" class="chip sel" data-v="larp">劇本殺</button><button type="button" class="chip" data-v="escape">密室逃脫</button></div></div>
+          <div><label>分類</label><select id="nsKind"><option value="larp">劇本殺</option><option value="escape">密室逃脫</option></select></div>
           <div><label>城市（可空＝不限地區）</label><input id="nsCity" placeholder="例：台北"></div>
         </div>
         <label>店家／工作室（可空）</label><input id="nsStudio" placeholder="例：謀殺衛斯理天祥館">
@@ -1632,8 +1632,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         <label>場地名稱</label><input id="nvName" placeholder="例：某劇本殺店">
         <div class="row2">
           <div><label>城市</label><input id="nvCity" placeholder="例：台北"></div>
-          <div><label>適用分類</label><input type="hidden" id="nvKind" value="larp"><div class="chips" id="nvKindChips"><button type="button" class="chip sel" data-v="larp">劇本殺</button><button type="button" class="chip" data-v="escape">密室逃脫</button><button type="button" class="chip" data-v="both">兩者皆可</button></div></div>
-          <div><label>型態</label><input type="hidden" id="nvOrg" value="store"><div class="chips" id="nvOrgChips"><button type="button" class="chip sel" data-v="store">店家</button><button type="button" class="chip" data-v="private">私團（自訂）</button></div></div>
+          <div><label>適用分類</label><select id="nvKind"><option value="larp">劇本殺</option><option value="escape">密室逃脫</option><option value="both">兩者皆可</option></select></div>
+          <div><label>型態</label><select id="nvOrg"><option value="store">店家</option><option value="private">私團（自訂）</option></select></div>
         </div>
         <div class="row2">
           <div><label>行政區（可空）</label><input id="nvDistrict" placeholder="例：中山區"></div>
@@ -1643,9 +1643,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         <p class="msg" id="nvMsg"></p>
         <div id="nvList"></div>
       </details>
-      <label>主要類型（選劇本後自動帶入，可改）</label>
-      <input type="hidden" id="fGenre" value="">
-      <div class="chips" id="genreChipsMain"><button type="button" class="chip sel" data-v="">未選</button><button type="button" class="chip" data-v="推理">推理</button><button type="button" class="chip" data-v="情感">情感</button><button type="button" class="chip" data-v="歡樂">歡樂</button><button type="button" class="chip" data-v="恐怖">恐怖</button><button type="button" class="chip" data-v="還原">還原</button><button type="button" class="chip" data-v="機制">機制</button><button type="button" class="chip" data-v="陣營">陣營</button><button type="button" class="chip" data-v="現代">現代</button><button type="button" class="chip" data-v="古風">古風</button><button type="button" class="chip" data-v="其他">其他</button></div>
+      <label id="mainGenreLabel">主要類型（選劇本後自動帶入，可改）</label>
+      <select id="fGenre"><option value="">未選</option></select>
       <div class="row2">
         <div><label>日期</label><input id="fDate" type="date"></div>
         <div><label>時間</label><input id="fTime" type="time"></div>
@@ -1657,7 +1656,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         <label>自訂地點</label><input id="fVenue" placeholder="例：某桌遊店">
       </div>
       <label>城市</label><input id="fCity" value="台北" placeholder="例：台北">
-      <label>總名額（選劇本後自動帶入人數，可改）</label><input id="fCap" type="number" min="1" max="99" value="6">
+      <label id="capLabel">總名額（選劇本後自動帶入人數，可改）</label><input id="fCap" type="number" min="1" max="99" value="6">
       <label>缺幾位（用 + / − 調整）</label>
       <div class="stepper" data-need="needFemale"><button type="button" class="step minus">−</button><span class="step-val">缺 0 女</span><button type="button" class="step plus">＋</button></div>
       <div class="stepper" data-need="needMale"><button type="button" class="step minus">−</button><span class="step-val">缺 0 男</span><button type="button" class="step plus">＋</button></div>
@@ -1720,7 +1719,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   }
   function scriptMeta(s) {
     var bits = [];
-    if (s.players > 0) bits.push(s.players + " 人本");
+    if (s.players > 0) bits.push(s.players + (s.kind === "escape" ? " 人" : " 人本"));
     if (s.genres) bits.push(s.genres);
     if (s.studio) bits.push(s.studio);
     return bits.join("・");
@@ -1740,25 +1739,48 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     if (selected && selected.kind === "custom") return $("fTitle").value.trim();
     return "";
   }
-  // v10：分類/類型改點選清單（照參考站不用下拉選單）
-  function chipGroup(elId, hiddenId, onPick) {
-    var box = $(elId);
-    if (!box) return;
-    box.querySelectorAll(".chip").forEach(function (b) {
-      b.addEventListener("click", function () {
-        $(hiddenId).value = b.getAttribute("data-v") || "";
-        box.querySelectorAll(".chip").forEach(function (x) { x.classList.toggle("sel", x === b); });
-        if (onPick) onPick($(hiddenId).value);
-      });
-    });
+  // v17：分類/地區/類型改下拉選單（站主指示：不佔版面，推翻 v10 的
+  // 點選清單）；選作品區文案跟著分類走（劇本殺=劇本、密室=主題），
+  // 兩邊的已選狀態（選中作品/類型篩選/搜尋字/主要類型/自訂名）分開
+  // 存進 kindState，切換時存舊取新、不互相污染。
+  function curKind() { return $("fType").value === "escape" ? "escape" : "larp"; }
+  function kindNoun() { return curKind() === "escape" ? "主題" : "劇本"; }
+  var lastKind = "larp";
+  var pendingMainGenre = null; // 切換分類後、目錄載入前先記住的主要類型
+  var kindState = {
+    larp: { selected: null, genre: "", q: "", mainGenre: "", customTitle: "" },
+    escape: { selected: null, genre: "", q: "", mainGenre: "", customTitle: "" }
+  };
+  function saveKindState(k) {
+    var st = kindState[k];
+    st.selected = selected; st.genre = selGenre; st.q = $("sSearch").value;
+    st.mainGenre = $("fGenre").value; st.customTitle = $("fTitle").value;
   }
-  function chipGroupSet(elId, hiddenId, v) {
-    $(hiddenId).value = v;
-    var box = $(elId);
-    if (!box) return;
-    box.querySelectorAll(".chip").forEach(function (x) {
-      x.classList.toggle("sel", (x.getAttribute("data-v") || "") === v);
+  function restoreKindState(k) {
+    var st = kindState[k];
+    selected = st.selected; selGenre = st.genre;
+    $("sSearch").value = st.q; $("fTitle").value = st.customTitle;
+    pendingMainGenre = st.mainGenre;
+    if (selected && selected.kind === "custom") show("customTitleBox"); else hide("customTitleBox");
+    if (selected && selected.kind === "script" && selected.script.players > 0) $("fCap").value = selected.script.players;
+  }
+  function applyKindWording() {
+    var esc = curKind() === "escape";
+    $("scriptLabel").textContent = esc ? "主題（點一款，或打字搜尋）" : "劇本（點一本，或打字搜尋）";
+    $("sSearch").placeholder = esc ? "打一兩個字找主題" : "打一兩個字找劇本";
+    $("customTitleLabel").textContent = esc ? "自訂主題名／標題" : "自訂劇本名／標題";
+    $("mainGenreLabel").textContent = esc ? "主要類型（選主題後自動帶入，可改）" : "主要類型（選劇本後自動帶入，可改）";
+    $("capLabel").textContent = esc ? "總名額（選主題後自動帶入人數，可改）" : "總名額（選劇本後自動帶入人數，可改）";
+  }
+  function fillSelect(sel, defs, want) {
+    sel.innerHTML = "";
+    defs.forEach(function (d) {
+      var o = document.createElement("option");
+      o.value = d.v; o.textContent = d.label;
+      sel.appendChild(o);
     });
+    sel.value = defs.some(function (d) { return d.v === want; }) ? want : "";
+    return sel.value;
   }
   var venueChoice = "";
   function currentVenue() {
@@ -1805,25 +1827,21 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     box.appendChild(bc);
   }
   var selGenre = "";
-  function renderGenreChips() {
-    var box = $("genreChips");
-    if (!box) return;
+  // v17：類型改下拉——選項由目前分類目錄的 genres 即時彙總（劇本殺與
+  // 密室各用各的目錄，不共用一面類型牆）；同份清單供「類型篩選」與
+  // 「主要類型」兩個 select 用。
+  function buildGenreOptions() {
     var seen = [];
     scripts.forEach(function (sc) {
       (sc.genres || "").split(/[・、,\/／\s]+/).forEach(function (g) {
         if (g && seen.indexOf(g) < 0) seen.push(g);
       });
     });
-    if (selGenre && seen.indexOf(selGenre) < 0) selGenre = "";
-    box.innerHTML = "";
-    [{ v: "", label: "全部類型" }].concat(seen.map(function (g) { return { v: g, label: g }; })).forEach(function (d) {
-      var b = document.createElement("button");
-      b.type = "button";
-      b.className = "chip" + (selGenre === d.v ? " sel" : "");
-      b.textContent = d.label;
-      b.addEventListener("click", function () { selGenre = d.v; renderGenreChips(); renderGrid(); });
-      box.appendChild(b);
-    });
+    var defs = seen.map(function (g) { return { v: g, label: g }; });
+    selGenre = fillSelect($("genreSel"), [{ v: "", label: "全部類型" }].concat(defs), selGenre);
+    var wantMain = pendingMainGenre !== null ? pendingMainGenre : $("fGenre").value;
+    pendingMainGenre = null;
+    fillSelect($("fGenre"), [{ v: "", label: "未選" }].concat(defs), wantMain);
   }
   function renderGrid() {
     var q = $("sSearch").value.trim();
@@ -1851,7 +1869,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       }
       var meta = document.createElement("div");
       meta.className = "tile-meta";
-      meta.textContent = scriptMeta(s) || "劇本";
+      meta.textContent = scriptMeta(s) || kindNoun();
       var del = document.createElement("button");
       del.type = "button";
       del.className = "tile-del";
@@ -1875,7 +1893,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     var cc = document.createElement("div");
     cc.className = "tile-cover";
     cc.style.background = "#2b3641";
-    cc.textContent = "＋ 自訂劇本";
+    cc.textContent = "＋ 自訂" + kindNoun();
     var cm = document.createElement("div");
     cm.className = "tile-meta";
     cm.textContent = "目錄裡沒有的自己填";
@@ -1892,15 +1910,15 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     selected = { kind: "script", script: s };
     hide("customTitleBox");
     if (s.players > 0) $("fCap").value = s.players;
-    var first = (s.genres || "").split("・")[0];
-    if (first) chipGroupSet("genreChipsMain", "fGenre", first);
+    var first = (s.genres || "").split(/[・、,\/／\s]+/).filter(Boolean)[0];
+    if (first) $("fGenre").value = first;
     // v5：劇本帶城市 → 地區跟著切（目錄與場地重新抓）；帶 studio →
     // 場地清單就緒後自動帶入地點。
     if (s.city && s.city !== selCity) {
       selCity = s.city;
       $("fCity").value = s.city;
       pendingStudio = s.studio || "";
-      renderChips();
+      renderCityOptions();
       loadCatalog();
       loadVenues();
     } else if (s.studio) {
@@ -1922,30 +1940,29 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     $("fVenue").value = studio;
     refresh();
   }
-  function renderChips() {
-    var box = $("cityChips");
-    box.innerHTML = "";
+  // v17：地區改下拉選單；selCity 語意不變（null=未選、""=不限、
+  // 其餘=城市名），select 用 "__none__" 代表未選。
+  function renderCityOptions() {
+    var sel = $("citySel");
+    if (!sel) return;
     var cities = [];
     citiesFromScripts.concat(citiesFromVenues).forEach(function (c) {
       if (c && cities.indexOf(c) < 0) cities.push(c);
     });
     if (selCity && cities.indexOf(selCity) < 0) cities.push(selCity);
-    var defs = [{ v: "", label: "不限" }].concat(cities.map(function (c) { return { v: c, label: c }; }));
-    defs.forEach(function (d) {
-      var b = document.createElement("button");
-      b.type = "button";
-      b.className = "chip" + (selCity === d.v ? " sel" : "");
-      b.textContent = d.label;
-      b.addEventListener("click", function () {
-        selCity = d.v;
-        $("fCity").value = d.v;
-        renderChips();
-        loadCatalog();
-        loadVenues();
-        refresh();
-      });
-      box.appendChild(b);
+    sel.innerHTML = "";
+    var o0 = document.createElement("option");
+    o0.value = "__none__"; o0.textContent = "選擇地區";
+    sel.appendChild(o0);
+    var o1 = document.createElement("option");
+    o1.value = ""; o1.textContent = "不限";
+    sel.appendChild(o1);
+    cities.forEach(function (c) {
+      var o = document.createElement("option");
+      o.value = c; o.textContent = c;
+      sel.appendChild(o);
     });
+    sel.value = selCity === null ? "__none__" : selCity;
   }
   function renderSummary(summary) {
     var kind = $("fType").value;
@@ -1965,9 +1982,9 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     fetch("/api/party-admin/scripts" + catalogQuery()).then(function (r) { return r.json(); }).then(function (data) {
       scripts = data.scripts || [];
       citiesFromScripts = data.cities || [];
-      renderChips();
+      renderCityOptions();
       renderSummary(data.summary);
-      renderGenreChips();
+      buildGenreOptions();
       renderGrid(); refresh();
     }).catch(function () {});
   }
@@ -1975,7 +1992,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     fetch("/api/party-admin/venues" + catalogQuery()).then(function (r) { return r.json(); }).then(function (data) {
       venuesCache = data.venues || [];
       citiesFromVenues = data.cities || [];
-      renderChips();
+      renderCityOptions();
       if (venueChoice && venueChoice !== "__custom__" && !venuesCache.some(function (v) { return v.name === venueChoice; })) {
         venueChoice = "";
         $("fVenueBtn").textContent = "選擇場地";
@@ -2012,14 +2029,14 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     var title = currentTitle();
     var genreText = "";
     if (selected && selected.kind === "script") genreText = scriptMeta(selected.script);
-    else genreText = [$("fCap").value ? $("fCap").value + " 人本" : "", $("fGenre").value].filter(Boolean).join("・");
-    $("pvTile").childNodes[0].textContent = title || "劇本";
+    else genreText = [$("fCap").value ? $("fCap").value + (curKind() === "escape" ? " 人" : " 人本") : "", $("fGenre").value].filter(Boolean).join("・");
+    $("pvTile").childNodes[0].textContent = title || kindNoun();
     $("pvTile").style.background = tileColor(selected && selected.kind === "script" ? selected.script.genres : $("fGenre").value);
     var pvImg = $("pvCover");
     var coverUrl = selected && selected.kind === "script" ? selected.script.coverUrl || "" : "";
     if (coverUrl) { pvImg.src = coverUrl; pvImg.classList.remove("hidden"); }
     else { pvImg.removeAttribute("src"); pvImg.classList.add("hidden"); }
-    $("pvTitle").textContent = title ? "《" + title + "》" : "選一本劇本";
+    $("pvTitle").textContent = title ? "《" + title + "》" : (curKind() === "escape" ? "選一款主題" : "選一本劇本");
     $("pvSub").textContent = genreText || "人數・類型";
     var whenText = "日期";
     if ($("fDate").value || $("fTime").value) {
@@ -2031,7 +2048,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     var nt = needTextClient(needs.needFemale, needs.needMale, needs.needAny, $("fCross").checked);
     $("pvNeed").textContent = nt || "缺幾位";
     var missing = [];
-    if (!title) missing.push("劇本");
+    if (!title) missing.push(kindNoun());
     if (selCity === null) missing.push("地區");
     if (!$("fDate").value) missing.push("日期");
     if (!$("fTime").value) missing.push("時間");
@@ -2042,19 +2059,32 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   }
   function loadScripts() { loadCatalog(); }
   function initCreate() {
+    applyKindWording();
     loadCatalog();
     loadVenues();
-    chipGroup("typeChips", "fType", function () {
-      selected = null;
-      hide("customTitleBox");
+    // v17：分類切換——先存舊分類的已選狀態、換文案、再取新分類的
+    // 狀態；目錄與場地照新分類重新抓（kind 參數本來就有）。
+    $("fType").addEventListener("change", function () {
+      saveKindState(lastKind);
+      lastKind = curKind();
+      applyKindWording();
+      restoreKindState(lastKind);
       loadCatalog();
       loadVenues();
       refresh();
     });
-    chipGroup("genreChipsMain", "fGenre", function () { refresh(); });
-    chipGroup("nsKindChips", "nsKind", null);
-    chipGroup("nvKindChips", "nvKind", null);
-    chipGroup("nvOrgChips", "nvOrg", null);
+    $("citySel").addEventListener("change", function () {
+      var v = this.value;
+      selCity = v === "__none__" ? null : v;
+      if (selCity !== null) $("fCity").value = selCity;
+      loadCatalog();
+      loadVenues();
+      refresh();
+    });
+    $("genreSel").addEventListener("change", function () {
+      selGenre = this.value;
+      renderGrid();
+    });
     $("fVenueBtn").addEventListener("click", function () {
       $("venueList").classList.toggle("hidden");
     });

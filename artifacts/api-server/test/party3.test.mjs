@@ -308,10 +308,10 @@ test("管理頁 HTML：點選式開團 UI 關鍵元素齊全", async () => {
   // 地點下拉含種子場地 + 自訂
   assert.match(html, /id="fVenueBtn"/);
   assert.match(html, /id="venueList"/);
-  assert.match(html, /id="typeChips"/);
-  assert.match(html, /id="genreChips"/);
+  // v17：分類/類型改下拉選單（站主指示，推翻 v10 點選清單）
+  assert.match(html, /<select id="fType"/);
+  assert.match(html, /id="genreSel"/);
   assert.match(html, /自訂（私團）/);
-  assert.doesNotMatch(html, /<select id="fType"/);
   assert.doesNotMatch(html, /<select id="fVenueSel"/);
   // 步進器三組
   assert.match(html, /data-need="needFemale"/);

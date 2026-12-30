@@ -9,7 +9,7 @@
 //  - cover_url：劇本新增可存 coverUrl（javascript: 擋下）、開團帶入
 //    coverUrl 後 /g 頁與 /party 列表出現封面 img（含 onerror 退路），
 //    沒封面的團不出現封面 img。
-//  - 管理頁 HTML：v5 關鍵元素（地區 chips、彙總行、目錄/場地管理欄位、
+//  - 管理頁 HTML：v5 關鍵元素（地區下拉、彙總行、目錄/場地管理欄位、
 //    預覽封面 img）。
 // DB：刻意不設 DATABASE_URL，走 service 的 in-memory 退路。
 // 注意：種子斷言排最前面；之後呼叫 __resetPartyMemory 清掉種子做
@@ -268,7 +268,7 @@ test("管理頁 HTML：v5 地區動態與封面元素齊全", async () => {
   const res = await fetch(`${base}/party-admin`);
   assert.equal(res.status, 200);
   const html = await res.text();
-  assert.match(html, /id="cityChips"/);
+  assert.match(html, /id="citySel"/);
   assert.match(html, /id="catalogSummary"/);
   assert.match(html, /id="pvCover"/);
   assert.match(html, /id="nsKind"/);
