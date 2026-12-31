@@ -65,7 +65,6 @@ import { SESSION_COOKIE_NAME, SESSION_MAX_AGE_MS, createSessionToken, isValidSes
 import { verifyLiffIdToken } from "../lib/services/liff-auth";
 import { loadDefaultPng, renderOgPng } from "../lib/services/party-og";
 import { renderTicketPng } from "../lib/services/party-ticket";
-import { PARTY_PLAYED_META, PARTY_PLAYED_UNMATCHED } from "../lib/services/party-played-data";
 import { PARTY_SPOT_META, PARTY_SPOT_UNMATCHED } from "../lib/services/party-spot-data";
 
 // ════════════════════════════════════════════════════════════════════════
@@ -94,29 +93,9 @@ function escapeHtml(s: string): string {
     .replace(/'/g, "&#39;");
 }
 
-// v19：逃脫吧「玩過」未對應清單（管理頁靜態區塊，照類型分組；資料見
-// party-played-data.ts）。先只列出供站主日後手動對應，不做對應功能。
-const PLAYED_UNMATCHED_HTML = ((): string => {
-  const order = ["密室逃脫", "實境解謎", "沉浸劇場", "角色扮演", "活動"];
-  const groups = order
-    .map((t) => {
-      const rows = PARTY_PLAYED_UNMATCHED.filter((u) => u.type === t);
-      if (!rows.length) return "";
-      const items = rows
-        .map((u) => {
-          const studio = u.brand && u.venue && u.venue !== u.brand ? `${u.brand}（${u.venue}）` : u.brand || u.venue;
-          return `<div class="venue-row"><span>${escapeHtml(u.title)}${studio ? ` <span style="color:#9aa7b1">・ ${escapeHtml(studio)}</span>` : ""}</span></div>`;
-        })
-        .join("");
-      return `<p class="meta" style="margin-top:12px"><b>${escapeHtml(t)}</b>（${rows.length} 筆）</p>${items}`;
-    })
-    .join("");
-  return `<h2>逃脫吧玩過・未對應（${PARTY_PLAYED_UNMATCHED.length} 筆）</h2>
-  <div class="card">
-    <p class="meta">來源：${escapeHtml(PARTY_PLAYED_META.source)} 站主清單（${escapeHtml(PARTY_PLAYED_META.fetchedAt)} 抓取）。這些是玩過、但本站目錄對不到的主題——可能目錄還沒收錄，或兩邊名稱/工作室寫法不同。先列在這裡供日後手動對應，目前沒有對應功能。</p>
-    ${groups}
-  </div>`;
-})();
+// v19 的逃脫吧「玩過・未對應」清單區塊已依站主指示（2026-12-31「不用列」）
+// 自管理頁移除；資料本身（party-played-data.ts 的 PARTY_PLAYED_UNMATCHED 與
+// 195 筆原始紀錄、147 筆已對應標記）原樣保留，只是不再於管理頁列出。
 
 // v25：劇點「玩過劇本」未對應清單（管理頁靜態區塊；資料見
 // party-spot-data.ts）。日期是劇點逐場紀錄、照實列（未給日期不顯示）。
@@ -2776,7 +2755,6 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       <p class="meta">各團頁的公開留言與回覆（最近 100 筆，新到舊）；刪除父留言會連同回覆一併刪除。</p>
       <div id="eventCommentList"><p class="meta">載入中…</p></div>
     </div>
-    ${PLAYED_UNMATCHED_HTML}
     ${SPOT_UNMATCHED_HTML}
   </div>
 </div>
