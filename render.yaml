@@ -152,3 +152,10 @@ services:
       # GARBAGE_SEED_SECRET)同步進來,不用手填。
       - key: GARBAGE_SEED_SECRET
         sync: false
+      # Muse 派工通道(2026-12-31):主對話 POST /api/bridge/dispatch
+      # 帶 x-dispatch-key 直接下工單給桌機智能體,未設定時該端點回
+      # 503。值經 GitHub Actions(sync-render-env.yml,repo secret
+      # BRIDGE_DISPATCH_TOKEN)同步進來,不用手填。與桌機 client 的
+      # AGENT_BRIDGE_SECRET 是兩把不同的鑰匙。
+      - key: BRIDGE_DISPATCH_TOKEN
+        sync: false

@@ -39,6 +39,8 @@ import { sql } from "drizzle-orm";
 //
 // 需要的環境變數(缺任一 → 功能自動停用,不影響 bot 其他功能):
 //   AGENT_BRIDGE_SECRET   桌機 client 與後端共用密鑰
+//   BRIDGE_DISPATCH_TOKEN Muse 派工端點專屬密鑰(2026-12-31 新增,
+//                         只影響 /api/bridge/dispatch,沒設只有該端點停用)
 //   OWNER_LINE_USER_ID    版主本人的 LINE user ID(既有設定)
 //   DATABASE_URL          佇列持久化用(既有設定;沒設退回 in-memory)
 // 設定方式見 ~/workspace/line-bridge/REPORT.md 的部署清單。
@@ -46,6 +48,20 @@ import { sql } from "drizzle-orm";
 
 export function isAgentBridgeEnabled(): boolean {
   return Boolean(process.env.AGENT_BRIDGE_SECRET);
+}
+
+/**
+ * Muse 派工通道(2026-12-31,版主本人明示授權建立):主對話可經
+ * routes/agent-bridge.ts 的 POST /api/bridge/dispatch 直接下工單給
+ * 桌機智能體,不必再借道版主的 LINE 訊息。啟用條件是專屬密鑰
+ * BRIDGE_DISPATCH_TOKEN 有設定(與桌機 client 的 AGENT_BRIDGE_SECRET
+ * 分開:兩把鑰匙、兩種身分,任一外洩不互相牽連)。工單本身與版主
+ * 本人交辦同構(userId = 版主、走同一佇列與執行路徑),只差
+ * source 標記 "muse",且結果照舊 push 回版主 LINE、版主傳「進度」
+ * 也查得到。
+ */
+export function isBridgeDispatchEnabled(): boolean {
+  return Boolean(process.env.BRIDGE_DISPATCH_TOKEN?.trim());
 }
 
 /** 只有版主本人能交辦;沒設定 OWNER_LINE_USER_ID 時一律 false。 */
@@ -85,7 +101,7 @@ export function parseMediaTaskCommand(text: string): string | null {
   return MEDIA_TASK_PATTERNS.some((re) => re.test(t)) ? t : null;
 }
 
-export type AgentTaskSource = "text" | "voice";
+export type AgentTaskSource = "text" | "voice" | "muse";
 export type AgentTaskStatus = "pending" | "claimed" | "done" | "failed" | "expired";
 
 export interface AgentTask {

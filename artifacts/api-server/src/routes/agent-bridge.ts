@@ -4,6 +4,8 @@ import { pushMessages } from "../lib/line";
 import { textMessage } from "../lib/services/flex";
 import {
   isAgentBridgeEnabled,
+  isBridgeDispatchEnabled,
+  enqueueAgentTask,
   waitForAgentTask,
   submitAgentTaskResult,
   submitAgentTaskProgress,
@@ -21,6 +23,8 @@ import { getUserMediaFile } from "../lib/services/media-inbox";
 //   POST /api/agent-bridge/poll    長輪詢領任務(見 services/agent-bridge.ts)
 //   POST /api/agent-bridge/result  回報結果 → 這裡 push 回版主的 LINE
 //   GET  /api/agent-bridge/queue   佇列狀態(部署驗證用)
+//   POST /api/bridge/dispatch      Muse 派工(2026-12-31,見下方專節)
+//   GET  /api/bridge/dispatch/:id  Muse 查工單狀態/結果
 // 驗證比照 garbage-seed.ts:header `x-bridge-key` 須等於 env
 // AGENT_BRIDGE_SECRET(timingSafeEqual);env 未設定一律 503、
 // 密鑰不符 401。密鑰值不進 repo(部署時在 Render env 設定)。
@@ -154,6 +158,94 @@ router.post("/agent-bridge/progress", async (req, res) => {
 router.get("/agent-bridge/queue", async (req, res) => {
   if (!requireBridge(req, res)) return;
   res.json(await agentBridgeQueueStats());
+});
+
+// ────────────────────────────────────────────────────────────────────
+// Muse 派工端點(2026-12-31,版主本人明示授權):主對話不必再請版主
+// 轉傳 LINE 訊息,可直接下工單給桌機智能體,再用工單 ID 查狀態。
+//   POST /api/bridge/dispatch      { text } → 建立工單(201 + 工單摘要)
+//   GET  /api/bridge/dispatch/:id  → 工單狀態/進度/結果
+// 驗證:header `x-dispatch-key` 對 env BRIDGE_DISPATCH_TOKEN
+// (timingSafeEqual);env 未設定一律 503、密鑰不符 401。與桌機
+// client 的 x-bridge-key 是兩把不同的鑰匙,互不通用。
+// 工單 userId 一律記版主本人(OWNER_LINE_USER_ID):結果照既有路徑
+// push 回版主 LINE、版主傳「進度」/「任務清單」也看得到 Muse 派的
+// 工,只差 source="muse" 標記來源。OWNER_LINE_USER_ID 沒設定 →
+// 503(無從歸屬,不硬建孤兒工單)。
+// ────────────────────────────────────────────────────────────────────
+
+function dispatchAuthorized(req: Request): boolean {
+  const token = process.env.BRIDGE_DISPATCH_TOKEN?.trim();
+  if (!token) return false;
+  const given = req.header("x-dispatch-key");
+  if (!given) return false;
+  const a = Buffer.from(given.trim());
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function requireDispatch(req: Request, res: import("express").Response): boolean {
+  if (!isBridgeDispatchEnabled()) {
+    res.status(503).json({ error: "bridge dispatch not configured" });
+    return false;
+  }
+  if (!dispatchAuthorized(req)) {
+    res.status(401).json({ error: "unauthorized" });
+    return false;
+  }
+  return true;
+}
+
+function dispatchTaskView(task: AgentTask): Record<string, unknown> {
+  const view: Record<string, unknown> = {
+    id: task.id,
+    status: task.status,
+    source: task.source,
+    text: task.text,
+    createdAt: task.createdAt,
+  };
+  if (task.claimedAt) view.claimedAt = task.claimedAt;
+  if (task.finishedAt) view.finishedAt = task.finishedAt;
+  if (task.progressSteps != null) view.progressSteps = task.progressSteps;
+  if (task.progressNote) view.progressNote = task.progressNote;
+  if (task.progressAt) view.progressAt = task.progressAt;
+  if (task.resultOk != null) view.resultOk = task.resultOk;
+  // resultText 是存檔原文(查案/主對話判讀用);resultFiltered 是給人
+  // 看的結論版(與 LINE 推播同一支硬過濾),兩個都給呼叫端自己挑。
+  if (task.resultText != null) {
+    view.resultText = task.resultText;
+    view.resultFiltered = filterAgentResultText(task.resultText);
+  }
+  return view;
+}
+
+router.post("/bridge/dispatch", async (req, res) => {
+  if (!requireDispatch(req, res)) return;
+  const owner = process.env.OWNER_LINE_USER_ID?.trim();
+  if (!owner) {
+    res.status(503).json({ error: "owner not configured" });
+    return;
+  }
+  const body = req.body as { text?: unknown } | undefined;
+  const text = typeof body?.text === "string" ? body.text.trim() : "";
+  if (!text) {
+    res.status(400).json({ error: "text is required" });
+    return;
+  }
+  const task = await enqueueAgentTask(text, "muse", owner);
+  req.log?.info({ taskId: task.id }, "bridge dispatch task created");
+  res.status(201).json(dispatchTaskView(task));
+});
+
+router.get("/bridge/dispatch/:id", async (req, res) => {
+  if (!requireDispatch(req, res)) return;
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const task = await getAgentTask(id);
+  if (!task) {
+    res.status(404).json({ error: "task not found" });
+    return;
+  }
+  res.json(dispatchTaskView(task));
 });
 
 // 媒體檔案下載(2026-12-30):版主在 LINE 傳的影片/照片存在
