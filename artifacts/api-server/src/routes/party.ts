@@ -278,6 +278,7 @@ function renderEventPage(
       </div>`}
       <button class="bt pink" id="joinBtn" ${joinable || waitlistMode ? "" : "disabled"}>${joinable ? "我要加入" : waitlistMode ? "我要候補" : escapeHtml(statusLabel(ev))}</button>
       <a class="bt pink" id="groupBtn" href="#" target="_blank" rel="noopener" hidden style="margin-top:10px">加入 LINE 群組</a>
+      <div class="bx pk" id="memberNoteBox" hidden style="margin-top:12px"><b class="t">主揪給成員的話</b><p id="memberNoteText" style="white-space:pre-wrap"></p></div>
       <p class="joinmsg" id="joinHint"></p>
     </div>
   </div>
@@ -291,6 +292,7 @@ function renderEventPage(
     <h2>這一團</h2>
     <dl class="dl1">${factsHtml}</dl>
     ${ev.contactNote ? `<div class="bx pk" style="margin-top:16px"><b class="t">主揪的話</b><p>${escapeHtml(ev.contactNote)}</p></div>` : ""}
+    ${opts.isAdmin && ev.memberNote ? `<div class="bx pk" style="margin-top:16px"><b class="t">給成員的話（只有被接受的成員看得到）</b><p style="white-space:pre-wrap">${escapeHtml(ev.memberNote)}</p></div>` : ""}
     ${sc?.intro ? `<h2>${ev.type === "escape" ? "主題介紹" : "故事簡介"}</h2><p class="intro-t">${escapeHtml(sc.intro)}</p>` : ""}
     <h2>問主揪</h2>
     <div class="askbox">
@@ -768,7 +770,8 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     var f = document.getElementById("applyForm"); if (f) f.style.display = "none";
   }
   // v22：已被接受且團有群組連結 → 顯示「加入 LINE 群組」按鈕。
-  function setJoined(groupUrl) {
+  // v26：memberNote 由 status 端點只對 accepted 回傳，拿到才顯示。
+  function setJoined(groupUrl, memberNote) {
     if (btn) { btn.disabled = true; btn.classList.add("joined"); btn.textContent = "已加入 ✓"; }
     setBarDone("已加入 ✓");
     hideForm();
@@ -777,6 +780,11 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     if (groupUrl) {
       var gb = document.getElementById("groupBtn");
       if (gb) { gb.href = groupUrl; gb.hidden = false; }
+    }
+    if (memberNote) {
+      var mb = document.getElementById("memberNoteBox");
+      var mt = document.getElementById("memberNoteText");
+      if (mb && mt) { mt.textContent = memberNote; mb.hidden = false; }
     }
   }
   function setPending() {
@@ -877,7 +885,7 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
             }
             loadOwnerLiff();
           } else if (s.myStatus === "accepted" || s.joined) {
-            setJoined(s.groupUrl);
+            setJoined(s.groupUrl, s.memberNote);
           } else if (s.myStatus === "pending") {
             setPending();
           } else if (s.myStatus === "waitlist") {
@@ -915,7 +923,7 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     }).then(function (res) {
       if (res.status === 200) {
         if (res.body && res.body.status === "waitlist") setWaitlisted();
-        else if (res.body && res.body.already && res.body.status === "accepted") setJoined(res.body.groupUrl);
+        else if (res.body && res.body.already && res.body.status === "accepted") setJoined(res.body.groupUrl, res.body.memberNote);
         else setPending();
       } else if (res.status === 409) {
         hint.className = "joinmsg err";
@@ -2096,6 +2104,9 @@ router.get("/g/:code/status", async (req, res) => {
     myStatus: mine ? mine.status : "none",
     // v22：群組邀請連結只給已被接受的人（其他人拿不到，不外洩）。
     groupUrl: mine?.status === "accepted" ? (ev.groupUrl ?? "") : "",
+    // v26：給成員的話同揭露規則——只有 accepted 拿得到；pending、
+    // 婉拒、候補、外人一律空字串。公開頁 HTML 本身也不含此欄。
+    memberNote: mine?.status === "accepted" ? (ev.memberNote ?? "") : "",
     isOwner: Boolean(uid && process.env.OWNER_LINE_USER_ID && uid === process.env.OWNER_LINE_USER_ID),
     count: acceptedCount,
     headcount: ev.headcount,
@@ -2174,6 +2185,8 @@ router.post("/g/:code/join", async (req, res) => {
     join: result.join,
     // v22：已被接受的人才回群組連結（同 status 端點的揭露規則）。
     groupUrl: result.join.status === "accepted" ? (result.event.groupUrl ?? "") : "",
+    // v26：給成員的話同揭露規則（只有 accepted 的申請人才拿得到）。
+    memberNote: result.join.status === "accepted" ? (result.event.memberNote ?? "") : "",
     count: result.event.joins.filter((j) => j.status === "accepted" && !j.isTest).length,
     spotsLeft: result.event.spotsLeft,
   });
@@ -2483,7 +2496,10 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       <label>LINE 群組邀請連結（可以不填；被接受的成員會收到，也會在團頁看到加入按鈕）</label><input id="fGroupUrl" type="url" maxlength="500" placeholder="例：https://line.me/ti/g/xxxxxxxx">
       <details class="mini">
         <summary>說明・給成員的話</summary>
+        <label>說明（公開，任何人都看得到）</label>
         <textarea id="fContact" rows="3" placeholder="例：加我 LINE：xxx／請提早 10 分鐘到"></textarea>
+        <label>給成員的話（只有被你接受的成員在團頁看得到，例：群組連結、集合地點細節）</label>
+        <textarea id="fMemberNote" rows="3" maxlength="500" placeholder="例：進群後請先改暱稱＋自我介紹"></textarea>
       </details>
       <label>主揪顯示名</label><input id="fHost" value="不說">
       <p class="msg" id="createMsg"></p>
@@ -3002,7 +3018,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     }
     var total = Number($("fCap").value || 0);
     var sum = needSum();
-    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, dateText: dateTbd ? $("fDateText").value.trim() : "", timeText: timeTbd ? $("fTimeText").value.trim() : "", city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: $("fSubsidy").value, groupUrl: $("fGroupUrl").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : "" };
+    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, dateText: dateTbd ? $("fDateText").value.trim() : "", timeText: timeTbd ? $("fTimeText").value.trim() : "", city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: $("fSubsidy").value, groupUrl: $("fGroupUrl").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, memberNote: $("fMemberNote").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : "" };
     fetch("/api/party-admin/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
       .then(function (res) {
@@ -3080,7 +3096,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           "<div class='actions'><button class='sub act-testjoin'>🧪 送測試申請（練審核）</button></div>";
         card.querySelector(".ev-title").textContent = "《" + ev.title + "》";
         var needTxt = needTextClient(ev.needFemale || 0, ev.needMale || 0, ev.needAny || 0, !!ev.canCrossdress) || ev.needNote || ev.note || "";
-        card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (needTxt ? "・" + needTxt : "") + (ev.beginnerOk ? "・新手可" : "") + (ev.roleNote ? "・指定角色：" + ev.roleNote : "") + (ev.contactNote ? "・主揪的話：" + ev.contactNote : "");
+        card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (needTxt ? "・" + needTxt : "") + (ev.beginnerOk ? "・新手可" : "") + (ev.roleNote ? "・指定角色：" + ev.roleNote : "") + (ev.contactNote ? "・主揪的話：" + ev.contactNote : "") + (ev.memberNote ? "・給成員的話：" + ev.memberNote : "");
         card.querySelector(".names").textContent = "名單：" + names;
         // v6→v14：每筆申請/報名一列：狀態徽章＋性別段＋聯絡/備註（只有
         // 團主在管理頁看得到）；pending 給「收」「婉拒」，accepted 與

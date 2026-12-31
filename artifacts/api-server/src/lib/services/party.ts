@@ -293,6 +293,11 @@ export interface PartyEvent {
   /** v22：LINE 群組邀請連結（https://line.me/ti/g/…），"" = 未設。
    * 被接受的成員才看得到（status 端點只對 accepted 回傳），接受通知也會附上。 */
   groupUrl: string;
+  /** v26：給成員的話（私密），"" = 未設。只有被主揪接受的成員能
+   * 透過 /g status 端點拿到（比照 groupUrl 的揭露規則）；公開頁 HTML、
+   * OG、卡片一律不含。接受通知 push 刻意不附（避免出現在鎖定畫面
+   * 預覽外洩），成員在團頁隨時看得到。 */
+  memberNote: string;
   /** v26：日期待定文字（例「六月假日晚上」），"" = 有確定日期。
    * 非空時 startsAt 只是排序/到期錨點（建立日 +90 天），顯示一律用此文字。 */
   dateText: string;
@@ -644,7 +649,10 @@ async function ensureTables(db: Db): Promise<void> {
       await db.execute(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS group_url text NOT NULL DEFAULT ''`,
       );
-      // v26：日期/時間待定文字（"" = 有確定日期時間）。
+      // v26：日期/時間待定文字（"" = 有確定日期時間）＋給成員的話。
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS member_note text NOT NULL DEFAULT ''`,
+      );
       await db.execute(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS date_text text NOT NULL DEFAULT ''`,
       );
@@ -910,7 +918,7 @@ async function syncFromDb(): Promise<boolean> {
   try {
     await ensureTables(mod.db);
     const evRows = await mod.db.execute(
-      sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy, group_url, date_text, time_text
+      sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy, group_url, member_note, date_text, time_text
           FROM party_events ORDER BY created_at DESC`,
     );
     const joinRows = await mod.db.execute(
@@ -1046,6 +1054,7 @@ function rowToEvent(r: Record<string, unknown>): PartyEvent {
     coverUrl: String(r.cover_url ?? ""),
     subsidy: String(r.subsidy ?? ""),
     groupUrl: String(r.group_url ?? ""),
+    memberNote: String(r.member_note ?? ""),
     dateText: String(r.date_text ?? ""),
     timeText: String(r.time_text ?? ""),
     hostName: String(r.host_name),
@@ -1244,8 +1253,8 @@ async function dbInsertEvent(ev: PartyEvent): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy, group_url, date_text, time_text)
-          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote}, ${ev.needMale}, ${ev.needFemale}, ${ev.needAny}, ${ev.canCrossdress ? 1 : 0}, ${ev.beginnerOk ? 1 : 0}, ${ev.roleNote}, ${ev.coverUrl}, ${ev.subsidy}, ${ev.groupUrl}, ${ev.dateText}, ${ev.timeText})`,
+      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy, group_url, member_note, date_text, time_text)
+          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote}, ${ev.needMale}, ${ev.needFemale}, ${ev.needAny}, ${ev.canCrossdress ? 1 : 0}, ${ev.beginnerOk ? 1 : 0}, ${ev.roleNote}, ${ev.coverUrl}, ${ev.subsidy}, ${ev.groupUrl}, ${ev.memberNote}, ${ev.dateText}, ${ev.timeText})`,
     );
   } catch (err) {
     partyLog({ msg: "event insert failed, memory only", err: String(err) });
@@ -1451,6 +1460,8 @@ export interface CreateEventInput {
   subsidy: string;
   /** v22 LINE 群組邀請連結（https://line.me/…），"" = 未設 */
   groupUrl: string;
+  /** v26 給成員的話（私密，只有被接受的成員看得到），"" = 未設 */
+  memberNote: string;
   /** v26 日期待定文字（"" = 有確定日期；非空時 startsAt 可為 0） */
   dateText: string;
   /** v26 時間待定文字（"" = 有確定時間） */
@@ -1508,6 +1519,8 @@ export function validateCreateEvent(
   if (needNote === null) return { ok: false, error: "needNote 最多 100 字" };
   const contactNote = cleanOptionalText(raw.contactNote, 200);
   if (contactNote === null) return { ok: false, error: "contactNote 最多 200 字" };
+  const memberNote = cleanOptionalText(raw.memberNote, 500);
+  if (memberNote === null) return { ok: false, error: "memberNote 最多 500 字" };
   const city = cleanOptionalText(raw.city, 20);
   if (city === null) return { ok: false, error: "city 最多 20 字" };
   let type: PartyEventType = "larp";
@@ -1585,6 +1598,7 @@ export function validateCreateEvent(
       coverUrl,
       subsidy,
       groupUrl,
+      memberNote,
       dateText,
       timeText,
       needNote,
@@ -1712,6 +1726,7 @@ export async function createEvent(input: CreateEventInput): Promise<PartyEvent> 
     coverUrl: input.coverUrl,
     subsidy: input.subsidy,
     groupUrl: input.groupUrl || "",
+    memberNote: input.memberNote || "",
     dateText: input.dateText || "",
     timeText: input.timeText || "",
     hostName: input.hostName,

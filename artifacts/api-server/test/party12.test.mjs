@@ -204,6 +204,51 @@ test("7 時間待定：有日期＋timeText，組字用文字；無待定文字�
   assert.equal(longText.status, 400);
 });
 
+// ── 第 6 項：給成員的話（私密） ──────────────────────────────
+test("6 給成員的話：只有 accepted 拿得到，公開頁 HTML 不含、接受 push 不含", async () => {
+  const SECRET = "集合在捷運站三號出口";
+  const ev = await makeEvent({ memberNote: SECRET });
+
+  // 公開頁 HTML（未登入視角）不得含
+  const g = await realFetch(`${base}/g/${ev.code}`);
+  const html = await g.text();
+  assert.ok(!html.includes(SECRET), "公開頁 HTML 不得含給成員的話");
+
+  // 無身分 / pending / 婉拒 → status 端點回空
+  const anon = await (await realFetch(`${base}/g/${ev.code}/status`)).json();
+  assert.equal(anon.memberNote, "");
+  const j = await partyService.joinEvent(ev.code, { lineUserId: AMIN, displayName: "阿明", contact: "amin" });
+  assert.equal(j.kind, "joined");
+  const pend = await (await realFetch(`${base}/g/${ev.code}/status?uid=${AMIN}`)).json();
+  assert.equal(pend.memberNote, "");
+
+  // 接受 → 拿得到
+  await partyService.acceptJoin(ev.id, j.join.id);
+  const acc = await (await realFetch(`${base}/g/${ev.code}/status?uid=${AMIN}`)).json();
+  assert.equal(acc.memberNote, SECRET);
+
+  // 婉拒者拿不到
+  const j2 = await partyService.joinEvent(ev.code, { lineUserId: BOB, displayName: "小鮑", contact: "bob" });
+  await partyService.declineJoin(ev.id, j2.join.id);
+  const dec = await (await realFetch(`${base}/g/${ev.code}/status?uid=${BOB}`)).json();
+  assert.equal(dec.memberNote, "");
+});
+
+test("6 接受通知 push 不含給成員的話", async () => {
+  const SECRET = "祕密集合暗號藍鯨";
+  const ev = await makeEvent({ memberNote: SECRET });
+  const j = await partyService.joinEvent(ev.code, { lineUserId: AMIN, displayName: "阿明", contact: "amin" });
+  pushCalls.length = 0;
+  const res = await adminJson(`/api/party-admin/events/${ev.id}/joins/${j.join.id}/accept`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+  assert.equal(res.status, 200);
+  const toAmin = pushCalls.filter((c) => c.to === AMIN);
+  assert.equal(toAmin.length, 1);
+  assert.ok(!JSON.stringify(toAmin[0]).includes(SECRET), "接受 push 不得含給成員的話");
+});
+
 // ── 第 10 項：取消歸檔 ────────────────────────────────────────
 test("10 取消歸檔：狀態 cancelled、不進公開列表、/g 顯示已取消、管理清單仍在", async () => {
   const ev = await makeEvent();
