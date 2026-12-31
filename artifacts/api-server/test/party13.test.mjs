@@ -361,3 +361,36 @@ test("/g 頁 v35:shLine 非 LIFF 改開 line.me 分享網址、LIFF 流程不變
   // 分享網址開不起來時的複製退路還在
   assert.ok(html.includes("已複製連結（在 LINE App 內開啟可直接分享票券）"), "複製退路應保留");
 });
+
+// ── v36：非 LIFF 先導向 LIFF 深連結，進 LINE 後自動開分享 sheet ──
+// v35 的 line.me 純文字分享送不出 Flex 卡（站主實測只有文字＋連結
+// 預覽）。改：非 LIFF 按「LINE 群組」先跳 liff.line.me/<id>/g/<code>
+// ?share=1（LIFF endpoint 是站根、靠 liff.state 帶路徑，與 ?focus=
+// 同路穿得過 shim）；/g 頁讀到 share 意圖先 replaceState 清參數，
+// LIFF init 完成且在 LINE 內時自動打開分享 sheet（不自動呼叫
+// shareTargetPicker），站主再點一次即走 v27 Flex 路徑。
+test("/g 頁 v36:shLine 非 LIFF 先導向 LIFF 深連結、share 意圖自動開 sheet", async () => {
+  const ev = await makeEvent();
+  const res = await realFetch(`${base}/g/${ev.code}`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  // 非 LIFF 新主路徑：LIFF 深連結（liffId/code 讀 cfg、不寫死）＋意圖參數
+  assert.ok(html.includes("openLiffShare"), "非 LIFF 分支應走 openLiffShare");
+  assert.ok(html.includes('"https://liff.line.me/" + cfg.liffId + "/g/" + cfg.code + "?share=1"'), "深連結應由 cfg.liffId＋cfg.code 組成並帶 ?share=1");
+  assert.ok(html.includes("在 LINE 裡開啟票券分享"), "應有 toast 講清正在導向 LINE 票券分享");
+  // 分支順序：LIFF 內 shareTargetPicker → 有 liffId 走 openLiffShare → 否則 v35
+  assert.ok(html.includes("else if (cfg.liffId) openLiffShare();"), "非 LIFF 且有 liffId 應走 LIFF 深連結");
+  assert.ok(html.includes("else openLineShare();"), "無 liffId 才退回 v35 純文字分享");
+  // share 意圖處理：讀參數、記旗標、replaceState 清掉
+  assert.ok(html.includes("shareIntent"), "應有 shareIntent 旗標");
+  assert.ok(html.includes('sp.get("share") === "1"'), "應偵測 ?share=1 意圖");
+  assert.ok(html.includes("history.replaceState"), "偵測後應清掉網址上的 share 參數");
+  // LIFF init 完成自動開 sheet（但不自動呼叫 shareTargetPicker）
+  assert.ok(html.includes("if (shareIntent && window.liff && liff.isInClient()) openShare();"), "init 完成且在 LINE 內應自動打開分享 sheet");
+  // 舊 LIFF 分支與退路仍在
+  assert.match(html, /liff\.isInClient\(\)/);
+  assert.match(html, /shareTargetPicker/);
+  assert.ok(html.includes("TK.flex"), "LIFF 仍送 TK.flex");
+  assert.ok(html.includes("openLineShare"), "v35 純文字分享退路應保留");
+  assert.ok(html.includes("已複製連結（在 LINE App 內開啟可直接分享票券）"), "複製退路應保留");
+});

@@ -436,6 +436,23 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   var sb = document.getElementById("shareBtn"); if (sb) sb.addEventListener("click", openShare);
   var shClose = document.getElementById("shClose"); if (shClose) shClose.addEventListener("click", closeShare);
   if (shareModal) shareModal.addEventListener("click", function (e) { if (e.target === shareModal) closeShare(); });
+  // v36：?share=1 分享意圖——非 LIFF 環境按「LINE 群組」會被導向
+  // LIFF 深連結（liff.line.me/<id>/g/<code>?share=1），經站根 shim 的
+  // liff.state 轉址帶進來（與 ?focus= 同路，query 穿得過）。先記下
+  // 意圖並立刻用 replaceState 把參數清掉（避免重整重彈），等下方
+  // LIFF init 完成且確定在 LINE 內時自動打開分享 sheet，由使用者
+  // 親手點「LINE 群組」走 shareTargetPicker 送 Flex（不自動呼叫
+  // picker，無使用者手勢會被擋）。
+  var shareIntent = false;
+  try {
+    var sp = new URLSearchParams(location.search);
+    if (sp.get("share") === "1") {
+      shareIntent = true;
+      sp.delete("share");
+      var qs = sp.toString();
+      history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + location.hash);
+    }
+  } catch (e) {}
   var shareText = TK.text || (TK.title + "｜" + TK.when + " " + TK.place);
   var shLine = document.getElementById("shLine");
   if (shLine) shLine.addEventListener("click", function () {
@@ -445,6 +462,12 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     // line.me/R/msg/text/——手機有裝 LINE 會跳選擇分享對象畫面；
     // 這條也開不起來才退回複製網址。舊版非 LIFF 直接複製連結，
     // 使用者以為按了沒反應（站主 2026-12-31 實測回報）。
+    // v36：但 line.me 純文字分享永遠送不出 Flex 卡（站主實測只收到
+    // 文字＋連結預覽、沒有票卡）。Flex 只能靠 LIFF shareTargetPicker，
+    // 而它只在 LINE App 內開頁時可用——改：非 LIFF 先導向 LIFF 深連結
+    // （帶 ?share=1 意圖），進到 LINE 裡 init 完成會自動打開分享
+    // sheet（見上方 shareIntent），站主再點一次即送 Flex 卡；
+    // LIFF 導向丟例外才退回 v35 純文字分享，再不行才複製連結。
     var fallback = function () {
       copyText(TK.url, "已複製連結（在 LINE App 內開啟可直接分享票券）");
     };
@@ -458,6 +481,16 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
         try { location.href = shareUrl; } catch (e2) { fallback(); }
       }
     };
+    var openLiffShare = function () {
+      var liffUrl = "https://liff.line.me/" + cfg.liffId + "/g/" + cfg.code + "?share=1";
+      toast("在 LINE 裡開啟票券分享…");
+      try {
+        var w = window.open(liffUrl, "_blank");
+        if (!w) location.href = liffUrl;
+      } catch (e) {
+        try { location.href = liffUrl; } catch (e2) { openLineShare(); }
+      }
+    };
     var imgMsg = [{ type: "image", originalContentUrl: TK.ticket, previewImageUrl: TK.ticket }];
     try {
       if (window.liff && cfg.liffId && liff.isInClient() && liff.shareTargetPicker) {
@@ -468,7 +501,8 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
         } else {
           liff.shareTargetPicker(imgMsg).catch(fallback);
         }
-      } else openLineShare();
+      } else if (cfg.liffId) openLiffShare();
+      else openLineShare();
     } catch (e) { fallback(); }
   });
   var shOther = document.getElementById("shOther");
@@ -1100,6 +1134,11 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     return;
   }
   liff.init({ liffId: cfg.liffId }).then(function () {
+    // v36：帶 ?share=1 意圖進來的（非 LIFF 環境按「LINE 群組」導向
+    // LIFF 深連結），init 完成且確定人在 LINE 內就先打開分享 sheet，
+    // 讓站主親手點「LINE 群組」送 Flex 票券卡（不自動呼叫
+    // shareTargetPicker，無使用者手勢會被擋）。
+    if (shareIntent && window.liff && liff.isInClient()) openShare();
     if (!liff.isLoggedIn()) {
       liffCanLogin = true;
       showLoginNotes(LOGIN_NOTE);
