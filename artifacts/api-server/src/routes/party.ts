@@ -91,6 +91,17 @@ import { PARTY_SPOT_META, PARTY_SPOT_UNMATCHED } from "../lib/services/party-spo
 
 const router: IRouter = Router();
 
+// v44：揪團所有頁面一律 Cache-Control: no-store——站主 2026-12-31
+// 錄影實證：管理頁在他手機 webview 裡是舊版快取（還帶 v38 已移除的
+// 「玩過」徽章、玩過沒被篩掉），修好的版本他看不到。Express 預設
+// 不給 Cache-Control，webview 會自己啟發式快取；明寫 no-store 後
+// 每次開啟都拿最新頁。JSON／圖片回應一併帶也無妨（LINE 端 OG
+// 另有自己的快取）。
+router.use((_req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+});
+
 function escapeHtml(s: string): string {
   return s
     .replace(/&/g, "&amp;")
