@@ -6,6 +6,8 @@ import {
   addScriptComment,
   addScriptReport,
   declineJoin,
+  formatEventWhen,
+  formatWhenParts,
   getEventByCode,
   getScriptDetail,
   getScriptMarkState,
@@ -59,6 +61,7 @@ import {
 import { SESSION_COOKIE_NAME, SESSION_MAX_AGE_MS, createSessionToken, isValidSessionToken } from "../lib/auth";
 import { verifyLiffIdToken } from "../lib/services/liff-auth";
 import { loadDefaultPng, renderOgPng } from "../lib/services/party-og";
+import { renderTicketPng } from "../lib/services/party-ticket";
 import { PARTY_PLAYED_META, PARTY_PLAYED_UNMATCHED } from "../lib/services/party-played-data";
 import { PARTY_SPOT_META, PARTY_SPOT_UNMATCHED } from "../lib/services/party-spot-data";
 
@@ -218,6 +221,14 @@ function renderEventPage(
     : `${fmtD(ev.startsAt)} ${ev.timeText || fmtT(ev.startsAt)}`;
   const ticketStatus = cancelled ? "已取消" : closed ? "已截止" : full ? "已滿" : `缺 ${ev.spotsLeft} 位`;
   const feeText = ev.fee > 0 ? `${ev.fee.toLocaleString("zh-Hant")} 元` : "免費";
+  // v26：複製文字分享格式（照錄影範本）：《劇名》M/D 週X HH:MM・城市-店家／狀態（可反串）
+  const shareStatus = cancelled ? "已取消" : closed ? "已截止" : full ? "已額滿" : "招募中";
+  const whenShort = ev.dateText
+    ? ev.timeText
+      ? `${ev.dateText} ${ev.timeText}`
+      : ev.dateText
+    : `${fmtMD(ev.startsAt)} ${fmtWD(ev.startsAt)} ${ev.timeText || fmtT(ev.startsAt)}`;
+  const shareText = `《${ev.title}》${whenShort}・${placeText}／${shareStatus}${ev.canCrossdress ? "（可反串）" : ""}`;
 
   // 這一團（範本定義清單：時長/新手/反串/地址；有資料才列）
   const facts: Array<[string, string, string?]> = [];
@@ -327,7 +338,7 @@ function renderEventPage(
   <div id="toast" hidden>已複製連結</div>
 </article>
 <script>window.__PARTY__ = { code: ${JSON.stringify(ev.code)}, liffId: ${JSON.stringify(liffId)}, joinable: ${joinable}, waitlistMode: ${waitlistMode}, closed: ${closed}, full: ${full}, eventId: ${JSON.stringify(ev.id)}, isAdmin: ${opts.isAdmin} };</script>
-<script>window.__TICKET__ = { title: ${JSON.stringify(ev.title)}, spec: ${JSON.stringify(specText)}, when: ${JSON.stringify(whenText)}, place: ${JSON.stringify(placeText)}, price: ${JSON.stringify(feeText)}, status: ${JSON.stringify(ticketStatus)}, subsidy: ${JSON.stringify(subsidyBadgeText(ev.subsidy))}, cover: ${JSON.stringify(ev.coverUrl || "")}, full: ${full}, url: ${JSON.stringify(pageUrl)} };</script>
+<script>window.__TICKET__ = { title: ${JSON.stringify(ev.title)}, spec: ${JSON.stringify(specText)}, when: ${JSON.stringify(whenText)}, place: ${JSON.stringify(placeText)}, price: ${JSON.stringify(feeText)}, status: ${JSON.stringify(ticketStatus)}, subsidy: ${JSON.stringify(subsidyBadgeText(ev.subsidy))}, cover: ${JSON.stringify(ev.coverUrl || "")}, full: ${full}, url: ${JSON.stringify(pageUrl)}, ticket: ${JSON.stringify(`${baseUrl(req)}/ticket/${ev.code}.png`)}, text: ${JSON.stringify(shareText)} };</script>
 ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>' : ""}
 <script>
 (function () {
@@ -352,22 +363,23 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   var sb = document.getElementById("shareBtn"); if (sb) sb.addEventListener("click", openShare);
   var shClose = document.getElementById("shClose"); if (shClose) shClose.addEventListener("click", closeShare);
   if (shareModal) shareModal.addEventListener("click", function (e) { if (e.target === shareModal) closeShare(); });
-  var shareText = TK.title + "｜" + TK.when + " " + TK.place;
+  var shareText = TK.text || (TK.title + "｜" + TK.when + " " + TK.place);
   var shLine = document.getElementById("shLine");
   if (shLine) shLine.addEventListener("click", function () {
+    // v26：LINE 群組——LIFF shareTargetPicker 分享票券圖；非 LIFF 環境退回複製網址
     var fallback = function () {
-      window.open("https://line.me/R/share?text=" + encodeURIComponent(shareText + " " + TK.url), "_blank");
+      if (navigator.clipboard) navigator.clipboard.writeText(TK.url).then(function () { toast("已複製連結（在 LINE App 內開啟可直接分享票券）"); }).catch(function () {});
     };
     try {
       if (window.liff && cfg.liffId && liff.isInClient() && liff.shareTargetPicker) {
-        liff.shareTargetPicker([{ type: "text", text: shareText + "\\n" + TK.url }]).catch(fallback);
+        liff.shareTargetPicker([{ type: "image", originalContentUrl: TK.ticket, previewImageUrl: TK.ticket }]).catch(fallback);
       } else fallback();
     } catch (e) { fallback(); }
   });
   var shOther = document.getElementById("shOther");
   if (shOther) shOther.addEventListener("click", function () {
-    if (navigator.share) { navigator.share({ title: document.title, text: shareText, url: TK.url }).catch(function () {}); }
-    else if (navigator.clipboard) { navigator.clipboard.writeText(TK.url).then(function () { toast("已複製連結"); }).catch(function () {}); }
+    // v26：其他地方——複製網址＋toast（照錄影，不再走系統分享面板）
+    if (navigator.clipboard) navigator.clipboard.writeText(TK.url).then(function () { toast("連結已複製，去貼到其他地方吧"); }).catch(function () {});
   });
   var shCopy = document.getElementById("shCopy");
   if (shCopy) shCopy.addEventListener("click", function () {
@@ -549,10 +561,11 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   window.__partyTicket = { makeImage: makeImage, makeVideo: makeVideo, drawTicket: drawTicket };
   var shImg = document.getElementById("shImg");
   if (shImg) shImg.addEventListener("click", function () {
-    shImg.disabled = true;
-    makeImage().then(function (b) { saveBlob(b, "party-" + cfg.code + ".png"); toast("圖片已下載"); })
-      .catch(function () { toast("存圖片失敗，請改用截圖"); })
-      .then(function () { shImg.disabled = false; });
+    // v26：存圖片改下載 server 端 1080×405 靜態票券圖（與 LIFF 分享同一張）
+    var a = document.createElement("a");
+    a.href = TK.ticket; a.download = "party-" + cfg.code + ".png";
+    document.body.appendChild(a); a.click(); a.remove();
+    toast("票券圖下載中");
   });
   var shVid = document.getElementById("shVid");
   if (shVid) shVid.addEventListener("click", function () {
@@ -1409,6 +1422,51 @@ router.post("/s/:id/reports", async (req, res) => {
   }
   await notifyOwnerOfScriptReport(detail.script, rp);
   res.json({ ok: true, report: rp });
+});
+
+// ── v26：分享票券圖（1080×405 靜態 PNG；/g 分享彈窗「存圖片」下載
+// 與 LIFF shareTargetPicker 圖片訊息共用；公開欄位、免登入） ──────
+router.get("/ticket/:code.png", async (req, res) => {
+  const ev = await getEventByCode(req.params.code);
+  if (!ev) {
+    res.status(404).type("text/plain").send("not found");
+    return;
+  }
+  const [venues, scripts] = await Promise.all([
+    listVenues().catch(() => [] as PartyVenue[]),
+    listScripts().catch(() => [] as PartyScript[]),
+  ]);
+  const venue = venues.find((v) => v.name === ev.venue && (!ev.city || !v.city || v.city === ev.city)) ?? null;
+  const script = scripts.find((s) => s.name === ev.title && s.kind === ev.type) ?? null;
+  const placeText = venue?.orgType === "private" ? `私團・${ev.venue}` : ev.city ? `${ev.city}-${ev.venue}` : ev.venue;
+  const taken = ev.joins.filter((j) => j.status === "accepted").length;
+  const spotsLeft = Math.max(0, ev.seatsTotal - taken);
+  const status = ev.status === "cancelled" ? "已取消" : ev.status === "closed" ? "已截止" : spotsLeft <= 0 ? "已額滿" : "招募中";
+  const specSegs: string[] = [];
+  const players = script?.players || ev.seatsTotal;
+  if (players > 0) specSegs.push(ev.type === "escape" ? `${players} 人` : `${players} 人本`);
+  if (script) specSegs.push(...splitGenres(script.genres));
+  if (script?.durationText) specSegs.push(script.durationText);
+  try {
+    const png = await renderTicketPng({
+      title: ev.title,
+      spec: specSegs.join("・"),
+      when: formatEventWhen(ev),
+      place: placeText,
+      fee: ev.fee > 0 ? `每人 ${ev.fee} 元` : "免費",
+      host: ev.hostName || "不說",
+      subsidy: subsidyBadgeText(ev.subsidy),
+      status,
+      statusSub: spotsLeft > 0 ? `還缺 ${spotsLeft} 位` : status === "已額滿" ? "可候補" : "",
+      coverUrl: ev.coverUrl || script?.coverUrl || "",
+      full: spotsLeft <= 0 && ev.status === "open",
+      cancelled: ev.status === "cancelled",
+      code: ev.code,
+    });
+    res.type("image/png").setHeader("Cache-Control", "public, max-age=300").send(png);
+  } catch {
+    res.status(500).type("text/plain").send("ticket render failed");
+  }
 });
 
 // ── v2：站台預設海報（首頁 OG 圖用；要在 /og/:code.png 之前註冊，

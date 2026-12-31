@@ -333,6 +333,39 @@ test("1 複製開團：/g 主揪區有複製連結、管理頁有帶入邏輯與
   assert.match(adminHtml, /URLSearchParams\(location\.search\)\.get\("copy"\)/);
 });
 
+// ── 第 2 項：分享四路＋票券圖 ─────────────────────────────────
+test("2 票券圖端點：1080×405 PNG、未知 code 404", async () => {
+  const ev = await makeEvent({ canCrossdress: true });
+  const res = await realFetch(`${base}/ticket/${ev.code}.png`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") || "", /image\/png/);
+  const buf = Buffer.from(await res.arrayBuffer());
+  assert.equal(buf.subarray(0, 4).toString("hex"), "89504e47");
+  assert.equal(buf.readUInt32BE(16), 1080);
+  assert.equal(buf.readUInt32BE(20), 405);
+  const nf = await realFetch(`${base}/ticket/zzzzzzzz.png`);
+  assert.equal(nf.status, 404);
+});
+
+test("2 分享彈窗：四路齊備、複製文字照範本格式、票券網址進 TK", async () => {
+  const ev = await makeEvent({ canCrossdress: true });
+  const g = await realFetch(`${base}/g/${ev.code}`);
+  const html = await g.text();
+  for (const id of ["shLine", "shOther", "shCopy", "shImg", "shVid"]) {
+    assert.ok(html.includes(`id="${id}"`), `缺分享鈕 ${id}`);
+  }
+  assert.match(html, /shareTargetPicker/);
+  assert.match(html, /originalContentUrl/);
+  // 複製文字格式：《劇名》M/D 週X HH:MM・城市-店家／狀態（可反串）
+  const m = html.match(/text:\s*"([^"]+)"/);
+  assert.ok(m, "TK.text 存在");
+  const d = new Date(ev.startsAt);
+  const wd = "日一二三四五六"[d.getDay()];
+  const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  assert.equal(m[1], `《龍宴》${d.getMonth() + 1}/${d.getDate()} 週${wd} ${hhmm}・台北-宮月城／招募中（可反串）`);
+  assert.ok(html.includes(`/ticket/${ev.code}.png`));
+});
+
 // ── 第 10 項：取消歸檔 ────────────────────────────────────────
 test("10 取消歸檔：狀態 cancelled、不進公開列表、/g 顯示已取消、管理清單仍在", async () => {
   const ev = await makeEvent();
