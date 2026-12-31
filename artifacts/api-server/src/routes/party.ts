@@ -465,6 +465,31 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
       history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + location.hash);
     }
   } catch (e) {}
+  // v40：?focus=<joinId> 審核深連結（v22）比照 ?share=1 先記下再清參數。
+  // 舊版 applyFocus 在名單渲染後直接讀 location 上的 focus——參數不清，
+  // 頁面一旦重載就再平滑捲到該筆一次。LINE webview 旋轉螢幕、重進頁面
+  // 都會整頁重載，站主實測（2026-12-31 錄影）：開審核深連結後頁面
+  // 「一直自動上下滑」——重載回頂端→自動捲下去→又重載，來回交替。
+  // 改成進頁先消費：同一次開啟只捲一次，重載後網址已乾淨不再自動捲；
+  // 路徑形式（LIFF 子路徑把 focus= 帶在 pathname）一併清回乾淨路徑。
+  var focusIntent = "";
+  try {
+    var fp = new URLSearchParams(location.search);
+    focusIntent = fp.get("focus") || "";
+    var fPath = location.pathname;
+    var fAt = fPath.indexOf("focus=");
+    if (fAt > 0) {
+      if (!focusIntent) {
+        try { focusIntent = decodeURIComponent(fPath.slice(fAt + 6).split("/")[0].split("&")[0] || ""); } catch (e2) {}
+      }
+      fPath = fPath.slice(0, fAt).replace(/\\/$/, "");
+    }
+    if (focusIntent) {
+      if (fp.get("focus")) fp.delete("focus");
+      var fqs = fp.toString();
+      history.replaceState(null, "", fPath + (fqs ? "?" + fqs : "") + location.hash);
+    }
+  } catch (e) {}
   var shareText = TK.text || (TK.title + "｜" + TK.when + " " + TK.place);
   var shLine = document.getElementById("shLine");
   if (shLine) shLine.addEventListener("click", function () {
@@ -860,16 +885,12 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   }
   // v22：通知卡深連結帶 ?focus=<joinId>——名單渲染後把該筆捲進
   // 畫面並高亮（LIFF 子路徑與一般 query string 兩種形式都吃）。
+  // v40：focus 值改吃進頁時已消費好的 focusIntent（參數已從網址
+  // 清掉，見上方 v40 區塊），這裡不再讀 location——重載後網址
+  // 乾淨、applyFocus 直接 return，不會再觸發捲動。
   function applyFocus() {
-    var focusId = "";
-    try {
-      focusId = new URLSearchParams(location.search).get("focus") || "";
-      if (!focusId && location.pathname.indexOf("focus=") > 0) {
-        focusId = decodeURIComponent(location.pathname.split("focus=")[1].split("/")[0].split("&")[0]);
-      }
-    } catch (e) { /* 參數壞掉就靜默不聚焦 */ }
-    if (!focusId) return;
-    var row = document.querySelector("[data-join-id='" + CSS.escape(focusId) + "']");
+    if (!focusIntent) return;
+    var row = document.querySelector("[data-join-id='" + CSS.escape(focusIntent) + "']");
     if (row) {
       row.classList.add("focus");
       row.scrollIntoView({ block: "center", behavior: "smooth" });
