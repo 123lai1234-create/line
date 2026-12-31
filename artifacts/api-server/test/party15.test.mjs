@@ -149,8 +149,9 @@ test("/g 頁 v31：未登入先常駐登入說明、送出直接帶去登入", a
   assert.match(page, /liffCanLogin = true;\s*showLoginNotes\(LOGIN_NOTE\)/);
   // LIFF 不可用（init 失敗／未設定）也要先講
   assert.match(page, /showLoginNotes\(LINE_ONLY_NOTE\)/);
-  // 問主揪與留言的未登入送出路徑：LIFF 可用就直接 liff.login()
-  const loginCalls = page.match(/if \(liffCanLogin\) \{ try \{ liff\.login\(\); \} catch \(e\) \{\} return; \}/g) ?? [];
+  // 問主揪與留言的未登入送出路徑：LIFF 可用就直接帶去登入
+  // （v37 起走 liffLogin() helper，帶 redirectUri 回本頁，見 party20）
+  const loginCalls = page.match(/if \(liffCanLogin\) \{ liffLogin\(\); return; \}/g) ?? [];
   assert.ok(loginCalls.length >= 2, `問主揪與留言兩條路徑都要能直接帶去登入，實際 ${loginCalls.length} 處`);
 });
 

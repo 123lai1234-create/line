@@ -59,6 +59,7 @@ import {
   notifyJoinAccepted,
   notifyJoinDeclined,
   notifyOwnerOfApplication,
+  notifyOwnerOfComment,
   notifyOwnerOfQuestion,
   notifyOwnerOfScriptReport,
   notifyWaitlistSpotAvailable,
@@ -409,6 +410,15 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   }
   function esc(s) {
     return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  // v37：登入一律走這個 helper 帶 redirectUri 指回本頁。LIFF 官方
+  // 文件明載 liff.login() 不帶 redirectUri 時，登入完成預設回到
+  // Endpoint URL（站根首頁）——/g 路徑直接被丟掉，站主實測玩家在
+  // 一般瀏覽器按「我要加入」登入後被丟到 donttalk 首頁、回不來、
+  // 申請送不出去。帶 location.href（在 Endpoint URL 之下，合法）
+  // 登入後回到同一團頁，init 會接著完成登入並載入申請狀態。
+  function liffLogin() {
+    try { liff.login({ redirectUri: location.href }); } catch (e) {}
   }
   // 複製退路共用：clipboard API → execCommand 老路 → 都失敗也給提示，
   // 不再靜默（舊版三處分享鈕都是 clipboard 失敗就吞掉，使用者以為沒反應）。
@@ -974,7 +984,7 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     if (!profile) {
       // 未登入：LIFF 可用就直接帶去登入（同申請鈕 v22 的作法），
       // 不要只丟一行錯誤讓人打完字才發現送不出去。
-      if (liffCanLogin) { try { liff.login(); } catch (e) {} return; }
+      if (liffCanLogin) { liffLogin(); return; }
       askHint.className = "joinmsg err";
       askHint.textContent = LOGIN_NOTE;
       return;
@@ -1023,7 +1033,7 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   function postComment(text, parentId, done) {
     var idn = cmtIdentity();
     if (!idn) {
-      if (liffCanLogin) { try { liff.login(); } catch (e) {} return; }
+      if (liffCanLogin) { liffLogin(); return; }
       if (cmtHint) { cmtHint.className = "joinmsg err"; cmtHint.textContent = LOGIN_NOTE; }
       return;
     }
@@ -1143,10 +1153,10 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
       liffCanLogin = true;
       showLoginNotes(LOGIN_NOTE);
       hint.textContent = "點下方按鈕用 LINE 登入後即可" + (cfg.waitlistMode ? "候補" : "申請") + "。";
-      btn.addEventListener("click", function () { liff.login(); });
+      btn.addEventListener("click", function () { liffLogin(); });
       // v22：底部列的「我要加入／我要候補」也要先登入（強制登入）。
       if (barBtn && barBtn.getAttribute("data-mode") === "apply") {
-        barBtn.addEventListener("click", function () { liff.login(); });
+        barBtn.addEventListener("click", function () { liffLogin(); });
       }
       return;
     }
@@ -2815,6 +2825,9 @@ router.post("/g/:code/comments", async (req, res) => {
     res.status(400).json({ error: "parentId 不合法（只能回覆同團的頂層留言）" });
     return;
   }
+  // v37：新留言/回覆 → push 通知主揪（party-bot，失敗不擋；主揪
+  // 本人留言不通知自己）。v26 上線時漏了這條，站主實測收不到。
+  await notifyOwnerOfComment(ev, c);
   res.status(201).json({ ok: true, comment: c });
 });
 

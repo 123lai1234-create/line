@@ -7,6 +7,7 @@ import {
   firstWaitlistJoin,
   formatEventWhen,
   PARTY_TYPE_LABELS,
+  type PartyEventComment,
   type PartyEventWithJoins,
   type PartyJoin,
   type PartyQuestion,
@@ -348,6 +349,98 @@ export async function notifyOwnerOfQuestion(
     `團頁：${partyReviewUrl(ev.code)}`,
   ].join("\n");
   await pushText(owner, text);
+}
+
+/**
+ * v37：團頁留言板（v26 留言/回覆串）新留言 → push 通知站主本人。
+ * v26 上線時留言只有存檔＋公開顯示、沒有任何通知，站主實測回報
+ * 「玩家在留言板留言我收不到」——補這條：Flex 卡比照申請通知
+ * （ownerApplicationBubble）的樣式（封面 hero、同色票、mega 寬），
+ * 帶團名／時間／地點／留言者頭像與名字／留言全文，footer 一顆
+ * 「去看留言」直達該團頁（LIFF 深連結，留言就公開列在團頁）。
+ * 站主本人留言不通知自己：LIFF 身分 == OWNER_LINE_USER_ID，或
+ * 管理頁身分（前端 cmtIdentity 送的 lineUserId "owner"）都跳過。
+ * 失敗只記 log，不擋留言流程。
+ */
+function ownerCommentBubble(
+  ev: PartyEventWithJoins,
+  c: PartyEventComment,
+): LineMessage {
+  const place = ev.city ? `${ev.city}・${ev.venue}` : ev.venue;
+  const lines: LineMessage[] = [
+    { type: "text", text: c.parentId ? "💬 揪團留言・新回覆" : "💬 揪團新留言", size: "xs", weight: "bold", color: "#0EA5E9" },
+    { type: "text", text: `《${ev.title}》`, size: "xl", weight: "bold", color: "#0F172A", margin: "sm", wrap: true },
+    { type: "text", text: `🗓 ${formatEventWhen(ev)}`, size: "sm", color: "#334155", margin: "md", wrap: true },
+    { type: "text", text: `📍 ${place}`, size: "sm", color: "#334155", margin: "xs", wrap: true },
+    { type: "separator", margin: "md" },
+  ];
+  const whoTexts: LineMessage[] = [
+    { type: "text", text: c.displayName, size: "md", weight: "bold", color: "#0F172A", wrap: true },
+    { type: "text", text: c.text, size: "sm", color: "#334155", margin: "xs", wrap: true },
+  ];
+  const whoContents: LineMessage[] = [];
+  if (c.pictureUrl) {
+    whoContents.push({
+      type: "image",
+      url: c.pictureUrl,
+      size: "sm",
+      aspectRatio: "1:1",
+      aspectMode: "cover",
+      flex: 0,
+    } as LineMessage);
+  }
+  whoContents.push({
+    type: "box",
+    layout: "vertical",
+    flex: 1,
+    contents: whoTexts,
+  } as LineMessage);
+  lines.push({
+    type: "box",
+    layout: "horizontal",
+    margin: "md",
+    spacing: "md",
+    contents: whoContents,
+  } as LineMessage);
+  const bubble: Record<string, unknown> = {
+    type: "bubble",
+    size: "mega",
+    body: { type: "box", layout: "vertical", paddingAll: "20px", spacing: "none", contents: lines },
+    footer: {
+      type: "box",
+      layout: "vertical",
+      paddingAll: "12px",
+      spacing: "sm",
+      contents: [linkButton("去看留言", partyReviewUrl(ev.code), "#0F172A")],
+    },
+  };
+  if (ev.coverUrl) {
+    bubble.hero = { type: "image", url: ev.coverUrl, size: "full", aspectRatio: "20:13", aspectMode: "cover" };
+  }
+  return bubble as LineMessage;
+}
+
+export async function notifyOwnerOfComment(
+  ev: PartyEventWithJoins,
+  c: PartyEventComment,
+): Promise<void> {
+  const owner = process.env.OWNER_LINE_USER_ID;
+  if (!owner) return;
+  if (c.lineUserId === owner || c.lineUserId === "owner") return; // 主揪自己留言不通知自己
+  const preview = c.text.length > 60 ? `${c.text.slice(0, 60)}…` : c.text;
+  const messages: LineMessage[] = [
+    {
+      type: "flex",
+      altText: `《${ev.title}》收到新${c.parentId ? "回覆" : "留言"}：${c.displayName}：${preview}`,
+      contents: ownerCommentBubble(ev, c),
+    } as LineMessage,
+  ];
+  try {
+    const { pushMessages } = await lineApi();
+    await pushMessages(owner, messages);
+  } catch (err) {
+    partyBotLog({ msg: "owner comment notify failed", err: String(err) });
+  }
 }
 
 /**
