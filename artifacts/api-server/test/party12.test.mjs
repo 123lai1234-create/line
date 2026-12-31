@@ -310,6 +310,29 @@ test("5 私團名稱：私團場地的名字在 /g 與卡片顯示（不再只�
   assert.match(card, /私團・阿明家私團/);
 });
 
+// ── 第 1 項：複製成新的一團 ──────────────────────────────────
+test("1 複製開團：/g 主揪區有複製連結、管理頁有帶入邏輯與複製鈕", async () => {
+  const ev = await makeEvent({ roleNote: "想玩醫生角", subsidy: "300", memberNote: "成員暗號" });
+  // /g 頁主揪（admin session）視角有複製連結
+  const g = await realFetch(`${base}/g/${ev.code}`, { headers: { cookie } });
+  const gHtml = await g.text();
+  assert.match(gHtml, /複製成新的一團/);
+  assert.ok(gHtml.includes(`/party-admin?copy=${ev.id}`));
+  // 訪客視角沒有
+  const g2 = await realFetch(`${base}/g/${ev.code}`);
+  const g2Html = await g2.text();
+  assert.ok(!g2Html.includes("複製成新的一團"));
+
+  const admin = await realFetch(`${base}/party-admin`, { headers: { cookie } });
+  const adminHtml = await admin.text();
+  assert.match(adminHtml, /prefillFromEvent/);
+  assert.match(adminHtml, /act-copy/);
+  assert.match(adminHtml, /複製開團/);
+  // 帶入邏輯含「日期/時間重設」與 copy 參數處理
+  assert.match(adminHtml, /日期\/時間請重新選/);
+  assert.match(adminHtml, /URLSearchParams\(location\.search\)\.get\("copy"\)/);
+});
+
 // ── 第 10 項：取消歸檔 ────────────────────────────────────────
 test("10 取消歸檔：狀態 cancelled、不進公開列表、/g 顯示已取消、管理清單仍在", async () => {
   const ev = await makeEvent();
