@@ -429,6 +429,43 @@ test("8 API：paste 解析、batch 逐團建立（部分失敗照實回報）", 
   assert.match(adminHtml, /pasteCreate/);
 });
 
+// ── 第 9 項：主揪頁多選分享＋清單調缺額 ──────────────────────
+test("9 調缺額 API：重算 seatsTaken、超量 400、未知團 404", async () => {
+  const ev = await makeEvent({}); // seatsTotal 8、needs 1/2/2 → seatsTaken 3
+  const r = await adminJson(`/api/party-admin/events/${ev.id}/needs`, {
+    method: "POST",
+    body: JSON.stringify({ needFemale: 3, needMale: 0, needAny: 1 }),
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.event.needFemale, 3);
+  assert.equal(r.body.event.needMale, 0);
+  assert.equal(r.body.event.seatsTaken, 4); // 8 − (3+0+1)
+  assert.match(r.body.event.needNote, /缺 3 女/);
+  const pub = await partyService.listPublicEvents({});
+  const mine = pub.find((e) => e.id === ev.id);
+  assert.equal(mine.spotsLeft, 4);
+
+  const over = await adminJson(`/api/party-admin/events/${ev.id}/needs`, {
+    method: "POST",
+    body: JSON.stringify({ needFemale: 9, needMale: 0, needAny: 0 }),
+  });
+  assert.equal(over.status, 400);
+  const nf = await adminJson(`/api/party-admin/events/nope-id/needs`, {
+    method: "POST",
+    body: JSON.stringify({ needFemale: 1, needMale: 0, needAny: 0 }),
+  });
+  assert.equal(nf.status, 404);
+});
+
+test("9 管理頁：多選分享列、勾選框、缺額步進、每團選單齊備", async () => {
+  const admin = await realFetch(`${base}/party-admin`, { headers: { cookie } });
+  const html = await admin.text();
+  for (const frag of ["shareBar", "shareMultiText", "shareMultiLine", "shareMultiUrls", "pick-box", "needs-adj", "data-adj", "ev-more", "pickedIds"]) {
+    assert.ok(html.includes(frag), `管理頁缺 ${frag}`);
+  }
+  assert.match(html, /一次最多選 8 團/);
+});
+
 // ── 第 10 項：取消歸檔 ────────────────────────────────────────
 test("10 取消歸檔：狀態 cancelled、不進公開列表、/g 顯示已取消、管理清單仍在", async () => {
   const ev = await makeEvent();

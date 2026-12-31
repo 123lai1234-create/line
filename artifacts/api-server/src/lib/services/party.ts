@@ -2238,6 +2238,57 @@ export async function updateEventStartsAt(
   return withJoins(ev);
 }
 
+async function dbUpdateNeeds(
+  id: string,
+  seatsTaken: number,
+  needMale: number,
+  needFemale: number,
+  needAny: number,
+  needNote: string,
+): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`UPDATE party_events SET seats_taken = ${seatsTaken}, need_male = ${needMale}, need_female = ${needFemale}, need_any = ${needAny}, note = ${needNote} WHERE id = ${id}`,
+    );
+  } catch (err) {
+    partyLog({ msg: "needs update failed, memory only", err: String(err) });
+  }
+}
+
+/**
+ * v26：主揪在清單上直接調缺額（缺女/缺男/不限）。比照開團公式：
+ * 缺額總數 > 0 時 seatsTaken = seatsTotal − 缺額總數（spotsLeft
+ * 公式不變），needNote 自動組字同步；總數 = 0 時只更新三個欄位、
+ * seatsTaken 不動（「沒分組資料」語意與開團一致）。找不到回 null。
+ */
+export async function updateEventNeeds(
+  id: string,
+  needs: { needFemale: number; needMale: number; needAny: number },
+): Promise<PartyEventWithJoins | null> {
+  await syncFromDb();
+  const ev = memory.events.get(id);
+  if (!ev) return null;
+  ev.needFemale = needs.needFemale;
+  ev.needMale = needs.needMale;
+  ev.needAny = needs.needAny;
+  const sum = needs.needFemale + needs.needMale + needs.needAny;
+  if (sum > 0) {
+    ev.seatsTaken = Math.max(0, ev.seatsTotal - sum);
+    ev.needNote = formatNeed({
+      needFemale: needs.needFemale,
+      needMale: needs.needMale,
+      needAny: needs.needAny,
+      canCrossdress: ev.canCrossdress,
+    });
+    ev.note = ev.needNote;
+  }
+  await dbUpdateNeeds(id, ev.seatsTaken, ev.needMale, ev.needFemale, ev.needAny, ev.needNote);
+  return withJoins(ev);
+}
+
 /** v22：補填/更換群組邀請連結（主揪在管理頁改）。找不到回 null。 */
 export async function updateEventGroupUrl(
   id: string,

@@ -22,6 +22,7 @@ import {
   removeJoin,
   setEventStatus,
   updateEventGroupUrl,
+  updateEventNeeds,
   updateEventStartsAt,
   validateCreateEvent,
   validateCreateScript,
@@ -216,6 +217,40 @@ router.post("/party-admin/events/:id/group-url", requireAuth, async (req, res) =
   }
   const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const event = await updateEventGroupUrl(id, groupUrl);
+  if (!event) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  res.json({ ok: true, event });
+});
+
+// v26：清單上直接調缺額（缺女/缺男/不限步進）。逐欄 0–20、
+// 總數不得超過團人數；service 比照開團公式重算 seatsTaken。
+router.post("/party-admin/events/:id/needs", requireAuth, async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const vals = {
+    needFemale: Number(body.needFemale),
+    needMale: Number(body.needMale),
+    needAny: Number(body.needAny),
+  };
+  for (const [k, v] of Object.entries(vals)) {
+    if (!Number.isInteger(v) || v < 0 || v > 20) {
+      res.status(400).json({ error: `${k} 必須是 0–20 的整數` });
+      return;
+    }
+  }
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const existing = await getEventById(id);
+  if (!existing) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  const sum = vals.needFemale + vals.needMale + vals.needAny;
+  if (sum > existing.seatsTotal) {
+    res.status(400).json({ error: `缺額總數 ${sum} 超過團人數 ${existing.seatsTotal}` });
+    return;
+  }
+  const event = await updateEventNeeds(id, vals);
   if (!event) {
     res.status(404).json({ error: "event not found" });
     return;

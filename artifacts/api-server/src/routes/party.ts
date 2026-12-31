@@ -2430,6 +2430,13 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   .draft .d-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
   .draft .d-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
   .draft label { margin-top: 4px; }
+  .sharebar { position: sticky; bottom: 12px; background: #1d2733; border: 1px solid #2c313a; border-radius: 12px; padding: 10px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; z-index: 5; margin-top: 12px; }
+  .needs-adj { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 8px 0 2px; color: #9fb0c3; font-size: 13.5px; }
+  .needs-adj button { min-width: 36px; min-height: 36px; padding: 2px 8px; }
+  .needs-adj b { min-width: 18px; text-align: center; color: #e8edf3; }
+  .pick { display: inline-flex; align-items: center; min-width: 40px; min-height: 40px; }
+  .pick input { width: 20px; height: 20px; accent-color: #e91e63; }
+  .ev-more summary { cursor: pointer; color: #9fb0c3; padding: 8px 0; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 6px; }
   /* v19：目錄卡片牆（劇本 700+／密室 500+）包進有界捲動容器，搜尋框在
      容器外常駐；表單本體不再被整份目錄攤平撐長。 */
@@ -2603,6 +2610,14 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     </div>
     <h2>全部的團</h2>
     <div id="list"></div>
+    <div id="shareBar" class="sharebar hidden">
+      <span id="shareBarText">已選 0 團</span>
+      <button type="button" class="sub" id="shareMultiText">複製文字</button>
+      <button type="button" class="sub" id="shareMultiLine">LINE 群組</button>
+      <button type="button" class="sub" id="shareMultiUrls">複製網址</button>
+      <button type="button" class="sub" id="shareMultiClear">清除選取</button>
+      <span class="msg" id="shareBarMsg"></span>
+    </div>
     <h2>以前的團</h2>
     <div id="archiveList"><p class="meta">還沒有取消的團。</p></div>
     <h2>資料回報（劇本頁）</h2>
@@ -3342,11 +3357,56 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       });
     }).catch(function () { $("commentList").innerHTML = "<p class='meta'>載入失敗。</p>"; });
   }
+  // ── v26：多選分享（勾選跨刷新保留、上限 8 團） ──
+  var pickedIds = {};
+  var lastEvents = [];
+  function showShareBar(msg) {
+    var n = Object.keys(pickedIds).length;
+    var bar = $("shareBar");
+    if (bar) bar.classList.toggle("hidden", n === 0);
+    var t = $("shareBarText");
+    if (t) t.textContent = "已選 " + n + " 團（最多 8）";
+    if (msg !== undefined && $("shareBarMsg")) $("shareBarMsg").textContent = msg || "";
+  }
+  function shareLineFor(ev) {
+    var when = new Date(ev.startsAt);
+    var wd = "日一二三四五六"[when.getDay()];
+    var whenStr = ev.dateText
+      ? ev.dateText + (ev.timeText ? " " + ev.timeText : "")
+      : (when.getMonth() + 1) + "/" + when.getDate() + " 週" + wd + " " + (ev.timeText || (String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0")));
+    var place = [ev.city, ev.venue].filter(Boolean).join("-");
+    var accepted = (ev.joins || []).filter(function (j) { return j.status === "accepted" && !j.isTest; }).length;
+    var left = Math.max(0, (ev.seatsTotal || 0) - (ev.seatsTaken || 0) - accepted);
+    var status = ev.status === "closed" ? "已截止" : left <= 0 ? "已額滿" : "招募中";
+    return "《" + ev.title + "》" + whenStr + "・" + place + "／" + status + (ev.canCrossdress ? "（可反串）" : "") + "\\n" + location.origin + "/g/" + ev.code;
+  }
+  function pickedEvents() {
+    return lastEvents.filter(function (e) { return pickedIds[e.id] && e.status !== "cancelled"; });
+  }
+  function copyTextShared(text, okMsg) {
+    if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () { showShareBar(okMsg); }).catch(function () { showShareBar("複製失敗，請再試一次。"); });
+  }
+  (function wireShareBar() {
+    var t = $("shareMultiText"); if (t) t.addEventListener("click", function () {
+      var evs = pickedEvents(); if (!evs.length) return;
+      copyTextShared(evs.map(shareLineFor).join("\\n\\n"), "已複製 " + evs.length + " 團的分享文字。");
+    });
+    var l = $("shareMultiLine"); if (l) l.addEventListener("click", function () {
+      var evs = pickedEvents(); if (!evs.length) return;
+      copyTextShared(evs.map(shareLineFor).join("\\n\\n"), "已複製文字——管理頁沒有 LIFF，請貼到 LINE 群組；或在手機開單團頁用「LINE 群組」直接分享票券。");
+    });
+    var u = $("shareMultiUrls"); if (u) u.addEventListener("click", function () {
+      var evs = pickedEvents(); if (!evs.length) return;
+      copyTextShared(evs.map(function (e) { return location.origin + "/g/" + e.code; }).join("\\n"), "已複製 " + evs.length + " 團的網址。");
+    });
+    var c = $("shareMultiClear"); if (c) c.addEventListener("click", function () { pickedIds = {}; loadList(); showShareBar(""); });
+  })();
   function loadList() {
     fetch("/api/party-admin/events").then(function (r) { return r.json(); }).then(function (data) {
       var box = $("list"); box.innerHTML = "";
       var abox = $("archiveList"); if (abox) abox.innerHTML = "";
       var allEvents = data.events || [];
+      lastEvents = allEvents;
       var archived = allEvents.filter(function (e) { return e.status === "cancelled"; });
       var active = allEvents.filter(function (e) { return e.status !== "cancelled"; });
       active.forEach(function (ev) {
@@ -3362,16 +3422,53 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         var place = [ev.city, ev.venue].filter(Boolean).join("・");
         var headcount = typeof ev.headcount === "number" ? ev.headcount : (ev.seatsTaken || 0) + ev.joins.length;
         var total = ev.seatsTotal || ev.capacity;
-        card.innerHTML = "<div class='ev-head'><span class='ev-title'></span><span class='badge" + (ev.status === "closed" ? " closed" : "") + "'>" + (ev.status === "closed" ? "已截止" : "招募中") + "</span></div>" +
+        card.innerHTML = "<div class='ev-head'><label class='pick'><input type='checkbox' class='pick-box' aria-label='選取這團來分享'></label><span class='ev-title'></span><span class='badge" + (ev.status === "closed" ? " closed" : "") + "'>" + (ev.status === "closed" ? "已截止" : "招募中") + "</span></div>" +
           "<p class='meta'></p><p class='names'></p><div class='joinrows'></div>" +
+          "<div class='needs-adj'><span>缺女</span><button type='button' data-adj='needFemale:-1' aria-label='缺女減一'>−</button><b class='nv-f'>0</b><button type='button' data-adj='needFemale:1' aria-label='缺女加一'>＋</button><span>缺男</span><button type='button' data-adj='needMale:-1' aria-label='缺男減一'>−</button><b class='nv-m'>0</b><button type='button' data-adj='needMale:1' aria-label='缺男加一'>＋</button><span>不限</span><button type='button' data-adj='needAny:-1' aria-label='不限減一'>−</button><b class='nv-a'>0</b><button type='button' data-adj='needAny:1' aria-label='不限加一'>＋</button></div>" +
           "<div class='actions'><a target='_blank'>公開頁</a><button class='sub act-status'></button><button class='sub act-copy'>複製開團</button><button class='danger act-del'>刪除</button></div>" +
-          "<div class='actions'><input type='datetime-local' step='900' class='act-time' style='flex:1;min-height:44px'><button class='sub act-reschedule'>改時間（通知報名者）</button><button class='danger act-cancel'>取消整團（通知報名者）</button></div>" +
+          "<details class='ev-more'><summary>更多操作（改時間／取消整團）</summary><div class='actions'><input type='datetime-local' step='900' class='act-time' style='flex:1;min-height:44px'><button class='sub act-reschedule'>改時間（通知報名者）</button><button class='danger act-cancel'>取消整團（通知報名者）</button></div></details>" +
           "<div class='actions'><input type='url' class='act-group' style='flex:1;min-height:44px' placeholder='LINE 群組邀請連結（https://line.me/ti/g/…）'><button class='sub act-group-save'>存群組連結</button></div>" +
           "<div class='actions'><button class='sub act-testjoin'>🧪 送測試申請（練審核）</button></div>";
         card.querySelector(".ev-title").textContent = "《" + ev.title + "》";
-        var needTxt = needTextClient(ev.needFemale || 0, ev.needMale || 0, ev.needAny || 0, !!ev.canCrossdress) || ev.needNote || ev.note || "";
         var subTxt = ev.subsidy ? (/^\\d+$/.test(String(ev.subsidy).trim()) ? "↓補貼 " + Number(ev.subsidy) + " 元" : "主揪補貼：" + ev.subsidy) : "";
-        card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (needTxt ? "・" + needTxt : "") + (subTxt ? "・" + subTxt : "") + (ev.beginnerOk ? "・新手可" : "") + (ev.roleNote ? "・指定角色：" + ev.roleNote : "") + (ev.contactNote ? "・主揪的話：" + ev.contactNote : "") + (ev.memberNote ? "・給成員的話：" + ev.memberNote : "");
+        function paintMeta() {
+          var needTxt = needTextClient(ev.needFemale || 0, ev.needMale || 0, ev.needAny || 0, !!ev.canCrossdress) || ev.needNote || ev.note || "";
+          card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (needTxt ? "・" + needTxt : "") + (subTxt ? "・" + subTxt : "") + (ev.beginnerOk ? "・新手可" : "") + (ev.roleNote ? "・指定角色：" + ev.roleNote : "") + (ev.contactNote ? "・主揪的話：" + ev.contactNote : "") + (ev.memberNote ? "・給成員的話：" + ev.memberNote : "");
+        }
+        paintMeta();
+        // v26：多選分享勾選（跨 loadList 保留、上限 8 團）
+        var pick = card.querySelector(".pick-box");
+        pick.checked = !!pickedIds[ev.id];
+        pick.addEventListener("change", function () {
+          if (pick.checked) {
+            if (Object.keys(pickedIds).length >= 8) { pick.checked = false; showShareBar("一次最多選 8 團。"); return; }
+            pickedIds[ev.id] = true;
+          } else delete pickedIds[ev.id];
+          showShareBar("");
+        });
+        // v26：清單上直接調缺額（步進器 → POST /needs）
+        function paintNeeds() {
+          card.querySelector(".nv-f").textContent = ev.needFemale || 0;
+          card.querySelector(".nv-m").textContent = ev.needMale || 0;
+          card.querySelector(".nv-a").textContent = ev.needAny || 0;
+        }
+        paintNeeds();
+        card.querySelectorAll("[data-adj]").forEach(function (b) {
+          b.addEventListener("click", function () {
+            var parts = b.getAttribute("data-adj").split(":");
+            var next = { needFemale: ev.needFemale || 0, needMale: ev.needMale || 0, needAny: ev.needAny || 0 };
+            next[parts[0]] = Math.min(20, Math.max(0, next[parts[0]] + Number(parts[1])));
+            fetch("/api/party-admin/events/" + ev.id + "/needs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next) })
+              .then(function (r) { return r.json(); })
+              .then(function (d) {
+                if (!d.ok) { alert(d.error || "調整失敗"); return; }
+                ev.needFemale = d.event.needFemale; ev.needMale = d.event.needMale; ev.needAny = d.event.needAny;
+                ev.seatsTaken = d.event.seatsTaken; ev.needNote = d.event.needNote; ev.note = d.event.needNote;
+                if (typeof d.event.headcount === "number") headcount = d.event.headcount;
+                paintNeeds(); paintMeta();
+              }).catch(function () { alert("調整失敗：網路不穩。"); });
+          });
+        });
         card.querySelector(".names").textContent = "名單：" + names;
         // v6→v14：每筆申請/報名一列：狀態徽章＋性別段＋聯絡/備註（只有
         // 團主在管理頁看得到）；pending 給「收」「婉拒」，accepted 與
@@ -3504,6 +3601,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           abox.appendChild(card);
         });
       }
+      showShareBar("");
     });
   }
 })();
