@@ -15,6 +15,7 @@ import railRouter from "./rail";
 import garbageSeedRouter from "./garbage-seed";
 import agentBridgeRouter from "./agent-bridge";
 import mt5Router from "./mt5";
+import stockPredictRouter from "./stock-predict";
 import partyAdminRouter from "./party-admin";
 import partyPublicRouter from "./party-public";
 
@@ -36,6 +37,7 @@ router.use(railRouter);
 router.use(garbageSeedRouter);
 router.use(agentBridgeRouter);
 router.use(mt5Router);
+router.use(stockPredictRouter);
 router.use(partyAdminRouter);
 router.use(partyPublicRouter);
 

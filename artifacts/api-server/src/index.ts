@@ -4,6 +4,7 @@ import { startBroadcastScheduler } from "./lib/scheduler";
 import { startCwaWatcher } from "./lib/services/cwa";
 import { startMt5YahooPoller } from "./lib/services/mt5-yahoo";
 import { startMt5AlertChecker } from "./lib/services/mt5-alerts";
+import { startStockPredictScheduler } from "./lib/services/stock-predict";
 
 const rawPort = process.env["PORT"];
 
@@ -44,4 +45,7 @@ app.listen(port, (err) => {
   // 觸發 push 一次並停用(services/mt5-alerts.ts;env
   // MT5_ALERTS_ENABLED=false 可停用)。
   startMt5AlertChecker();
+  // 台股盯盤預測覆盤:交易日 08:30 產生預測鎖定、14:00 收盤對帳
+  // (services/stock-predict.ts;env STOCK_PREDICT_ENABLED=false 可停用)。
+  startStockPredictScheduler();
 });

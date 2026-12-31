@@ -16,7 +16,7 @@ const QUOTES_CACHE_TTL_MS = 90_000;
 
 const STOCK_URL = "https://donttalk.vercel.app/stock";
 
-interface StockDef {
+export interface StockDef {
   sym: string;
   name: string;
   code: string;
@@ -116,6 +116,10 @@ const SECTORS: Sector[] = [
 
 // 全部個股(含 ETF)攤平,用於名稱/代號解析與顯示名稱回填
 const ALL: StockDef[] = SECTORS.flatMap((s) => s.items);
+
+// 盯盤預測(stock-predict.ts)用的完整清單:加權指數 + 全部個股/ETF。
+// 與本檔的瀏覽目錄共用同一份定義,避免兩邊各維護一份清單。
+export const TW_STOCK_CATALOG: StockDef[] = [INDEX, ...ALL];
 
 // 第一頁「即時快報」顯示的頭條股(市值前段;只有這些會即時抓價)
 const HEADLINE_CODES = ["2330", "2317", "2454", "2308", "2891", "2382"];
