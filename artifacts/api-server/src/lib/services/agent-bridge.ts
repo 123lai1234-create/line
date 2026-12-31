@@ -227,6 +227,18 @@ function rowToTask(row: AgentTaskRow): AgentTask {
 }
 
 /**
+ * v45：橋的 DB handle 選擇——有 partyDb（PARTY_DATABASE_URL 專用
+ * pool）就用它，否則用共用 db。背景：2026-12-31 共用 DATABASE_URL
+ * 的舊 Neon 額度死透，橋的每個 DB 操作都失敗、靜默退回 in-memory，
+ * 服務一重啟（部署）任務佇列就整批消失——站主 20:04 交辦的任務
+ * 591538b5 在 20:09 還有進度推播、20:11 問「進度」已查無此單。
+ * party DB 是活著的獨立 Neon，任務表懶建在那邊即可持久化。
+ */
+export function resolveBridgeDb(mod: { db: Db; partyDb?: Db | null }): Db {
+  return mod.partyDb ?? mod.db;
+}
+
+/**
  * 跑一段 DB 操作:DB 模組載不到 → 回 undefined(呼叫端退回 in-memory);
  * 查詢出錯 → 記 log 後回 undefined(同上)。undefined 是「DB 不可用」
  * 的哨兵值,與「查到了、結果是 null/空」嚴格區分。
@@ -234,9 +246,10 @@ function rowToTask(row: AgentTaskRow): AgentTask {
 async function withDb<T>(op: string, fn: (db: Db) => Promise<T>): Promise<T | undefined> {
   const mod = await loadDbModule();
   if (!mod) return undefined;
+  const handle = resolveBridgeDb(mod as { db: Db; partyDb?: Db | null });
   try {
-    await ensureTable(mod.db);
-    return await fn(mod.db);
+    await ensureTable(handle);
+    return await fn(handle);
   } catch (err) {
     bridgeLog({ event: "db_fallback", op, err: String(err) });
     return undefined;
