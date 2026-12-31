@@ -209,11 +209,16 @@ test("v29 開團日期：過去日期 400 且錯誤講明；日期待定（無�
   assert.equal(past.status, 400);
   assert.match(past.body.error, /過去/);
 
-  // 今天的團可以開（日期粒度：今天整天合法，時間早於現在也行）。
-  // 「今天」照 Asia/Taipei 算，不受測試機本地時區影響。
+  // v50 起改對齊缺一角：今天但時間已過 → 400「這個時間已經過了」；
+  // 今天的未來時間照常可開。「今天」照 Asia/Taipei 算，不受測試機
+  // 本地時區影響。
   const tp = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
   const tg = (t) => tp.find((p) => p.type === t).value;
-  const todayStart = Date.parse(`${tg("year")}-${tg("month")}-${tg("day")}T00:05:00+08:00`);
+  const todayPast = Date.parse(`${tg("year")}-${tg("month")}-${tg("day")}T00:05:00+08:00`);
+  const pastToday = await createOwner({ title: "今天已過團", startsAt: todayPast, venue: "x", seatsTotal: 6, hostName: "驗證九" });
+  assert.equal(pastToday.status, 400, JSON.stringify(pastToday.body));
+  assert.match(pastToday.body.error, /已經過了/);
+  const todayStart = Date.parse(`${tg("year")}-${tg("month")}-${tg("day")}T23:55:00+08:00`);
   const today = await createOwner({ title: "今天團", startsAt: todayStart, venue: "x", seatsTotal: 6, hostName: "驗證九" });
   assert.equal(today.status, 201, JSON.stringify(today.body));
 

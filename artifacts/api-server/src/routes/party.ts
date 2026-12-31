@@ -4041,6 +4041,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     refresh();
   }
   $("createBtn").addEventListener("click", function () {
+    // v50：送出中鎖住按鈕，防慢網路下重複點按開出兩團（《第九夜》實例）
+    if ($("createBtn").disabled) return;
     var dateTbd = $("fDateTbd").checked;
     var timeTbd = $("fTimeTbd").checked;
     // v29：有填日期就不准是過去（日期待定不在此擋）；後端也會再驗。
@@ -4056,6 +4058,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     var total = Number($("fCap").value || 0);
     var sum = needSum();
     var body = { type: $("fType").value, title: currentTitle(), startsAt: when, dateText: dateTbd ? $("fDateText").value.trim() : "", timeText: timeTbd ? $("fTimeText").value.trim() : "", city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: ($("fSubsidyOn").checked && Math.floor(Number($("fSubsidyAmt").value || 0)) > 0) ? String(Math.floor(Number($("fSubsidyAmt").value))) : copySubsidy, groupUrl: $("fGroupUrl").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, memberNote: $("fMemberNote").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : (copyCover || "") };
+    $("createBtn").disabled = true;
+    $("createBtn").textContent = "建立中…";
     fetch("/api/party-admin/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
       .then(function (res) {
@@ -4063,7 +4067,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         var url = location.origin + "/g/" + res.b.event.code;
         $("createMsg").textContent = "已建立！把這條連結貼到 LINE 群組：\\n" + url;
         loadList();
-      }).catch(function () { $("createMsg").textContent = "建立失敗：網路不穩。"; });
+      }).catch(function () { $("createMsg").textContent = "建立失敗：網路不穩。"; })
+      .then(function () { $("createBtn").textContent = "完成"; refresh(); });
     // ── v26：貼上揪團文一次開好幾團 ──
     var pasteDraftsData = [];
     function pad2(n) { return String(n).padStart(2, "0"); }

@@ -2371,6 +2371,12 @@ export function validateCreateEvent(
   if (!dateText) {
     const pastErr = pastEventDateError(startsAt);
     if (pastErr) return { ok: false, error: pastErr };
+    // v50：有確定時間（非時間待定）時，連「今天但時間已過」也擋——
+    // 對齊缺一角的「這個時間已經過了」（站主 2026-12-31 錄影）。
+    // 時間待定（timeText 非空）時 startsAt 只是當天錨點，不擋。
+    if (!timeText && startsAt <= Date.now()) {
+      return { ok: false, error: "這個時間已經過了，請選未來的時間" };
+    }
   }
   const fee = Number(raw.fee ?? 0);
   if (!Number.isInteger(fee) || fee < 0 || fee > 100000) {
@@ -2511,6 +2517,11 @@ export function validateJoinInput(
 
 export async function createEvent(input: CreateEventInput): Promise<PartyEvent> {
   await syncFromDb();
+  // v50 注意：曾試在這裡做「10 秒內整份 payload 相同就回既有團」的
+  // 防重複送出，但 party12 留言串測試證明：短時間內連開兩團一模一樣
+  // 的團是合法情境（同場加開、測試），服務層合併會把兩團變一團、
+  // 連留言 parentId 的跨團檢查都被繞過。防重複送出改由各客戶端在
+  // 送出時鎖按鈕（管理頁完成鈕已做），服務層不合併。
   let code = generateCode();
   for (let i = 0; i < 5 && memory.byCode.has(code); i++) code = generateCode();
   // v4：用步進器開團（needSum > 0）且沒另填 needNote 時，自動把組字存進
