@@ -3268,6 +3268,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   .pv-line { font-size: 14px; color: #9aa7b1; display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; }
   .pv-need { color: #f5b942; font-weight: 700; flex: none; }
   .pv-badge { display: inline-block; background: #f5b942; color: #101418; font-size: 12.5px; font-weight: 800; padding: 2px 9px; border-radius: 999px; }
+  .pv-del { background: none; border: none; color: #e05a6b; font-size: 12.5px; padding: 2px 0; cursor: pointer; text-decoration: underline; }
   .pastebox { margin-top: 14px; border-top: 1px dashed #2c313a; padding-top: 12px; }
   .draft { border: 1px solid #2c313a; border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
   .draft .d-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
@@ -3353,6 +3354,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           <div class="pv-line"><span id="pvWhen">日期</span></div>
           <div class="pv-line"><span id="pvPlace">地點</span><span class="pv-need" id="pvNeed">缺幾位</span></div>
           <div class="pv-line"><span id="pvSubsidy" class="pv-badge hidden"></span></div>
+          <div class="pv-line"><button type="button" id="pvDelScript" class="pv-del hidden">從目錄刪除這本</button></div>
         </div>
       </div>
       <label>分類</label>
@@ -3385,7 +3387,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         <label>封面圖網址（可空，貼圖片網址即可）</label><input id="nsCover" placeholder="https://…">
         <div style="margin-top:10px"><button type="button" class="sub" id="nsAdd">新增到目錄</button></div>
         <p class="msg" id="nsMsg"></p>
-        <p class="msg">刪除劇本：點目錄格右上角的 ✕。</p>
+        <p class="msg">刪除劇本：先點選該劇本，再按開團預覽區的「從目錄刪除這本」。</p>
       </details>
       <details class="mini">
         <summary>管理場地（新增／刪除場地）</summary>
@@ -3718,22 +3720,12 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       var meta = document.createElement("div");
       meta.className = "tile-meta";
       meta.textContent = scriptMeta(s) || kindNoun();
-      var del = document.createElement("button");
-      del.type = "button";
-      del.className = "tile-del";
-      del.textContent = "✕";
-      del.addEventListener("click", function (e) {
-        e.stopPropagation();
-        if (!confirm("要把《" + s.name + "》從目錄刪除嗎？")) return;
-        fetch("/api/party-admin/scripts/" + s.id, { method: "DELETE" }).then(function () {
-          if (selected && selected.kind === "script" && selected.script.id === s.id) selected = null;
-          loadScripts();
-        });
-      });
+      // v49：格子上不再放 ✕ 刪除鈕——選本時誤觸格角就會跳刪除確認
+      // （站主 2026-12-31 錄影實證，差點刪掉《LIFE AGAIN 歸書》）。
+      // 刪除改到開團預覽區的「從目錄刪除這本」（refresh 切換顯示）。
       tile.addEventListener("click", function () { selectScript(s); });
       tile.appendChild(cover);
       tile.appendChild(meta);
-      tile.appendChild(del);
       grid.appendChild(tile);
     });
     var ct = document.createElement("div");
@@ -3919,6 +3911,9 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     } else {
       $("pvSubsidy").classList.add("hidden");
     }
+    // v49：刪除鈕只在已選了目錄劇本時出現（自訂標題沒有目錄可刪）
+    if (selected && selected.kind === "script") $("pvDelScript").classList.remove("hidden");
+    else $("pvDelScript").classList.add("hidden");
     var nt = needTextClient(needs.needFemale, needs.needMale, needs.needAny, $("fCross").checked);
     $("pvNeed").textContent = nt || "缺幾位";
     var missing = [];
@@ -4008,6 +4003,17 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       });
       row.querySelector(".plus").addEventListener("click", function () {
         needs[key] = Math.min(99, needs[key] + 1); val.textContent = label(); refresh();
+      });
+    });
+    // v49：從目錄刪除目前選中的劇本（取代舊的格角 ✕ 誤觸設計）
+    $("pvDelScript").addEventListener("click", function () {
+      if (!selected || selected.kind !== "script") return;
+      var s = selected.script;
+      if (!confirm("要把《" + s.name + "》從目錄刪除嗎？")) return;
+      fetch("/api/party-admin/scripts/" + s.id, { method: "DELETE" }).then(function () {
+        selected = null;
+        loadScripts();
+        refresh();
       });
     });
     $("nsAdd").addEventListener("click", function () {
