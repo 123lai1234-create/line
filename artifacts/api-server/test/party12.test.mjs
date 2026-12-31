@@ -147,6 +147,63 @@ async function makeEvent(overrides = {}) {
   return res.body.event;
 }
 
+// ── 第 7 項：日期待定／時間待定 ──────────────────────────────
+test("7 日期待定：免 startsAt 建立、錨點 +90 天、顯示走文字不露錨點", async () => {
+  const before = Date.now();
+  const res = await adminJson("/api/party-admin/events", {
+    method: "POST",
+    body: JSON.stringify({
+      type: "larp",
+      title: "無盡夏的謊言",
+      startsAt: 0,
+      dateText: "六月假日晚上",
+      city: "台北",
+      venue: "宮月城",
+      fee: 600,
+      seatsTotal: 6,
+      needAny: 2,
+      hostName: "不說",
+    }),
+  });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  const ev = res.body.event;
+  assert.equal(ev.dateText, "六月假日晚上");
+  assert.ok(ev.startsAt >= before + 89 * 24 * 3600 * 1000, "錨點應為建立日 +90 天");
+  // 公開列表列得到（錨點在未來）
+  const pub = await partyService.listPublicEvents({});
+  assert.ok(pub.some((e) => e.id === ev.id));
+  // /g 頁顯示待定文字、不顯示錨點日期
+  const g = await realFetch(`${base}/g/${ev.code}`);
+  const html = await g.text();
+  assert.match(html, /六月假日晚上/);
+  assert.equal(partyService.formatEventWhen(ev), "六月假日晚上");
+});
+
+test("7 時間待定：有日期＋timeText，組字用文字；無待定文字缺 startsAt 仍 400", async () => {
+  const ev = await makeEvent({ timeText: "晚上七點左右" });
+  assert.equal(ev.timeText, "晚上七點左右");
+  assert.match(partyService.formatEventWhen(ev), /晚上七點左右$/);
+  assert.ok(!partyService.formatEventWhen(ev).includes(":00"));
+
+  const bad = await adminJson("/api/party-admin/events", {
+    method: "POST",
+    body: JSON.stringify({
+      type: "larp", title: "壞團", startsAt: 0, city: "台北", venue: "宮月城",
+      fee: 0, seatsTotal: 6, needAny: 1, hostName: "不說",
+    }),
+  });
+  assert.equal(bad.status, 400);
+
+  const longText = await adminJson("/api/party-admin/events", {
+    method: "POST",
+    body: JSON.stringify({
+      type: "larp", title: "長文字", startsAt: 0, dateText: "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十甲",
+      city: "台北", venue: "宮月城", fee: 0, seatsTotal: 6, needAny: 1, hostName: "不說",
+    }),
+  });
+  assert.equal(longText.status, 400);
+});
+
 // ── 第 10 項：取消歸檔 ────────────────────────────────────────
 test("10 取消歸檔：狀態 cancelled、不進公開列表、/g 顯示已取消、管理清單仍在", async () => {
   const ev = await makeEvent();

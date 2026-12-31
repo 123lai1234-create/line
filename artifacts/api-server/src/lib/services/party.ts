@@ -293,6 +293,11 @@ export interface PartyEvent {
   /** v22：LINE 群組邀請連結（https://line.me/ti/g/…），"" = 未設。
    * 被接受的成員才看得到（status 端點只對 accepted 回傳），接受通知也會附上。 */
   groupUrl: string;
+  /** v26：日期待定文字（例「六月假日晚上」），"" = 有確定日期。
+   * 非空時 startsAt 只是排序/到期錨點（建立日 +90 天），顯示一律用此文字。 */
+  dateText: string;
+  /** v26：時間待定文字（例「晚上七點左右」），"" = 有確定時間。 */
+  timeText: string;
   hostName: string;
   status: PartyEventStatus;
   createdAt: number;
@@ -639,6 +644,13 @@ async function ensureTables(db: Db): Promise<void> {
       await db.execute(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS group_url text NOT NULL DEFAULT ''`,
       );
+      // v26：日期/時間待定文字（"" = 有確定日期時間）。
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS date_text text NOT NULL DEFAULT ''`,
+      );
+      await db.execute(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS time_text text NOT NULL DEFAULT ''`,
+      );
       // v20：「問主揪」私訊表（只有主揪看得到）。
       await db.execute(
         sql`CREATE TABLE IF NOT EXISTS party_questions (
@@ -898,11 +910,11 @@ async function syncFromDb(): Promise<boolean> {
   try {
     await ensureTables(mod.db);
     const evRows = await mod.db.execute(
-      sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy
+      sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy, group_url, date_text, time_text
           FROM party_events ORDER BY created_at DESC`,
     );
     const joinRows = await mod.db.execute(
-      sql`SELECT id, event_id, line_user_id, display_name, created_at, status, contact, note, segment
+      sql`SELECT id, event_id, line_user_id, display_name, created_at, status, contact, note, segment, picture_url, is_test
           FROM party_joins ORDER BY created_at ASC`,
     );
     const scriptRows = await mod.db.execute(
@@ -1034,6 +1046,8 @@ function rowToEvent(r: Record<string, unknown>): PartyEvent {
     coverUrl: String(r.cover_url ?? ""),
     subsidy: String(r.subsidy ?? ""),
     groupUrl: String(r.group_url ?? ""),
+    dateText: String(r.date_text ?? ""),
+    timeText: String(r.time_text ?? ""),
     hostName: String(r.host_name),
     status: r.status === "closed" ? "closed" : r.status === "cancelled" ? "cancelled" : "open",
     createdAt: Number(r.created_at),
@@ -1230,8 +1244,8 @@ async function dbInsertEvent(ev: PartyEvent): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy, group_url)
-          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote}, ${ev.needMale}, ${ev.needFemale}, ${ev.needAny}, ${ev.canCrossdress ? 1 : 0}, ${ev.beginnerOk ? 1 : 0}, ${ev.roleNote}, ${ev.coverUrl}, ${ev.subsidy}, ${ev.groupUrl})`,
+      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy, group_url, date_text, time_text)
+          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote}, ${ev.needMale}, ${ev.needFemale}, ${ev.needAny}, ${ev.canCrossdress ? 1 : 0}, ${ev.beginnerOk ? 1 : 0}, ${ev.roleNote}, ${ev.coverUrl}, ${ev.subsidy}, ${ev.groupUrl}, ${ev.dateText}, ${ev.timeText})`,
     );
   } catch (err) {
     partyLog({ msg: "event insert failed, memory only", err: String(err) });
@@ -1437,6 +1451,10 @@ export interface CreateEventInput {
   subsidy: string;
   /** v22 LINE 群組邀請連結（https://line.me/…），"" = 未設 */
   groupUrl: string;
+  /** v26 日期待定文字（"" = 有確定日期；非空時 startsAt 可為 0） */
+  dateText: string;
+  /** v26 時間待定文字（"" = 有確定時間） */
+  timeText: string;
   hostName: string;
 }
 
@@ -1499,8 +1517,17 @@ export function validateCreateEvent(
     }
     type = raw.type;
   }
-  const startsAt = Number(raw.startsAt);
-  if (!Number.isFinite(startsAt) || startsAt <= 0) {
+  // v26：日期待定（dateText 非空）時 startsAt 可缺/為 0，createEvent
+  // 會以建立日 +90 天當排序與到期錨點；沒有待定文字時維持必填。
+  const dateText = cleanOptionalText(raw.dateText, 30);
+  if (dateText === null) return { ok: false, error: "dateText 最多 30 字" };
+  const timeText = cleanOptionalText(raw.timeText, 30);
+  if (timeText === null) return { ok: false, error: "timeText 最多 30 字" };
+  const startsAt = Number(raw.startsAt ?? 0);
+  if (!dateText && (!Number.isFinite(startsAt) || startsAt <= 0)) {
+    return { ok: false, error: "startsAt 必須是 epoch ms" };
+  }
+  if (dateText && Number.isFinite(startsAt) && startsAt < 0) {
     return { ok: false, error: "startsAt 必須是 epoch ms" };
   }
   const fee = Number(raw.fee ?? 0);
@@ -1558,6 +1585,8 @@ export function validateCreateEvent(
       coverUrl,
       subsidy,
       groupUrl,
+      dateText,
+      timeText,
       needNote,
       needMale,
       needFemale,
@@ -1655,12 +1684,16 @@ export async function createEvent(input: CreateEventInput): Promise<PartyEvent> 
           needNote: "",
         })
       : "");
+  const now = Date.now();
   const ev: PartyEvent = {
     id: randomUUID(),
     code,
     type: input.type,
     title: input.title,
-    startsAt: input.startsAt,
+    // v26：日期待定且沒給 startsAt → 建立日 +90 天當錨點（排序/到期
+    // 用；90 天內不會被 listPublicEvents 的「未開始」篩選誤殺，
+    // 過了錨點就自然下架，主揪確定日期後用改時間更新）。
+    startsAt: input.startsAt > 0 ? input.startsAt : now + 90 * 24 * 3600 * 1000,
     city: input.city,
     venue: input.venue,
     fee: input.fee,
@@ -1679,9 +1712,11 @@ export async function createEvent(input: CreateEventInput): Promise<PartyEvent> 
     coverUrl: input.coverUrl,
     subsidy: input.subsidy,
     groupUrl: input.groupUrl || "",
+    dateText: input.dateText || "",
+    timeText: input.timeText || "",
     hostName: input.hostName,
     status: "open",
-    createdAt: Date.now(),
+    createdAt: now,
   };
   memory.events.set(ev.id, ev);
   memory.byCode.set(ev.code, ev.id);
@@ -2742,7 +2777,35 @@ export function formatWhen(startsAt: number): string {
   return `${get("month")}/${get("day")} ${wd} ${get("hour")}:${get("minute")}`;
 }
 
-/** OG 標題：仿 que1go 的組法。例：《無盡夏的謊言》缺 3 人｜1/23 週六 19:00 台北-優雅謀殺｜不說揪團 */
+/** v26：把 formatWhen 拆成日期段與時間段（待定文字組字共用）。 */
+export function formatWhenParts(startsAt: number): { date: string; time: string } {
+  const full = formatWhen(startsAt);
+  const m = full.match(/^(\d+\/\d+ 週.)\s+(\d{2}:\d{2})$/);
+  if (m) return { date: m[1], time: m[2] };
+  return { date: full, time: "" };
+}
+
+/**
+ * v26：事件時間顯示組字——有待定文字就用文字（日期待定用 dateText、
+ * 時間待定用 timeText），沒有就照 startsAt 格式化。各顯示面
+ * （OG/通知/票券/卡片）統一走這支，避免待定團露出錨點日期。
+ */
+export function formatEventWhen(ev: {
+  startsAt: number;
+  dateText?: string;
+  timeText?: string;
+}): string {
+  const parts = formatWhenParts(ev.startsAt);
+  // 日期待定：startsAt 只是錨點，連時間段都不可信——時間只認
+  // timeText（沒填就不顯示時間）。日期確定時才用錨點的日期段。
+  if (ev.dateText) {
+    return ev.timeText ? `${ev.dateText} ${ev.timeText}` : ev.dateText;
+  }
+  const time = ev.timeText ? ev.timeText : parts.time;
+  return time ? `${parts.date} ${time}` : parts.date;
+}
+
+/** OG 標題：仿 que1go 的組法。例：《無盡夏的謎言》缺 3 人｜1/23 週六 19:00 台北-優雅謀殺｜不說揪團 */
 export function ogTitle(ev: PartyEventWithJoins): string {
   const state =
     ev.status === "cancelled"
@@ -2752,7 +2815,7 @@ export function ogTitle(ev: PartyEventWithJoins): string {
         : ev.spotsLeft <= 0
           ? "已額滿"
           : `缺 ${ev.spotsLeft} 人`;
-  return `《${ev.title}》${state}｜${formatWhen(ev.startsAt)} ${ev.venue}｜不說揪團`;
+  return `《${ev.title}》${state}｜${formatEventWhen(ev)} ${ev.venue}｜不說揪團`;
 }
 
 export function ogDescription(ev: PartyEventWithJoins): string {
@@ -2763,7 +2826,7 @@ export function ogDescription(ev: PartyEventWithJoins): string {
     typeof ev.headcount === "number" ? ev.headcount : (ev.seatsTaken ?? 0) + ev.joins.length;
   const place = ev.city ? `${ev.city}・${ev.venue}` : ev.venue;
   const bits = [
-    `${PARTY_TYPE_LABELS[ev.type ?? "larp"]}・${formatWhen(ev.startsAt)}・${place}`,
+    `${PARTY_TYPE_LABELS[ev.type ?? "larp"]}・${formatEventWhen(ev)}・${place}`,
     ev.fee > 0 ? `每人 ${ev.fee} 元` : "免費",
     formatNeed(ev),
     `主揪：${ev.hostName}`,

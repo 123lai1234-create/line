@@ -5,7 +5,7 @@ import {
   joinEvent,
   firstWaitlistJoin,
   formatNeed,
-  formatWhen,
+  formatEventWhen,
   needBadges,
   PARTY_TYPE_LABELS,
   type PartyEventWithJoins,
@@ -88,7 +88,7 @@ function partyBubble(ev: PartyEventWithJoins, baseUrl: string): LineMessage {
   const lines: LineMessage[] = [
     { type: "text", text: PARTY_TYPE_LABELS[ev.type], size: "xs", weight: "bold", color: "#0EA5E9" },
     { type: "text", text: `《${ev.title}》`, size: "xl", weight: "bold", color: "#0F172A", margin: "sm", wrap: true },
-    { type: "text", text: `🗓 ${formatWhen(ev.startsAt)}`, size: "sm", color: "#334155", margin: "md", wrap: true },
+    { type: "text", text: `🗓 ${formatEventWhen(ev)}`, size: "sm", color: "#334155", margin: "md", wrap: true },
     { type: "text", text: `📍 ${place}`, size: "sm", color: "#334155", margin: "xs", wrap: true },
     {
       type: "text",
@@ -189,7 +189,7 @@ function ownerApplicationBubble(
   const lines: LineMessage[] = [
     { type: "text", text: isWl ? "🎫 揪團新候補" : "📨 揪團新申請", size: "xs", weight: "bold", color: "#0EA5E9" },
     { type: "text", text: `《${ev.title}》`, size: "xl", weight: "bold", color: "#0F172A", margin: "sm", wrap: true },
-    { type: "text", text: `🗓 ${formatWhen(ev.startsAt)}`, size: "sm", color: "#334155", margin: "md", wrap: true },
+    { type: "text", text: `🗓 ${formatEventWhen(ev)}`, size: "sm", color: "#334155", margin: "md", wrap: true },
     { type: "text", text: `📍 ${place}`, size: "sm", color: "#334155", margin: "xs", wrap: true },
     { type: "separator", margin: "md" },
   ];
@@ -318,7 +318,7 @@ export async function notifyJoinAccepted(ev: PartyEventWithJoins, join: PartyJoi
   if (!join.lineUserId) return;
   const lines = [
     `你申請的《${ev.title}》已被接受 ✅`,
-    `🗓 ${formatWhen(ev.startsAt)}`,
+    `🗓 ${formatEventWhen(ev)}`,
     `📍 ${ev.city ? `${ev.city}・` : ""}${ev.venue}`,
   ];
   if (ev.groupUrl) {
@@ -352,7 +352,7 @@ export async function notifyOwnerOfQuestion(
   const text = [
     `❓《${ev.title}》有人問主揪`,
     `${q.displayName}：${q.text}`,
-    `🗓 ${formatWhen(ev.startsAt)}`,
+    `🗓 ${formatEventWhen(ev)}`,
     `團頁：${partyReviewUrl(ev.code)}`,
   ].join("\n");
   await pushText(owner, text);
@@ -394,7 +394,7 @@ export async function notifyWaitlistSpotAvailable(
     first.lineUserId,
     [
       `🎉《${ev.title}》有名額空出來了！`,
-      `🗓 ${formatWhen(ev.startsAt)}`,
+      `🗓 ${formatEventWhen(ev)}`,
       `📍 ${ev.city ? `${ev.city}・` : ""}${ev.venue}`,
       `你是候補第一位，點連結回來正式申請（送出後等主揪確認）：`,
       `${partyPublicBaseUrl()}/g/${ev.code}`,
@@ -446,7 +446,7 @@ export async function notifyEventTimeChanged(
   ev: PartyEventWithJoins,
 ): Promise<{ notified: number; skipped: number }> {
   const { targets, skipped } = notifiableJoins(ev);
-  const text = `《${ev.title}》時間改為 ${formatWhen(ev.startsAt)}\n📍 ${ev.city ? `${ev.city}・` : ""}${ev.venue}\n到時見 🙏`;
+  const text = `《${ev.title}》時間改為 ${formatEventWhen(ev)}\n📍 ${ev.city ? `${ev.city}・` : ""}${ev.venue}\n到時見 🙏`;
   let notified = 0;
   for (const t of targets) {
     if (await pushText(t.lineUserId, text)) notified++;
@@ -455,7 +455,7 @@ export async function notifyEventTimeChanged(
   if (owner) {
     await pushText(
       owner,
-      `《${ev.title}》時間已改為 ${formatWhen(ev.startsAt)}，已通知 ${notified} 位報名者${skipped ? `（${skipped} 位無 LINE 身分未通知）` : ""}。`,
+      `《${ev.title}》時間已改為 ${formatEventWhen(ev)}，已通知 ${notified} 位報名者${skipped ? `（${skipped} 位無 LINE 身分未通知）` : ""}。`,
     );
   }
   return { notified, skipped };
@@ -466,7 +466,7 @@ export async function notifyEventCancelled(
   ev: PartyEventWithJoins,
 ): Promise<{ notified: number; skipped: number }> {
   const { targets, skipped } = notifiableJoins(ev);
-  const text = `《${ev.title}》已取消 🙏\n原定 ${formatWhen(ev.startsAt)} 的這團取消了，抱歉！傳「揪團」看看其他還缺人的團。`;
+  const text = `《${ev.title}》已取消 🙏\n原定 ${formatEventWhen(ev)} 的這團取消了，抱歉！傳「揪團」看看其他還缺人的團。`;
   let notified = 0;
   for (const t of targets) {
     if (await pushText(t.lineUserId, text)) notified++;
@@ -517,7 +517,7 @@ export async function partyJoinReply(
       await notifyOwnerOfApplication(ev, result.join);
       return [
         textMessage(
-          `申請已送出 📨\n《${ev.title}》\n🗓 ${formatWhen(ev.startsAt)}\n申請中，等團主確認——確認後我會在這裡通知你 🙏`,
+          `申請已送出 📨\n《${ev.title}》\n🗓 ${formatEventWhen(ev)}\n申請中，等團主確認——確認後我會在這裡通知你 🙏`,
         ),
       ];
     }

@@ -210,7 +210,11 @@ function renderEventPage(
   if (sc?.durationText) specSegs.push(sc.durationText);
   if (sc && (sc.male > 0 || sc.female > 0)) specSegs.push(`${sc.male} 男 ${sc.female} 女`);
   const specText = specSegs.join("・");
-  const whenText = `${fmtD(ev.startsAt)} ${fmtT(ev.startsAt)}`;
+  const whenText = ev.dateText
+    ? ev.timeText
+      ? `${ev.dateText} ${ev.timeText}`
+      : ev.dateText
+    : `${fmtD(ev.startsAt)} ${ev.timeText || fmtT(ev.startsAt)}`;
   const ticketStatus = cancelled ? "已取消" : closed ? "已截止" : full ? "已滿" : `缺 ${ev.spotsLeft} 位`;
   const feeText = ev.fee > 0 ? `${ev.fee.toLocaleString("zh-Hant")} 元` : "免費";
 
@@ -256,7 +260,7 @@ function renderEventPage(
     <div class="hostrow"><span class="hav" aria-hidden="true">${escapeHtml(ev.hostName.slice(0, 1) || "揪")}</span><span class="hname">${escapeHtml(ev.hostName)}</span><span class="hcnt">開過 ${opts.hostCount} 團</span></div>
     <h1>${escapeHtml(ev.title)}</h1>
     <p class="spec">${escapeHtml(specText)}${sc ? `<a class="intro-link" href="/s/${sc.id}">劇本介紹 ›</a>` : ""}</p>
-    <p class="dd2"><b class="md">${escapeHtml(fmtMD(ev.startsAt))}</b><span class="wt">${escapeHtml(fmtWD(ev.startsAt))} ${escapeHtml(fmtT(ev.startsAt))}</span></p>
+    <p class="dd2">${ev.dateText ? `<b class="md" style="font-size:30px">${escapeHtml(ev.dateText)}</b>${ev.timeText ? `<span class="wt">${escapeHtml(ev.timeText)}</span>` : ""}` : `<b class="md">${escapeHtml(fmtMD(ev.startsAt))}</b><span class="wt">${escapeHtml(fmtWD(ev.startsAt))} ${escapeHtml(ev.timeText || fmtT(ev.startsAt))}</span>`}</p>
     ${venue ? `<a class="pl1" href="/store/${venue.id}">${FILTER_ICONS.pin}${escapeHtml(placeText)}<span class="chev">›</span></a>` : `<p class="pl1">${FILTER_ICONS.pin}${escapeHtml(placeText)}</p>`}
     <div class="seatrow">
       <div><span class="needtxt${full ? " full" : ""}">${escapeHtml(need)}</span>${seatsSqHtml(ev.seatsTotal, ev.headcount, ev.spotsLeft)}</div>
@@ -1451,8 +1455,9 @@ function toCard(
     host: ev.hostName,
     hostTag: ev.beginnerOk ? "新手可" : "",
     ts: ev.startsAt,
-    date: fmtD(ev.startsAt),
-    time: fmtT(ev.startsAt),
+    // v26：日期/時間待定 → 卡片直接顯示待定文字，不露錨點日期。
+    date: ev.dateText || fmtD(ev.startsAt),
+    time: ev.timeText || fmtT(ev.startsAt),
     m: ev.needMale,
     f: ev.needFemale,
     a: ev.needAny,
@@ -2451,6 +2456,12 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         <div><label>日期</label><input id="fDate" type="date"></div>
         <div><label>時間</label><input id="fTime" type="time" step="900"></div>
       </div>
+      <div class="checks">
+        <label class="chk"><input type="checkbox" id="fDateTbd">日期待定</label>
+        <label class="chk"><input type="checkbox" id="fTimeTbd">時間待定</label>
+      </div>
+      <div id="dateTextBox" class="hidden"><label>日期文字（會照這段顯示，例：六月假日晚上）</label><input id="fDateText" maxlength="30" placeholder="例：六月假日晚上"></div>
+      <div id="timeTextBox" class="hidden"><label>時間文字（例：晚上七點左右）</label><input id="fTimeText" maxlength="30" placeholder="例：晚上七點左右"></div>
       <label>地點</label>
       <button type="button" id="fVenueBtn" class="venue-btn">選擇場地</button>
       <div id="venueList" class="venue-list hidden"></div>
@@ -2870,9 +2881,13 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     $("pvTitle").textContent = title ? "《" + title + "》" : (curKind() === "escape" ? "選一款主題" : "選一本劇本");
     $("pvSub").textContent = genreText || "人數・類型";
     var whenText = "日期";
-    if ($("fDate").value || $("fTime").value) {
+    if ($("fDateTbd").checked) {
+      whenText = $("fDateText").value.trim() || "日期待定";
+      if (!$("fTimeTbd").checked && $("fTime").value) whenText += " " + $("fTime").value;
+      if ($("fTimeTbd").checked) whenText += " " + ($("fTimeText").value.trim() || "時間待定");
+    } else if ($("fDate").value || $("fTime").value || $("fTimeTbd").checked) {
       var dp = $("fDate").value ? $("fDate").value.split("-") : [];
-      whenText = (dp.length === 3 ? Number(dp[1]) + "/" + Number(dp[2]) : "日期") + " " + ($("fTime").value || "時間");
+      whenText = (dp.length === 3 ? Number(dp[1]) + "/" + Number(dp[2]) : "日期") + " " + ($("fTimeTbd").checked ? ($("fTimeText").value.trim() || "時間待定") : ($("fTime").value || "時間"));
     }
     $("pvWhen").textContent = whenText;
     $("pvPlace").textContent = currentVenue() || "地點";
@@ -2881,8 +2896,10 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     var missing = [];
     if (!title) missing.push(kindNoun());
     if (selCity === null) missing.push("地區");
-    if (!$("fDate").value) missing.push("日期");
-    if (!$("fTime").value) missing.push("時間");
+    if ($("fDateTbd").checked) { if (!$("fDateText").value.trim()) missing.push("日期文字"); }
+    else if (!$("fDate").value) missing.push("日期");
+    if (!$("fDateTbd").checked && !$("fTimeTbd").checked && !$("fTime").value) missing.push("時間");
+    if ($("fTimeTbd").checked && !$("fTimeText").value.trim()) missing.push("時間文字");
     if (!currentVenue()) missing.push("地點");
     if (needSum() <= 0) missing.push("缺幾位");
     $("dockMissing").textContent = missing.length ? "還差：" + missing.join("、") : "都填好了，可以開團";
@@ -2921,9 +2938,19 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     });
     $("sSearch").addEventListener("input", renderGrid);
     $("fTitle").addEventListener("input", refresh);
-    ["fDate", "fTime", "fCap", "fVenue"].forEach(function (id) {
+    ["fDate", "fTime", "fCap", "fVenue", "fDateText", "fTimeText"].forEach(function (id) {
       $(id).addEventListener("input", refresh);
       $(id).addEventListener("change", refresh);
+    });
+    $("fDateTbd").addEventListener("change", function () {
+      $("dateTextBox").classList.toggle("hidden", !this.checked);
+      $("fDate").disabled = this.checked;
+      refresh();
+    });
+    $("fTimeTbd").addEventListener("change", function () {
+      $("timeTextBox").classList.toggle("hidden", !this.checked);
+      $("fTime").disabled = this.checked;
+      refresh();
     });
     $("fCross").addEventListener("change", refresh);
     document.querySelectorAll(".stepper").forEach(function (row) {
@@ -2966,10 +2993,16 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     refresh();
   }
   $("createBtn").addEventListener("click", function () {
-    var when = ($("fDate").value && $("fTime").value) ? new Date($("fDate").value + "T" + $("fTime").value).getTime() : 0;
+    var dateTbd = $("fDateTbd").checked;
+    var timeTbd = $("fTimeTbd").checked;
+    // 時間待定但有日期：startsAt 用當天 19:00 當錨點（顯示走 timeText）。
+    var when = 0;
+    if (!dateTbd && $("fDate").value) {
+      when = new Date($("fDate").value + "T" + (timeTbd ? "19:00" : ($("fTime").value || "19:00"))).getTime();
+    }
     var total = Number($("fCap").value || 0);
     var sum = needSum();
-    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: $("fSubsidy").value, groupUrl: $("fGroupUrl").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : "" };
+    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, dateText: dateTbd ? $("fDateText").value.trim() : "", timeText: timeTbd ? $("fTimeText").value.trim() : "", city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: $("fSubsidy").value, groupUrl: $("fGroupUrl").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : "" };
     fetch("/api/party-admin/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
       .then(function (res) {
@@ -3032,7 +3065,9 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         var names = accNames.length ? accNames.join("、") : "（還沒有人）";
         if (ev.pendingCount) names += "（另有 " + ev.pendingCount + " 人申請中）";
         var when = new Date(ev.startsAt);
-        var whenStr = (when.getMonth() + 1) + "/" + when.getDate() + " " + String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0");
+        var whenStr = ev.dateText
+          ? ev.dateText + (ev.timeText ? " " + ev.timeText : "")
+          : (when.getMonth() + 1) + "/" + when.getDate() + " " + (ev.timeText || (String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0")));
         var typeLabel = ev.type === "escape" ? "密室逃脫" : "劇本殺";
         var place = [ev.city, ev.venue].filter(Boolean).join("・");
         var headcount = typeof ev.headcount === "number" ? ev.headcount : (ev.seatsTaken || 0) + ev.joins.length;
@@ -3159,7 +3194,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         archived.forEach(function (ev) {
           var card = document.createElement("div"); card.className = "card";
           var when = new Date(ev.startsAt);
-          var whenStr = (when.getMonth() + 1) + "/" + when.getDate() + " " + String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0");
+          var whenStr = ev.dateText ? ev.dateText : (when.getMonth() + 1) + "/" + when.getDate() + " " + String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0");
           var typeLabel = ev.type === "escape" ? "密室逃脫" : "劇本殺";
           var place = [ev.city, ev.venue].filter(Boolean).join("・");
           var accNames = (ev.joins || []).filter(function (j) { return j.status === "accepted" && !j.isTest; }).map(function (j) { return j.displayName; });

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { formatNeed, formatWhen, type PartyEventWithJoins } from "./party";
+import { formatEventWhen, formatNeed, type PartyEventWithJoins } from "./party";
 
 // ════════════════════════════════════════════════════════════════════════
 // 揪團 OG 海報圖（1200×630 PNG）
@@ -128,7 +128,7 @@ export function buildOgSvg(ev: PartyEventWithJoins): string {
           : `缺 ${ev.spotsLeft} 人`;
   const stateFill = ev.status === "open" && ev.spotsLeft > 0 ? "#f5b942" : "#9aa7b1";
 
-  const meta = `${formatWhen(ev.startsAt)}・${ev.city ? `${ev.city} ` : ""}${ev.venue}`;
+  const meta = `${formatEventWhen(ev)}・${ev.city ? `${ev.city} ` : ""}${ev.venue}`;
   const head =
     typeof ev.headcount === "number" ? ev.headcount : (ev.seatsTaken ?? 0) + ev.joins.length;
   const total = typeof ev.seatsTotal === "number" ? ev.seatsTotal : ev.capacity;
