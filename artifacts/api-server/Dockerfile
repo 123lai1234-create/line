@@ -38,6 +38,13 @@ COPY artifacts/api-server/ artifacts/api-server/
 # Build only the api-server (esbuild bundles workspace deps inline).
 RUN pnpm --filter @workspace/api-server run build
 
+# Produce a self-contained prod-only deploy tree. Its pnpm symlinks resolve
+# inside the tree at any depth — the old runtime stage copied two
+# node_modules trees of different depths into /app/node_modules, which broke
+# @resvg/resvg-js' relative symlink (../../.. from the package dir) and the
+# service died at startup with ERR_MODULE_NOT_FOUND (2026-12-31, 10 deploys).
+RUN pnpm --filter @workspace/api-server deploy --prod --legacy /prod-deploy
+
 # -----------------------------------------------------------------------------
 # Runtime: only the bundled dist + pino-pretty worker (kept in node_modules)
 # -----------------------------------------------------------------------------
@@ -52,20 +59,23 @@ ENV NODE_ENV=production \
 RUN groupadd --system --gid 1001 nodejs && \
     useradd --system --uid 1001 --gid nodejs --shell /bin/false app
 
-# Copy the bundled server (self-contained; workspace deps are inlined by esbuild).
-COPY --from=build --chown=app:nodejs /repo/artifacts/api-server/dist ./dist
+# Copy the bundled server from the deploy tree (one consistent tree for
+# dist + node_modules; workspace deps are inlined by esbuild, runtime
+# externals like @resvg/resvg-js resolve from the deploy node_modules).
+COPY --from=build --chown=app:nodejs /prod-deploy/dist ./dist
 # ⚠️ data/ 一定要跟著進 runtime image。
 #    POST /api/admin/rich-menu 會讀 data/rich-menu.jpg 上傳到 LINE。
 #    esbuild 把整個 bundle 成單一 dist/index.mjs,所以執行期會從
 #    `/app/dist/../data/rich-menu.jpg` = `/app/data/rich-menu.jpg` 找。
 #    少了這行 → rich menu 上傳必定 ENOENT → 500。
-COPY --from=build --chown=app:nodejs /repo/artifacts/api-server/data ./data
+COPY --from=build --chown=app:nodejs /prod-deploy/data ./data
 # 管理面板產物（預先 build、隨原始碼進版控）：app.ts 會從 /app/admin-public
 # 托管（同源，面板用相對路徑打 API）。
-COPY --from=build --chown=app:nodejs /repo/artifacts/api-server/admin-public ./admin-public
-# Keep pino-pretty so the pino worker thread can spawn it at runtime.
-COPY --from=build --chown=app:nodejs /repo/artifacts/api-server/node_modules ./node_modules
-COPY --from=build --chown=app:nodejs /repo/node_modules ./node_modules
+COPY --from=build --chown=app:nodejs /prod-deploy/admin-public ./admin-public
+# Prod-only node_modules from the deploy tree (self-contained symlinks).
+# pino-pretty is a devDependency and logger.ts only uses its transport when
+# NODE_ENV != production, so it is intentionally absent here.
+COPY --from=build --chown=app:nodejs /prod-deploy/node_modules ./node_modules
 
 USER app
 
