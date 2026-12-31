@@ -340,3 +340,24 @@ test("/g 頁 密室:組得出卡、規格是「人」不是「人本」", async 
   assert.ok(html.includes('"5 人"'), "密室規格應為 5 人");
   assert.ok(!html.includes("5 人本"), "密室不應出現人本");
 });
+
+// ── v35：非 LIFF 環境「LINE 群組」改開 LINE 官方分享網址 ──────
+// 站主在一般瀏覽器按「LINE 群組」只複製到連結、沒有分享動作，
+// 以為按了沒反應。改：非 LIFF 走 line.me/R/msg/text/（有裝 LINE
+// 跳選擇分享對象畫面），開不起來才退回複製；LIFF 內流程不動。
+test("/g 頁 v35:shLine 非 LIFF 改開 line.me 分享網址、LIFF 流程不變", async () => {
+  const ev = await makeEvent();
+  const res = await realFetch(`${base}/g/${ev.code}`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.ok(html.includes("openLineShare"), "非 LIFF 分支應走 openLineShare");
+  assert.ok(html.includes("https://line.me/R/msg/text/?"), "應含 LINE 官方分享網址");
+  assert.ok(html.includes("encodeURIComponent(shareText"), "分享網址應帶分享文字＋單團網址");
+  assert.ok(html.includes("開啟 LINE 分享"), "應有 toast 講清正在開啟 LINE 分享");
+  // LIFF 內原流程保持：isInClient 才走 shareTargetPicker 送 Flex
+  assert.match(html, /liff\.isInClient\(\)/);
+  assert.match(html, /shareTargetPicker/);
+  assert.ok(html.includes("TK.flex"), "LIFF 仍送 TK.flex");
+  // 分享網址開不起來時的複製退路還在
+  assert.ok(html.includes("已複製連結（在 LINE App 內開啟可直接分享票券）"), "複製退路應保留");
+});

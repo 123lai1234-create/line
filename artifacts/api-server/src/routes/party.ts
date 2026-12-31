@@ -440,10 +440,23 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   var shLine = document.getElementById("shLine");
   if (shLine) shLine.addEventListener("click", function () {
     // v27：LINE 群組——LIFF shareTargetPicker 改送 Flex 票根卡；
-    // Flex 送失敗退回 v26 票券圖訊息、再失敗退回複製網址；
-    // 非 LIFF 環境直接複製網址。
+    // Flex 送失敗退回 v26 票券圖訊息、再失敗退回複製網址。
+    // v35：非 LIFF 環境（一般瀏覽器）改開 LINE 官方分享網址
+    // line.me/R/msg/text/——手機有裝 LINE 會跳選擇分享對象畫面；
+    // 這條也開不起來才退回複製網址。舊版非 LIFF 直接複製連結，
+    // 使用者以為按了沒反應（站主 2026-12-31 實測回報）。
     var fallback = function () {
       copyText(TK.url, "已複製連結（在 LINE App 內開啟可直接分享票券）");
+    };
+    var openLineShare = function () {
+      var shareUrl = "https://line.me/R/msg/text/?" + encodeURIComponent(shareText + "\\n" + TK.url);
+      toast("開啟 LINE 分享…");
+      try {
+        var w = window.open(shareUrl, "_blank");
+        if (!w) location.href = shareUrl;
+      } catch (e) {
+        try { location.href = shareUrl; } catch (e2) { fallback(); }
+      }
     };
     var imgMsg = [{ type: "image", originalContentUrl: TK.ticket, previewImageUrl: TK.ticket }];
     try {
@@ -455,7 +468,7 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
         } else {
           liff.shareTargetPicker(imgMsg).catch(fallback);
         }
-      } else fallback();
+      } else openLineShare();
     } catch (e) { fallback(); }
   });
   var shOther = document.getElementById("shOther");
