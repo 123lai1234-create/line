@@ -23,8 +23,14 @@ import { TW_STOCK_CATALOG } from "./stock";
 //
 // 對帳完成推播:當日 live 對帳全數結算後,push 一則結果給站主本人
 // (OWNER_LINE_USER_ID,比照 party-bot / cwa 的 owner 推播慣例),一天
-// 最多一則——已推紀錄落 DB(stock_predict_notify_log),重啟/補跑不
-// 重複推;當日無預測或對帳未完成不推,推播失敗只記 log 不擋對帳。
+// 最多一則。去重採 claim-first fail-closed:先對 DB 的
+// stock_predict_notify_log 以日期唯一鍵 INSERT 搶 claim,搶到才准
+// 發送;衝突/DB 不可用一律不發(寧可漏發,不可重發)。claim 一落地
+// 就不回滾——發送失敗也只記 log、當日不再重試。當日無預測或對帳
+// 未完成不推(不 claim,免得把未結算的日期占掉造成漏發)。
+// (2026-12-31 v2:舊版 check→send→mark 三段都 fail-open,DB 失敗
+// 就退回重啟即失的 in-memory,多次重啟+Neon 不穩造成同日三連發,
+// 故改 claim-first。)
 //
 // 儲存比照 mt5-alerts.ts:DB 優先(CREATE TABLE IF NOT EXISTS,不走
 // migration),不可用退回 in-memory(測試環境無 DATABASE_URL 時)。
@@ -285,6 +291,12 @@ function loadDbModule(): Promise<DbModule | null> {
   return dbModulePromise;
 }
 
+/** 測試專用:注入假 DB module(比照 party 的 __setPartyDbModuleForTest;正式流程不要呼叫)。 */
+export function __setStockPredictDbModuleForTest(mod: DbModule | null): void {
+  dbModulePromise = Promise.resolve(mod);
+  ensurePromise = null;
+}
+
 let ensurePromise: Promise<void> | null = null;
 async function ensureTable(db: Db): Promise<void> {
   if (!ensurePromise) {
@@ -343,32 +355,41 @@ async function withDb<T>(op: string, fn: (db: Db) => Promise<T>): Promise<T | un
 const memoryRows = new Map<string, PredictionRow>();
 const memKey = (kind: PredictKind, date: string, code: string) => `${kind}|${date}|${code}`;
 
-/** 對帳推播已推紀錄的 in-memory 備援(DB 可用時以 DB 為準)。 */
+/** 對帳推播 claim 的 in-memory 備援(僅 DB module 完全不存在的純 memory 模式用)。 */
 const memoryNotified = new Set<string>();
 
-async function hasReconcileNotified(date: string): Promise<boolean> {
-  const fromDb = await withDb("notify_check", async (db) => {
-    const out = await db.execute(
-      sql`SELECT trade_date FROM stock_predict_notify_log WHERE trade_date = ${date}`,
-    );
-    const rows = (out as unknown as { rows?: unknown[] }).rows ?? [];
-    return rows.length > 0;
-  });
-  if (fromDb !== undefined) return fromDb;
-  return memoryNotified.has(date);
-}
+type NotifyClaim = "claimed" | "already" | "unavailable";
 
-async function markReconcileNotified(date: string): Promise<void> {
-  const fromDb = await withDb("notify_mark", async (db) => {
-    await db.execute(
+/**
+ * 對帳推播去重 claim(fail-closed):先以日期唯一鍵 INSERT 去重紀錄,
+ * 插入成功(=第一次)才回 "claimed" 准許發送;衝突回 "already";
+ * DB 不可用/寫入失敗回 "unavailable" 並記 log——兩者都不准發送。
+ * 絕不退回 in-memory 判斷有沒有推過:舊版就是 check/mark 在 DB 失敗
+ * 時各自 fallback 到重啟即失的 memory,才會同日重複推播。
+ * 只有 DB module 根本不存在(無 DB 的降級/測試模式)才用 in-memory
+ * claim(同步 check-and-add,單 process 內原子)。
+ */
+async function claimReconcileNotify(date: string): Promise<NotifyClaim> {
+  const mod = await loadDbModule();
+  if (!mod) {
+    if (memoryNotified.has(date)) return "already";
+    memoryNotified.add(date);
+    return "claimed";
+  }
+  try {
+    await ensureTable(mod.db);
+    const out = await mod.db.execute(
       sql`INSERT INTO stock_predict_notify_log (trade_date, notified_at)
           VALUES (${date}, ${Date.now()})
-          ON CONFLICT (trade_date) DO NOTHING`,
+          ON CONFLICT (trade_date) DO NOTHING
+          RETURNING trade_date`,
     );
-    return true;
-  });
-  if (fromDb !== undefined) return;
-  memoryNotified.add(date);
+    const rows = (out as unknown as { rows?: unknown[] }).rows ?? [];
+    return rows.length > 0 ? "claimed" : "already";
+  } catch (err) {
+    predLog({ event: "reconcile_notify_claim_failed", date, err: String(err) });
+    return "unavailable";
+  }
 }
 
 function rowFromDb(r: Record<string, unknown>): PredictionRow {
@@ -545,9 +566,12 @@ export function buildReconcileNotifyText(date: string, todayRows: PredictionRow[
 
 /**
  * 當日 live 對帳全數結算(無 pending、至少一檔 reconciled)且尚未推過時,
- * push 一則對帳結果給站主本人並落已推紀錄。回 true 表示這次有推。
+ * push 一則對帳結果給站主本人。回 true 表示這次有推。
+ * 順序是 fail-closed 的 claim-first:先確認結算完成(未結算不 claim,
+ * 免得占掉日期造成日後漏發),再 claimReconcileNotify 搶去重紀錄,
+ * 搶到才組文案發送;已 claim 過(重啟/補跑)直接跳過、不重算不重發。
+ * claim 一旦落地就不回滾:發送失敗只記 log,當日不再重試(寧漏勿重)。
  * 對帳未完成/當日無預測/全 void/已推過/沒設 OWNER_LINE_USER_ID → 不推。
- * 推播失敗只記 log、不落紀錄(排程之後會再試),不影響對帳主流程。
  */
 export async function notifyReconcileResultIfNeeded(date: string): Promise<boolean> {
   const owner = process.env.OWNER_LINE_USER_ID;
@@ -556,7 +580,13 @@ export async function notifyReconcileResultIfNeeded(date: string): Promise<boole
   if (rows.some((r) => r.status === "pending")) return false;
   const settled = rows.filter((r) => r.status === "reconciled");
   if (settled.length === 0) return false;
-  if (await hasReconcileNotified(date)) return false;
+
+  const claim = await claimReconcileNotify(date);
+  if (claim === "already") {
+    predLog({ event: "reconcile_notify_skipped", date, reason: "already_notified" });
+    return false;
+  }
+  if (claim === "unavailable") return false; // claim 內已記 log;DB 不可用不發
 
   const stats = await getLiveStats();
   const text = buildReconcileNotifyText(date, rows, stats.overall);
@@ -573,7 +603,6 @@ export async function notifyReconcileResultIfNeeded(date: string): Promise<boole
     predLog({ event: "reconcile_notify_failed", date, err: "pushMessages returned false" });
     return false;
   }
-  await markReconcileNotified(date);
   predLog({
     event: "reconcile_notified",
     date,
