@@ -4,6 +4,7 @@ import { PARTY_SCRIPT_SEEDS_WEB, PARTY_VENUE_SEEDS_WEB } from "./party-seed-data
 import { PARTY_SCRIPT_ENRICH, PARTY_ESCAPE_ENRICH, PARTY_VENUE_ENRICH } from "./party-enrich-data";
 import { PARTY_PLAYED_META, PARTY_PLAYED_MARKS } from "./party-played-data";
 import { PARTY_SPOT_META, PARTY_SPOT_MARKS } from "./party-spot-data";
+import { PARTY_ESCAPE_TYPE_MARKS } from "./party-escape-types-data";
 
 /** v5 種子形狀（手寫種子與抓取種子共用；抓取種子在 party-seed-data.ts）。 */
 export interface PartyScriptSeed {
@@ -157,6 +158,10 @@ export interface PartyScript {
   played?: PartyPlayedInfo;
   /** v25：站主在劇點玩過的標記（party-spot-data.ts 對名），與 played 分開存、互不覆蓋 */
   spotPlayed?: PartySpotPlayedInfo;
+  /** v48：逃脫吧類型分類（密室逃脫／實境解謎／角色扮演／沉浸劇場／
+   * 活動；party-escape-types-data.ts 對名），只有 escape 主題有，
+   * listScripts 掛上時同步併入 genres 讓類型篩選吃得到。 */
+  escapeType?: string;
   /** v21：角色名清單（範本 /s 有「角色」列）——目錄目前無此資料來源，
    * 有值才顯示、無值不顯示，絕不從簡介文字硬湊。 */
   roles?: string[];
@@ -211,6 +216,15 @@ export interface PartySpotPlayedInfo {
 const SPOT_MARK_BY_KEY = new Map(
   PARTY_SPOT_MARKS.map((m) => [`${m.name}|${m.studio}`, m] as const),
 );
+
+const ESCAPE_TYPE_BY_KEY = new Map(
+  PARTY_ESCAPE_TYPE_MARKS.map((m) => [`${m.name}|${m.studio}`, m.type] as const),
+);
+
+/** v48：查一筆密室主題的逃脫吧類型分類；無資料回 undefined。 */
+export function escapeTypeFor(name: string, studio: string): string | undefined {
+  return ESCAPE_TYPE_BY_KEY.get(`${name}|${studio}`);
+}
 
 /** 查一筆目錄劇本的劇點「玩過」標記；沒玩過回 undefined。 */
 export function spotPlayedInfoFor(name: string, studio: string): PartySpotPlayedInfo | undefined {
@@ -2691,6 +2705,16 @@ export async function listScripts(): Promise<PartyScript[]> {
     if (!s.spotPlayed) {
       const spot = spotPlayedInfoFor(s.name, s.studio);
       if (spot) s.spotPlayed = spot;
+    }
+    // v48：密室主題掛逃脫吧類型分類，並併入 genres（冪等：類型已在
+    // genres 裡就不重複加），讓管理頁／公開目錄的「類型」篩選吃得到。
+    if (s.kind === "escape" && !s.escapeType) {
+      const t = escapeTypeFor(s.name, s.studio);
+      if (t) {
+        s.escapeType = t;
+        const tokens = (s.genres || "").split(/[・、,\/／\s]+/).filter(Boolean);
+        if (!tokens.includes(t)) s.genres = [t, ...tokens].join("・");
+      }
     }
   }
   return all;
