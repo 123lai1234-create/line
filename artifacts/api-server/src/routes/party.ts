@@ -3282,8 +3282,10 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   .tile-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .pv-tile { position: relative; overflow: hidden; }
   .pv-tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-  .venue-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid #232c36; font-size: 14px; }
-  .venue-row button { min-height: 36px; padding: 0 12px; font-size: 13px; flex: none; }
+  /* v41：場地管理列專用 class——先前與選場地清單共用 .venue-row 造成
+     CSS 雙定義互相覆蓋（v18 只修了 JS 側、這條漏網），改名分家。 */
+  .venue-mrow { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid #232c36; font-size: 14px; }
+  .venue-mrow button { min-height: 36px; padding: 0 12px; font-size: 13px; flex: none; }
 </style>
 </head>
 <body>
@@ -3804,7 +3806,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     box.innerHTML = "";
     venuesCache.forEach(function (v) {
       var row = document.createElement("div");
-      row.className = "venue-row";
+      row.className = "venue-mrow";
       var label = document.createElement("span");
       var kindLabel = v.kind === "escape" ? "密室" : v.kind === "both" ? "兩者" : "劇本殺";
       label.textContent = v.name + "（" + v.city + "・" + kindLabel + (v.source ? "・來源：" + v.source : "") + "）";
