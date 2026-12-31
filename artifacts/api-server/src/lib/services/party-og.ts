@@ -59,6 +59,11 @@ function loadFontPath(): string | null {
   return null;
 }
 
+/** 票券圖（party-ticket）共用同一支子集字型，避免各帶一份字型邏輯。 */
+export function subsetFontPath(): string | null {
+  return loadFontPath();
+}
+
 let defaultPng: Buffer | null | undefined;
 export function loadDefaultPng(): Buffer | null {
   if (defaultPng !== undefined) return defaultPng;

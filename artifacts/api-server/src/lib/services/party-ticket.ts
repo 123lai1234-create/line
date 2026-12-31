@@ -2,12 +2,18 @@
 // 比照 v20 票券的視覺語言（深紫底、左封面、右側狀態票根），server 端
 // 用 resvg 渲染 SVG → PNG，供 /g 分享彈窗「存圖片」下載與 LIFF
 // shareTargetPicker 圖片訊息共用（GET /ticket/:code.png）。
-// 字型直接內嵌 NotoSansTC-Bold（server 端渲染、體積不敏感），
-// 找不到字型檔時退回系統字型名稱。
+// 字型：與 OG 海報（party-og）共用 repo 自帶的子集字型
+// （data/fonts/noto-sans-tc-bold.subset.ttf），以 resvg 的 fontFiles
+// 載入、loadSystemFonts:false——環境走到哪都一致。
+// ⚠️ 2026-12-31 根因修正：舊版把字型用 CSS @font-face 內嵌進 SVG，
+// 但 resvg 不解析 @font-face，且指向的 assets/fonts/NotoSansTC-Bold.otf
+// 根本不存在、正式環境（slim image）又沒有任何系統字型 → 文字全部
+// 被 resvg 略過，票券只剩封面圖一張（站主實測「票券沒生出來」）。
 import { Resvg } from "@resvg/resvg-js";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { subsetFontPath } from "./party-og";
+
+/** 與 party-og 的 FONT_FAMILY 相同（子集字型的 family name）。 */
+const TICKET_FONT_FAMILY = "Noto Sans CJK TC";
 
 export interface TicketImageData {
   title: string;
@@ -25,29 +31,6 @@ export interface TicketImageData {
   code: string;
 }
 
-const FONT_CANDIDATES = [
-  join(dirname(fileURLToPath(import.meta.url)), "..", "..", "assets", "fonts", "NotoSansTC-Bold.otf"),
-  "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-  "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
-];
-
-let fontCssCache: string | null | undefined;
-function fontCss(): string {
-  if (fontCssCache !== undefined) return fontCssCache ?? "";
-  for (const p of FONT_CANDIDATES) {
-    try {
-      if (existsSync(p)) {
-        const b64 = readFileSync(p).toString("base64");
-        fontCssCache = `@font-face{font-family:'NotoSansTC';src:url(data:font/otf;base64,${b64}) format('opentype');font-weight:100 900;}`;
-        return fontCssCache;
-      }
-    } catch {
-      /* 下一個候選 */
-    }
-  }
-  fontCssCache = null;
-  return "";
-}
 
 function esc(s: string): string {
   return s
@@ -91,7 +74,7 @@ export function buildTicketSvg(d: TicketImageData, coverDataUri: string): string
     ? `<rect x="330" y="300" width="${36 + d.subsidy.length * 25}" height="42" rx="21" fill="#f5b942"/><text x="348" y="330" font-size="24" font-weight="800" fill="#231d2b">${esc(d.subsidy)}</text>`
     : "";
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-<style>${fontCss()} text{font-family:'NotoSansTC','Noto Sans TC',sans-serif;}</style>
+<style>text{font-family:'${TICKET_FONT_FAMILY}',sans-serif;}</style>
 <rect width="${W}" height="${H}" fill="#241d33"/>
 ${cover}
 <rect x="300" y="0" width="4" height="405" fill="#171221"/>
@@ -112,6 +95,21 @@ ${subsidy}
 export async function renderTicketPng(d: TicketImageData): Promise<Buffer> {
   const coverDataUri = await fetchImageDataUri(d.coverUrl);
   const svg = buildTicketSvg(d, coverDataUri);
-  const resvg = new Resvg(svg, { fitTo: { mode: "width", value: 1080 } });
+  const font = subsetFontPath();
+  const resvg = new Resvg(svg, {
+    fitTo: { mode: "width", value: 1080 },
+    // 子集字型找得到就只吃它（與 party-og 同模式）；萬一字型檔不在
+    // （本機開發缺 data/ 等），退回系統字型，不要整張開天窗。
+    ...(font
+      ? {
+          font: {
+            fontFiles: [font],
+            loadSystemFonts: false,
+            defaultFontFamily: TICKET_FONT_FAMILY,
+            sansSerifFamily: TICKET_FONT_FAMILY,
+          },
+        }
+      : {}),
+  });
   return Buffer.from(resvg.render().asPng());
 }

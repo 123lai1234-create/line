@@ -121,6 +121,20 @@ function baseUrl(req: Request): string {
   return `${proto}://${host}`;
 }
 
+/**
+ * 機器抓取專用網址（票券圖、OG 圖）：LINE 的圖片訊息與各平台爬蟲是從
+ * 站外抓圖，donttalk.pages.dev 全站有登入牆、會 302 到登入頁，圖永遠
+ * 抓不到（2026-12-31 站主實測「票券沒連到 LINE」根因之一）。這類網址
+ * 一律用後端直連網址（慣例同 characters.ts 的 PUBLIC_URL fallback）；
+ * 給人點的頁面網址仍走 baseUrl（公開站網域）。
+ */
+function assetBaseUrl(req: Request): string {
+  void req;
+  const direct = process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL;
+  if (direct) return direct.replace(/\/+$/, "");
+  return "https://line-bot-api-sxhz.onrender.com";
+}
+
 function statusLabel(ev: PartyEventWithJoins): string {
   if (ev.status === "cancelled") return "本團已取消";
   if (ev.status !== "open") return "本團已截止報名";
@@ -152,7 +166,7 @@ function renderEventPage(
   const pageUrl = `${base}/g/${ev.code}`;
   const title = ogTitle(ev);
   const desc = ogDescription(ev);
-  const ogImage = `${base}/og/${ev.code}.png?v=${ev.headcount}`;
+  const ogImage = `${assetBaseUrl(req)}/og/${ev.code}.png?v=${ev.headcount}`;
   const liffId = process.env.PARTY_LIFF_ID ?? "";
   const sc = opts.script;
   const main = ev.type === "escape" ? "密室" : (sc ? (splitGenres(sc.genres)[0] ?? "劇本") : "劇本");
@@ -341,7 +355,7 @@ function renderEventPage(
   <div id="toast" hidden>已複製連結</div>
 </article>
 <script>window.__PARTY__ = { code: ${JSON.stringify(ev.code)}, liffId: ${JSON.stringify(liffId)}, joinable: ${joinable}, waitlistMode: ${waitlistMode}, closed: ${closed}, full: ${full}, eventId: ${JSON.stringify(ev.id)}, isAdmin: ${opts.isAdmin} };</script>
-<script>window.__TICKET__ = { title: ${JSON.stringify(ev.title)}, spec: ${JSON.stringify(specText)}, when: ${JSON.stringify(whenText)}, place: ${JSON.stringify(placeText)}, price: ${JSON.stringify(feeText)}, status: ${JSON.stringify(ticketStatus)}, subsidy: ${JSON.stringify(subsidyBadgeText(ev.subsidy))}, cover: ${JSON.stringify(ev.coverUrl || "")}, full: ${full}, url: ${JSON.stringify(pageUrl)}, ticket: ${JSON.stringify(`${baseUrl(req)}/ticket/${ev.code}.png`)}, text: ${JSON.stringify(shareText)}, flex: ${JSON.stringify(ticketFlex)} };</script>
+<script>window.__TICKET__ = { title: ${JSON.stringify(ev.title)}, spec: ${JSON.stringify(specText)}, when: ${JSON.stringify(whenText)}, place: ${JSON.stringify(placeText)}, price: ${JSON.stringify(feeText)}, status: ${JSON.stringify(ticketStatus)}, subsidy: ${JSON.stringify(subsidyBadgeText(ev.subsidy))}, cover: ${JSON.stringify(ev.coverUrl || "")}, full: ${full}, url: ${JSON.stringify(pageUrl)}, ticket: ${JSON.stringify(`${assetBaseUrl(req)}/ticket/${ev.code}.png`)}, text: ${JSON.stringify(shareText)}, flex: ${JSON.stringify(ticketFlex)} };</script>
 ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>' : ""}
 <script>
 (function () {
@@ -358,6 +372,24 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   function esc(s) {
     return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
+  // 複製退路共用：clipboard API → execCommand 老路 → 都失敗也給提示，
+  // 不再靜默（舊版三處分享鈕都是 clipboard 失敗就吞掉，使用者以為沒反應）。
+  function copyText(text, okMsg) {
+    var fail = function () { toast("自動複製失敗，請長按網址手動複製：" + TK.url); };
+    var legacy = function () {
+      try {
+        var ta = document.createElement("textarea");
+        ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.select();
+        var ok = document.execCommand && document.execCommand("copy");
+        ta.remove();
+        if (ok) toast(okMsg); else fail();
+      } catch (e) { fail(); }
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast(okMsg); }).catch(legacy);
+    } else legacy();
+  }
 
   // ── 分享 sheet ──
   var shareModal = document.getElementById("shareModal");
@@ -373,7 +405,7 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     // Flex 送失敗退回 v26 票券圖訊息、再失敗退回複製網址；
     // 非 LIFF 環境直接複製網址。
     var fallback = function () {
-      if (navigator.clipboard) navigator.clipboard.writeText(TK.url).then(function () { toast("已複製連結（在 LINE App 內開啟可直接分享票券）"); }).catch(function () {});
+      copyText(TK.url, "已複製連結（在 LINE App 內開啟可直接分享票券）");
     };
     var imgMsg = [{ type: "image", originalContentUrl: TK.ticket, previewImageUrl: TK.ticket }];
     try {
@@ -391,11 +423,11 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   var shOther = document.getElementById("shOther");
   if (shOther) shOther.addEventListener("click", function () {
     // v26：其他地方——複製網址＋toast（照錄影，不再走系統分享面板）
-    if (navigator.clipboard) navigator.clipboard.writeText(TK.url).then(function () { toast("連結已複製，去貼到其他地方吧"); }).catch(function () {});
+    copyText(TK.url, "連結已複製，去貼到其他地方吧");
   });
   var shCopy = document.getElementById("shCopy");
   if (shCopy) shCopy.addEventListener("click", function () {
-    if (navigator.clipboard) navigator.clipboard.writeText(shareText + "\\n" + TK.url).then(function () { toast("已複製文字，去貼到群組吧"); }).catch(function () {});
+    copyText(shareText + "\\n" + TK.url, "已複製文字，去貼到群組吧");
   });
 
   // ── 票券卡 canvas（存圖片／存影片共用繪法，本站設計語言） ──
@@ -2659,6 +2691,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       <input id="sSearch" placeholder="打一兩個字找劇本">
       <label>類型</label>
       <select id="genreSel"><option value="">全部類型</option></select>
+      <div class="checks"><label class="chk"><input type="checkbox" id="playedOnly"> 只看玩過（逃脫吧／劇點／手動標記，任一來源）</label></div>
       <div class="grid" id="scriptGrid"></div>
       <div id="customTitleBox" class="hidden">
         <label id="customTitleLabel">自訂劇本名／標題</label><input id="fTitle" placeholder="例：無盡夏的謊言">
@@ -2972,12 +3005,16 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   }
   function renderGrid() {
     var q = $("sSearch").value.trim();
+    var playedOnlyEl = $("playedOnly");
+    var playedOnly = !!(playedOnlyEl && playedOnlyEl.checked);
     var grid = $("scriptGrid");
     grid.innerHTML = "";
     var shown = 0;
     scripts.forEach(function (s) {
       if (selGenre && (s.genres || "").split(/[・、,\/／\s]+/).indexOf(selGenre) < 0) return;
       if (q && s.name.indexOf(q) < 0 && (s.genres || "").indexOf(q) < 0) return;
+      // 只看玩過：與公開頁同一套標記欄位（played=逃脫吧＋手動、spotPlayed=劇點）
+      if (playedOnly && !s.played && !s.spotPlayed) return;
       if (shown >= 120) return; // 目錄可達數百筆，先渲染前 120 格，搜尋縮小範圍
       shown++;
       var tile = document.createElement("div");
@@ -3250,6 +3287,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       $("venueList").classList.toggle("hidden");
     });
     $("sSearch").addEventListener("input", renderGrid);
+    var playedOnlyEl2 = $("playedOnly");
+    if (playedOnlyEl2) playedOnlyEl2.addEventListener("change", renderGrid);
     $("fTitle").addEventListener("input", refresh);
     ["fDate", "fTime", "fCap", "fVenue", "fDateText", "fTimeText"].forEach(function (id) {
       $(id).addEventListener("input", refresh);
