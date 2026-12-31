@@ -541,13 +541,17 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     };
     var imgMsg = [{ type: "image", originalContentUrl: TK.ticket, previewImageUrl: TK.ticket }];
     try {
-      if (window.liff && cfg.liffId && liff.isInClient() && liff.shareTargetPicker) {
+      // v52：picker 要用 isApiAvailable 判斷（函式存在不代表可用）；
+      // picker 失敗改退 line.me 官方文字分享——一樣會跳 LINE 選群組
+      // 畫面，不要直接靜默複製（站主 2027-01-01 回報：按分享選不到
+      // LINE 群組）。複製只留最後手段。
+      if (window.liff && cfg.liffId && liff.isInClient() && liff.isApiAvailable && liff.isApiAvailable("shareTargetPicker")) {
         if (TK.flex) {
           liff.shareTargetPicker([TK.flex]).catch(function () {
-            liff.shareTargetPicker(imgMsg).catch(fallback);
+            liff.shareTargetPicker(imgMsg).catch(function () { openLineShare(); });
           });
         } else {
-          liff.shareTargetPicker(imgMsg).catch(fallback);
+          liff.shareTargetPicker(imgMsg).catch(function () { openLineShare(); });
         }
       } else if (cfg.liffId) openLiffShare();
       else openLineShare();
@@ -3234,6 +3238,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>揪團管理｜不說小幫手</title>
+<script>window.__PARTY_ADMIN__ = { liffId: "${(process.env.PARTY_LIFF_ID ?? "").trim()}" };</script>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: #101418; color: #e8edf1; font-family: "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif; }
@@ -3343,7 +3349,6 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     <p class="msg" id="loginMsg"></p>
   </div>
   <div id="mainBox" class="hidden">
-    <p class="meta" style="margin:0 2px 12px">🧪 想測試申請流程？在任一團按「送測試申請」，你的 LINE 會收到跟真申請一樣的推播卡，點進去就能練審核（測試申請不佔名額，名單上會標「測試」，練完可直接移除）。</p>
     <div class="card">
       <h2 style="margin-top:0">開新團</h2>
       <div class="preview">
@@ -3359,7 +3364,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       </div>
       <label>分類</label>
       <select id="fType"><option value="larp">劇本殺</option><option value="escape">密室逃脫</option></select>
-      <label>地區（選城市；選「不限」也算選好）</label>
+      <label>地區（選城市）</label>
       <select id="citySel"><option value="__none__">選擇地區</option></select>
       <p class="summary-line" id="catalogSummary"></p>
       <label id="scriptLabel">劇本（點一本，或打字搜尋）</label>
@@ -3479,12 +3484,12 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     </div>
     <h2>評論管理（劇本頁）</h2>
     <div class="card">
-      <p class="meta">劇本／密室頁的公開評論（最近 100 筆，新到舊）；不當內容可直接刪除。</p>
+      <p class="meta">最近 100 筆。</p>
       <div id="commentList"><p class="meta">載入中…</p></div>
     </div>
     <h2>留言管理（團頁）</h2>
     <div class="card">
-      <p class="meta">各團頁的公開留言與回覆（最近 100 筆，新到舊）；刪除父留言會連同回覆一併刪除。</p>
+      <p class="meta">最近 100 筆；刪父留言會連同回覆刪除。</p>
       <div id="eventCommentList"><p class="meta">載入中…</p></div>
     </div>
     ${SPOT_UNMATCHED_HTML}
@@ -4295,6 +4300,18 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     if (t) t.textContent = "已選 " + n + " 團（最多 8）";
     if (msg !== undefined && $("shareBarMsg")) $("shareBarMsg").textContent = msg || "";
   }
+  // v52：管理頁 LIFF 只 init 不 login——在 LINE App 內開管理頁時讓
+  // shareTargetPicker 可用；一般瀏覽器 init 不會跳轉，失敗就退回
+  // 複製文字（adminLiffReady=false）。
+  var adminLiffReady = new Promise(function (resolve) {
+    try {
+      var aid = (window.__PARTY_ADMIN__ || {}).liffId;
+      if (!window.liff || !aid) { resolve(false); return; }
+      liff.init({ liffId: aid }).then(function () {
+        resolve(!!(liff.isInClient() && liff.isApiAvailable && liff.isApiAvailable("shareTargetPicker")));
+      }).catch(function () { resolve(false); });
+    } catch (e) { resolve(false); }
+  });
   function shareLineFor(ev) {
     var when = new Date(ev.startsAt);
     var wd = "日一二三四五六"[when.getDay()];
@@ -4320,7 +4337,21 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     });
     var l = $("shareMultiLine"); if (l) l.addEventListener("click", function () {
       var evs = pickedEvents(); if (!evs.length) return;
-      copyTextShared(evs.map(shareLineFor).join("\\n\\n"), "已複製文字——管理頁沒有 LIFF，請貼到 LINE 群組；或在手機開單團頁用「LINE 群組」直接分享票券。");
+      var text = evs.map(shareLineFor).join("\\n\\n");
+      // v52：在 LINE App 內開管理頁時直接叫 shareTargetPicker 跳選
+      // 群組畫面（站主 2027-01-01 回報原本只複製文字、選不到群組）；
+      // 不在 LINE 內才退回複製文字。
+      adminLiffReady.then(function (ok) {
+        if (ok) {
+          liff.shareTargetPicker([{ type: "text", text: text }]).then(function () {
+            showShareBar("已送出分享。");
+          }).catch(function () {
+            copyTextShared(text, "已複製文字——請貼到 LINE 群組。");
+          });
+        } else {
+          copyTextShared(text, "已複製文字——請貼到 LINE 群組；或在 LINE 裡開管理頁，可直接選群組分享。");
+        }
+      });
     });
     var u = $("shareMultiUrls"); if (u) u.addEventListener("click", function () {
       var evs = pickedEvents(); if (!evs.length) return;
