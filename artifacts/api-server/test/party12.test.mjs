@@ -53,7 +53,8 @@ await build({
       'export { default as authRouter } from "./src/routes/auth.ts";\n' +
       'export * as partyService from "./src/lib/services/party.ts";\n' +
       'export * as partyOg from "./src/lib/services/party-og.ts";\n' +
-      'export * as partyUi from "./src/lib/services/party-ui.ts";\n',
+      'export * as partyUi from "./src/lib/services/party-ui.ts";\n' +
+      'export * as partyPaste from "./src/lib/services/party-paste.ts";\n',
     resolveDir: artifactDir,
     loader: "ts",
   },
@@ -364,6 +365,68 @@ test("2 分享彈窗：四路齊備、複製文字照範本格式、票券網址
   const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   assert.equal(m[1], `《龍宴》${d.getMonth() + 1}/${d.getDate()} 週${wd} ${hhmm}・台北-宮月城／招募中（可反串）`);
   assert.ok(html.includes(`/ticket/${ev.code}.png`));
+});
+
+// ── 第 8 項：貼上揪團文 ──────────────────────────────────────
+test("8 解析器：兩團分拆、欄位抽取、解析不到留空不硬猜", () => {
+  const now = Date.parse("2026-12-01T00:00:00+08:00");
+  const text = [
+    "《龍宴》1/16 週六 10:00 地點：台北-宮月城 8人本 缺2女1男 費用 750 元",
+    "《霧島》2/20 19:30 台中 某桌遊店 缺3位 600元",
+  ].join("\n");
+  const drafts = mod.partyPaste.parsePartyPaste(text, now);
+  assert.equal(drafts.length, 2);
+  assert.equal(drafts[0].title, "龍宴");
+  assert.equal(drafts[0].venue, "宮月城");
+  assert.equal(drafts[0].city, "台北");
+  assert.equal(drafts[0].needFemale, 2);
+  assert.equal(drafts[0].needMale, 1);
+  assert.equal(drafts[0].fee, 750);
+  assert.equal(drafts[0].seatsTotal, 8);
+  assert.equal(drafts[0].startsAt, Date.parse("2027-01-16T10:00:00+08:00"));
+  assert.equal(drafts[1].title, "霧島");
+  assert.equal(drafts[1].needAny, 3);
+  assert.equal(drafts[1].fee, 600);
+  assert.equal(drafts[1].startsAt, Date.parse("2027-02-20T19:30:00+08:00"));
+
+  // 不硬猜：男女比不是缺額；沒日期 startsAt 留空
+  const d2 = mod.partyPaste.parsePartyPaste("《某本》4男4女本 有興趣私訊", now);
+  assert.equal(d2.length, 1);
+  assert.equal(d2[0].needFemale, 0);
+  assert.equal(d2[0].needMale, 0);
+  assert.equal(d2[0].startsAt, null);
+  assert.equal(d2[0].fee, null);
+});
+
+test("8 API：paste 解析、batch 逐團建立（部分失敗照實回報）", async () => {
+  const p = await adminJson("/api/party-admin/events/paste", {
+    method: "POST",
+    body: JSON.stringify({ text: "《龍宴》1/16 10:00 地點：台北-宮月城 缺2女 費用 750 元" }),
+  });
+  assert.equal(p.status, 200);
+  assert.equal(p.body.drafts.length, 1);
+  assert.equal(p.body.drafts[0].title, "龍宴");
+
+  const startsAt = Date.now() + 86400000 * 5;
+  const b = await adminJson("/api/party-admin/events/batch", {
+    method: "POST",
+    body: JSON.stringify({
+      events: [
+        { type: "larp", title: "批次甲", startsAt, city: "台北", venue: "宮月城", seatsTotal: 6, needAny: 2, fee: 100, hostName: "不說" },
+        { type: "larp", title: "", startsAt, city: "台北", venue: "宮月城", seatsTotal: 6, needAny: 2, fee: 100, hostName: "不說" },
+      ],
+    }),
+  });
+  assert.equal(b.status, 201);
+  assert.equal(b.body.created, 1);
+  assert.equal(b.body.results[0].ok, true);
+  assert.equal(b.body.results[1].ok, false);
+  assert.ok(b.body.results[1].error);
+
+  const admin = await realFetch(`${base}/party-admin`, { headers: { cookie } });
+  const adminHtml = await admin.text();
+  assert.match(adminHtml, /pasteToggle/);
+  assert.match(adminHtml, /pasteCreate/);
 });
 
 // ── 第 10 項：取消歸檔 ────────────────────────────────────────

@@ -2425,6 +2425,11 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   .pv-line { font-size: 14px; color: #9aa7b1; display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; }
   .pv-need { color: #f5b942; font-weight: 700; flex: none; }
   .pv-badge { display: inline-block; background: #f5b942; color: #101418; font-size: 12.5px; font-weight: 800; padding: 2px 9px; border-radius: 999px; }
+  .pastebox { margin-top: 14px; border-top: 1px dashed #2c313a; padding-top: 12px; }
+  .draft { border: 1px solid #2c313a; border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
+  .draft .d-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .draft .d-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
+  .draft label { margin-top: 4px; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 6px; }
   /* v19：目錄卡片牆（劇本 700+／密室 500+）包進有界捲動容器，搜尋框在
      容器外常駐；表單本體不再被整份目錄攤平撐長。 */
@@ -2583,6 +2588,17 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       <div class="dock">
         <span class="dock-missing" id="dockMissing">還差：劇本、日期、時間、地點、缺幾位</span>
         <button id="createBtn" disabled>完成</button>
+      </div>
+      <div class="pastebox">
+        <button type="button" class="sub" id="pasteToggle">📋 貼上揪團文一次開好幾團</button>
+        <div id="pastePanel" class="hidden">
+          <label>把揪團文貼在這裡（分類用上方選的；解析不到的欄位留空自己補，逐團可改）</label>
+          <textarea id="pasteText" rows="8" placeholder="例：《龍宴》1/16 週六 10:00 地點：台北-宮月城 缺2女1男 費用 750 元"></textarea>
+          <div style="margin-top:8px"><button type="button" class="sub" id="pasteParse">解析</button> <span class="msg" id="pasteMsg"></span></div>
+          <div id="pasteDrafts"></div>
+          <button type="button" class="hidden" id="pasteCreate" style="margin-top:10px">全部建立</button>
+          <p class="msg" id="pasteResult"></p>
+        </div>
       </div>
     </div>
     <h2>全部的團</h2>
@@ -3141,6 +3157,90 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         $("createMsg").textContent = "已建立！把這條連結貼到 LINE 群組：\\n" + url;
         loadList();
       }).catch(function () { $("createMsg").textContent = "建立失敗：網路不穩。"; });
+    // ── v26：貼上揪團文一次開好幾團 ──
+    var pasteDraftsData = [];
+    function pad2(n) { return String(n).padStart(2, "0"); }
+    $("pasteToggle").addEventListener("click", function () { $("pastePanel").classList.toggle("hidden"); });
+    $("pasteParse").addEventListener("click", function () {
+      var text = $("pasteText").value;
+      if (!text.trim()) { $("pasteMsg").textContent = "先貼上揪團文。"; return; }
+      $("pasteMsg").textContent = "解析中…";
+      fetch("/api/party-admin/events/paste", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: text }) })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (!d.drafts) { $("pasteMsg").textContent = (d && d.error) || "解析失敗"; return; }
+          pasteDraftsData = d.drafts;
+          renderPasteDrafts();
+          $("pasteMsg").textContent = "解析出 " + d.drafts.length + " 團草稿，逐團確認後按「全部建立」。";
+        }).catch(function () { $("pasteMsg").textContent = "解析失敗，請再試一次。"; });
+    });
+    function renderPasteDrafts() {
+      var box = $("pasteDrafts"); box.innerHTML = "";
+      pasteDraftsData.forEach(function (dr, i) {
+        var div = document.createElement("div"); div.className = "draft";
+        var dtVal = "";
+        if (dr.startsAt) { var dt = new Date(dr.startsAt); dtVal = dt.getFullYear() + "-" + pad2(dt.getMonth() + 1) + "-" + pad2(dt.getDate()) + "T" + pad2(dt.getHours()) + ":" + pad2(dt.getMinutes()); }
+        div.innerHTML =
+          "<div class='d-head'><b>草稿 " + (i + 1) + "</b><button type='button' class='danger' data-rm='" + i + "'>移除</button></div>" +
+          "<div class='d-grid'>" +
+          "<div><label>劇名</label><input data-i='" + i + "' data-k='title' value=''></div>" +
+          "<div><label>日期時間（沒選＝用右邊待定文字）</label><input type='datetime-local' data-i='" + i + "' data-k='dt' value='" + dtVal + "'></div>" +
+          "<div><label>日期待定文字</label><input data-i='" + i + "' data-k='dateText' placeholder='例：六月假日'></div>" +
+          "<div><label>地點（店名）</label><input data-i='" + i + "' data-k='venue'></div>" +
+          "<div><label>城市</label><input data-i='" + i + "' data-k='city'></div>" +
+          "<div><label>團人數（0＝自動）</label><input type='number' min='0' max='30' data-i='" + i + "' data-k='seatsTotal'></div>" +
+          "<div><label>缺女</label><input type='number' min='0' max='20' data-i='" + i + "' data-k='needFemale'></div>" +
+          "<div><label>缺男</label><input type='number' min='0' max='20' data-i='" + i + "' data-k='needMale'></div>" +
+          "<div><label>缺不限</label><input type='number' min='0' max='20' data-i='" + i + "' data-k='needAny'></div>" +
+          "<div><label>費用</label><input type='number' min='0' max='100000' data-i='" + i + "' data-k='fee'></div>" +
+          "</div>";
+        box.appendChild(div);
+        div.querySelectorAll("input").forEach(function (inp) {
+          var k = inp.getAttribute("data-k");
+          if (k === "title") inp.value = dr.title || "";
+          else if (k === "dateText") inp.value = dr.dateText || "";
+          else if (k === "venue") inp.value = dr.venue || "";
+          else if (k === "city") inp.value = dr.city || "";
+          else if (k === "seatsTotal") inp.value = dr.seatsTotal || 0;
+          else if (k === "needFemale") inp.value = dr.needFemale || 0;
+          else if (k === "needMale") inp.value = dr.needMale || 0;
+          else if (k === "needAny") inp.value = dr.needAny || 0;
+          else if (k === "fee") inp.value = dr.fee || 0;
+          inp.addEventListener("input", function () {
+            var idx = Number(inp.getAttribute("data-i")); var key = inp.getAttribute("data-k"); var cur = pasteDraftsData[idx]; if (!cur) return;
+            if (key === "dt") cur.startsAt = inp.value ? new Date(inp.value).getTime() : null;
+            else if (key === "title" || key === "dateText" || key === "venue" || key === "city") cur[key] = inp.value;
+            else cur[key] = Math.max(0, Math.floor(Number(inp.value || 0)));
+          });
+        });
+        var rm = div.querySelector("[data-rm]");
+        rm.addEventListener("click", function () { pasteDraftsData.splice(i, 1); renderPasteDrafts(); });
+      });
+      $("pasteCreate").classList.toggle("hidden", pasteDraftsData.length === 0);
+    }
+    $("pasteCreate").addEventListener("click", function () {
+      var events = pasteDraftsData.map(function (dr) {
+        var needSum = (dr.needFemale || 0) + (dr.needMale || 0) + (dr.needAny || 0);
+        return {
+          type: curKind(), title: dr.title, startsAt: dr.startsAt || 0,
+          dateText: dr.startsAt ? "" : (dr.dateText || ""), timeText: dr.startsAt ? "" : (dr.timeText || ""),
+          city: dr.city || "", venue: dr.venue || "",
+          seatsTotal: dr.seatsTotal || (needSum > 0 ? needSum + 3 : 6),
+          needFemale: dr.needFemale || 0, needMale: dr.needMale || 0, needAny: dr.needAny || 0,
+          fee: dr.fee || 0, beginnerOk: false, canCrossdress: false,
+          hostName: $("fHost").value || "不說"
+        };
+      });
+      $("pasteResult").textContent = "建立中…";
+      fetch("/api/party-admin/events/batch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ events: events }) })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (!d.results) { $("pasteResult").textContent = "建立失敗：" + ((d && d.error) || ""); return; }
+          var fails = d.results.filter(function (r) { return !r.ok; });
+          $("pasteResult").textContent = "已建立 " + d.created + " 團。" + (fails.length ? " 失敗：" + fails.map(function (f) { return "《" + (f.title || "?") + "》" + f.error; }).join("；") : "");
+          if (d.created > 0) { pasteDraftsData = pasteDraftsData.filter(function (_, i) { return !d.results[i].ok; }); renderPasteDrafts(); loadList(); }
+        }).catch(function () { $("pasteResult").textContent = "建立失敗：網路不穩。"; });
+    });
   });
   // ── v26：複製成新的一團——全部欄位帶入開團表單，只有日期/時間
   // 重設為未選（待定文字也清掉）。標題走自訂模式帶入（目錄有同名

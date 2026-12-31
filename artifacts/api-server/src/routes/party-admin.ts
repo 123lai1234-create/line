@@ -37,6 +37,7 @@ import {
   notifyOwnerOfApplication,
   notifyWaitlistSpotAvailable,
 } from "../lib/services/party-bot";
+import { parsePartyPaste } from "../lib/services/party-paste";
 
 // ════════════════════════════════════════════════════════════════════════
 // 揪團系統 — 主揪管理 API（掛在 /api 下，全部走既有 admin session）
@@ -146,6 +147,45 @@ router.post("/party-admin/events", requireAuth, async (req, res) => {
   }
   const event = await createEvent(parsed.value);
   res.status(201).json({ event });
+});
+
+// v26：貼上揪團文——解析成多團草稿（不建團），主揪在管理頁逐團
+// 可改再用 batch 一次建立。解析不到的欄位留空、不硬猜。
+router.post("/party-admin/events/paste", requireAuth, async (req, res) => {
+  const text = String((req.body as Record<string, unknown> | undefined)?.text ?? "");
+  if (!text.trim()) {
+    res.status(400).json({ error: "text 必填" });
+    return;
+  }
+  if (text.length > 20000) {
+    res.status(400).json({ error: "text 太長（上限 20000 字）" });
+    return;
+  }
+  res.json({ drafts: parsePartyPaste(text) });
+});
+
+// v26：一次建立多團——逐團驗證，成功的照建、失敗的回報原因（不整批回滾）
+router.post("/party-admin/events/batch", requireAuth, async (req, res) => {
+  const list = (req.body as Record<string, unknown> | undefined)?.events;
+  if (!Array.isArray(list) || list.length === 0) {
+    res.status(400).json({ error: "events 必須是非空陣列" });
+    return;
+  }
+  if (list.length > 20) {
+    res.status(400).json({ error: "一次最多建立 20 團" });
+    return;
+  }
+  const results: Array<{ ok: boolean; code?: string; title?: string; error?: string }> = [];
+  for (const raw of list) {
+    const parsed = validateCreateEvent((raw ?? {}) as Record<string, unknown>);
+    if (!parsed.ok) {
+      results.push({ ok: false, title: String((raw as Record<string, unknown>)?.title ?? ""), error: parsed.error });
+      continue;
+    }
+    const event = await createEvent(parsed.value);
+    results.push({ ok: true, code: event.code, title: event.title });
+  }
+  res.status(201).json({ created: results.filter((r) => r.ok).length, results });
 });
 
 // v6：改時間——更新 startsAt 後 push 通知有 LINE 身分的報名者與站主
