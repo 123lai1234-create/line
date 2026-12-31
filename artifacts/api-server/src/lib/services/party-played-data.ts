@@ -28,7 +28,7 @@ export const PARTY_PLAYED_META = {
 } as const;
 
 /** 逃脫吧類型標籤（四類＋活動） */
-export type PartyPlayedType = "密室逃脫" | "實境解謎" | "沉浸劇場" | "角色扮演" | "活動";
+export type PartyPlayedType = "密室逃脫" | "實境遊戲" | "沉浸式劇場" | "角色扮演";
 
 export interface PartyPlayedRecord {
   title: string;
