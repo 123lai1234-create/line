@@ -137,6 +137,42 @@ function assetBaseUrl(req: Request): string {
   return "https://line-bot-api-sxhz.onrender.com";
 }
 
+/**
+ * SEO 落地頁的公開站台 origin：canonical／og:url／sitemap 一律用公開
+ * 站網域（donttalk.pages.dev），不用後端直連網址——爬蟲與搜尋引擎
+ * 只認公開網域，寫後端網址等於把流量與權重送給 Render 網址。
+ */
+const PUBLIC_SITE_ORIGIN = (
+  process.env.PUBLIC_BASE_URL || "https://donttalk.pages.dev"
+).replace(/\/+$/, "");
+
+/**
+ * 落地頁（/groups/:city、/scripts/:genre、/stores/:city）共用的 SEO
+ * head：canonical + og:url + og:site_name + JSON-LD ItemList。
+ * items 只放頁面實際列出的項目（名稱＋站內路徑），url 組絕對網址。
+ */
+function seoListHead(
+  pagePath: string,
+  items: Array<{ name: string; path: string }>,
+): string {
+  const pageUrl = `${PUBLIC_SITE_ORIGIN}${pagePath}`;
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "ItemList",
+    itemListElement: items.map((it, i) => ({
+      "@type": "ListItem",
+      position: i + 1,
+      name: it.name,
+      url: `${PUBLIC_SITE_ORIGIN}${it.path}`,
+    })),
+  };
+  return `<link rel="canonical" href="${escapeHtml(pageUrl)}">
+<meta property="og:url" content="${escapeHtml(pageUrl)}">
+<meta property="og:site_name" content="不說揪團">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, "\\u003c")}</script>`;
+}
+
 function statusLabel(ev: PartyEventWithJoins): string {
   if (ev.status === "cancelled") return "本團已取消";
   if (ev.status !== "open") return "本團已截止報名";
@@ -1749,6 +1785,41 @@ function linkSeg(title: string, links: Array<[string, string]>): string {
   return `<div class="linkseg"><h3>${escapeHtml(title)}</h3><div class="ln">${links.map(([href, label]) => `<a href="${escapeHtml(href)}">${escapeHtml(label)}</a>`).join("")}</div></div>`;
 }
 
+/**
+ * 揪團公開頁 sitemap（比照 que1go：落地頁與內容頁全收錄）。
+ * 只列「有資料」的城市/類型：城市取 events/scripts/venues 三邊聯集
+ * （與 /party 落地頁入口的口徑一致）、類型取劇本 genres 實際出現值；
+ * /g 只列 open 且未來的團（listPublicEvents 的既有口徑）。
+ * URL 一律公開站網域，ddd 側 robots.txt 的 Sitemap 行指向這支。
+ */
+router.get("/sitemap-party.xml", async (_req, res) => {
+  const [events, scripts, venues] = await Promise.all([
+    listPublicEvents({}),
+    listScripts(),
+    listVenues(),
+  ]);
+  const o = PUBLIC_SITE_ORIGIN;
+  const urls: string[] = [`${o}/party`, `${o}/scripts`, `${o}/stores`];
+  const groupCities = sortCities([...new Set([
+    ...events.map((e) => e.city),
+    ...scripts.map((s) => s.city),
+    ...venues.map((v) => v.city),
+  ].filter(Boolean))]);
+  for (const c of groupCities) urls.push(`${o}/groups/${encodeURIComponent(c)}`);
+  const larpScripts = scripts.filter((s) => s.kind !== "escape");
+  for (const g of allGenres(larpScripts)) urls.push(`${o}/scripts/${encodeURIComponent(g)}`);
+  if (scripts.some((s) => s.kind === "escape")) {
+    urls.push(`${o}/scripts/${encodeURIComponent("密室逃脫")}`);
+  }
+  const storeCities = sortCities([...new Set(venues.map((v) => v.city).filter(Boolean))]);
+  for (const c of storeCities) urls.push(`${o}/stores/${encodeURIComponent(c)}`);
+  for (const v of venues) urls.push(`${o}/store/${encodeURIComponent(v.id)}`);
+  for (const sc of scripts) urls.push(`${o}/s/${encodeURIComponent(sc.id)}`);
+  for (const ev of events) urls.push(`${o}/g/${encodeURIComponent(ev.code)}`);
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `<url><loc>${escapeHtml(u)}</loc></url>`).join("\n")}\n</urlset>`;
+  res.type("application/xml").send(xml);
+});
+
 router.get("/party", async (req, res) => {
   const [events, scripts, venues] = await Promise.all([
     listPublicEvents({}),
@@ -1901,6 +1972,10 @@ router.get("/groups/:city", async (req, res) => {
       ogImage: `${baseUrl(req)}/og/default.png`,
       active: "home",
       loggedIn: isOwnerRequest(req),
+      extraHead: seoListHead(
+        `/groups/${encodeURIComponent(city)}`,
+        events.map((ev) => ({ name: ev.title, path: `/g/${ev.code}` })),
+      ),
       body,
     }),
   );
@@ -2009,6 +2084,10 @@ router.get("/scripts/:genre", async (req, res) => {
       ogImage: `${baseUrl(req)}/og/default.png`,
       active: "scripts",
       loggedIn: isOwnerRequest(req),
+      extraHead: seoListHead(
+        `/scripts/${encodeURIComponent(genre)}`,
+        shown.map((sc) => ({ name: sc.name, path: `/s/${sc.id}` })),
+      ),
       body,
     }),
   );
@@ -2053,10 +2132,18 @@ router.get("/stores/:city", async (req, res) => {
     const open = events.filter((e) => e.venue === v.name && e.spotsLeft > 0).length;
     return storeCardHtml({ id: v.id, name: v.name, city: v.orgType === "private" ? `${v.city}・私團` : v.city, count: atStore.length, open, cover: atStore.find((s) => s.coverUrl)?.coverUrl ?? "", addr: v.address });
   };
+  // 劇本殺與密室分開列（站主規矩：兩類不混排）；kind=both 的店家兩段都列。
+  const kindSection = (label: string, vs: PartyVenue[]) =>
+    vs.length
+      ? `<div class="sh"><h2>${label}</h2></div><ul class="stgrid">${vs.map(cardFor).join("")}</ul>`
+      : "";
+  const storeSections =
+    kindSection("劇本殺店家", cityVenues.filter((v) => v.kind !== "escape")) +
+    kindSection("密室工作室", cityVenues.filter((v) => v.kind !== "larp"));
   const body = `${heroHtml(`${city}劇本・密室店家`, `<b>${cityVenues.length}</b> 間`)}
 <div class="pan"><div class="w">
   <div class="citychips"><a href="/stores">全台</a>${cities.map((c) => `<a href="/stores/${encodeURIComponent(c)}"${c === city ? ' aria-current="page"' : ""}>${escapeHtml(c)}</a>`).join("")}</div>
-  ${cityVenues.length ? `<ul class="stgrid">${cityVenues.map(cardFor).join("")}</ul>` : `<div class="emp"><p class="big">這個縣市尚無店家資料</p></div>`}
+  ${cityVenues.length ? storeSections : `<div class="emp"><p class="big">這個縣市尚無店家資料</p></div>`}
   <p style="margin-top:22px"><a href="/groups/${encodeURIComponent(city)}" style="color:var(--acc);font-weight:700">${escapeHtml(city)}劇本・密室揪團 ›</a></p>
 </div></div>`;
   res.type("html").send(
@@ -2066,6 +2153,10 @@ router.get("/stores/:city", async (req, res) => {
       ogImage: `${baseUrl(req)}/og/default.png`,
       active: "stores",
       loggedIn: isOwnerRequest(req),
+      extraHead: seoListHead(
+        `/stores/${encodeURIComponent(city)}`,
+        cityVenues.map((v) => ({ name: v.name, path: `/store/${v.id}` })),
+      ),
       body,
     }),
   );
