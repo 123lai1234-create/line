@@ -555,6 +555,7 @@ export const UI_CSS3 = `
 .shmb .row5{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
 .shmb .row5 button{border:1px solid var(--line);border-radius:12px;padding:10px 1px;font-weight:700;font-size:13px;text-align:center;background:#fff}
 .shmb .row5 button:disabled{opacity:.55}
+.shmb .row5 #shLine{background:#06C755;border-color:#06C755;color:#fff}
 .who .st.wl{background:#ece7f5;color:#5b4a8a}
 `;
 export const UI_CSS_ALL = UI_CSS + UI_CSS2 + UI_CSS3;

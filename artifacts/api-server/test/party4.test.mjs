@@ -137,8 +137,14 @@ test("抓取種子：手寫對應、來源標記、密室目錄與城市清單",
   const larp = all.body.scripts.find((s) => s.source === "Larpedia");
   assert.match(larp.coverUrl, /^https:\/\//);
   // 密室目錄：台北有主題、彙總數字 > 0
+  // v38：玩過的由 server 端排除——scriptCount 只算未玩過，
+  // 總數 = scriptCount + playedHidden（被隱藏的玩過本數）。
   const esc = await adminJson("/api/party-admin/scripts?kind=escape&city=台北");
-  assert.ok(esc.body.summary.scriptCount > 50, `台北密室主題數 ${esc.body.summary.scriptCount}`);
+  assert.ok(
+    esc.body.summary.scriptCount + (esc.body.summary.playedHidden ?? 0) > 50,
+    `台北密室主題總數 ${esc.body.summary.scriptCount}+${esc.body.summary.playedHidden}`,
+  );
+  assert.ok((esc.body.summary.playedHidden ?? 0) > 0, "台北密室應有玩過的主題被隱藏");
   assert.ok(esc.body.summary.studioCount > 5);
   assert.ok(esc.body.scripts.every((s) => s.kind === "escape"));
   assert.ok(esc.body.scripts.every((s) => s.city === "台北" || s.city === ""));

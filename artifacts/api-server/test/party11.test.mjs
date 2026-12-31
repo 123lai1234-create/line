@@ -4,9 +4,8 @@
 //  - 資料完整性：劇點 160 筆全存、對到目錄 135 個條目掛標、未對應 63 筆。
 //  - 對名查詢：spotPlayedInfoFor 命中（含日期/來源），且與 v19 逃脫吧
 //    played 分開存（逃脫吧標記不被劇點覆蓋、反之亦然）。
-//  - /scripts 小卡出「✓ 玩過（劇點）」標；played=unplayed 把玩過的篩掉、
-//    未玩過的保留；played=1（逃脫吧語意）維持原行為。
-//  - 類型頁也出同一個下拉（含「只看未玩過」）。
+//  - v38：/scripts 與類型頁預設就排除玩過的（server 端、不再有玩過
+//    篩選下拉）；玩過的只在 /played 玩過清單看得到（含劇點標）。
 //  - /party-admin 出「劇點玩過・未對應（63 筆）」區塊與開團磚劇點標程式。
 // DB：刻意不設 DATABASE_URL，走 service 的 in-memory 退路。
 import test, { before, after } from "node:test";
@@ -112,26 +111,27 @@ test("對名查詢：命中劇點標記（來源/日期正確），與逃脫吧�
   assert.ok(spotMarked.every((s) => s.kind === "larp"));
 });
 
-test("/scripts：玩過的本出劇點標、未玩過篩選把它篩掉", async () => {
+test("/scripts：玩過的本預設不出現（server 端排除），/played 才看得到", async () => {
   const hit = await getHtml(`/scripts?q=${encodeURIComponent("松鼠一敗塗地")}`);
-  assert.ok(hit.includes("松鼠一敗塗地"));
-  assert.ok(hit.includes("✓ 玩過（劇點）"));
-  const un = await getHtml(`/scripts?q=${encodeURIComponent("松鼠一敗塗地")}&played=unplayed`);
   // 注意：搜尋框會回填查詢字，故查卡片標題 <b>…</b> 是否消失
-  assert.ok(!un.includes("<b>松鼠一敗塗地</b>"));
-  assert.ok(un.includes("找不到符合的作品"));
-  // 未玩過清單（劇本殺）仍有東西、且不含已玩過的本
-  const list = await getHtml(`/scripts?k=larp&played=unplayed`);
-  assert.ok(list.includes("未玩過的作品"));
+  assert.ok(!hit.includes("<b>松鼠一敗塗地</b>"), "玩過的本不應出現在目錄搜尋結果");
+  assert.ok(hit.includes("找不到符合的作品"));
+  assert.ok(!hit.includes('name="played"'), "目錄頁不應再有玩過篩選下拉");
+  // 目錄清單（劇本殺）不含已玩過的本、且有玩過清單入口
+  const list = await getHtml(`/scripts?k=larp`);
   assert.ok(!list.includes("松鼠一敗塗地"));
+  assert.ok(list.includes('href="/played"'), "目錄頁應有玩過清單入口");
+  // 玩過清單：玩過的本在這裡，帶劇點標
+  const played = await getHtml(`/played`);
+  assert.ok(played.includes("<b>松鼠一敗塗地</b>"), "/played 應列出玩過的本");
+  assert.ok(played.includes("✓ 玩過（劇點）"));
 });
 
-test("類型頁出同一個下拉；管理頁出未對應區塊", async () => {
+test("類型頁同樣排除玩過的；管理頁出未對應區塊、無玩過切換", async () => {
   const genre = await getHtml(`/scripts/${encodeURIComponent("推理")}`);
-  assert.ok(genre.includes("只看未玩過"));
-  const genreUn = await getHtml(`/scripts/${encodeURIComponent("推理")}?played=unplayed`);
-  assert.ok(!genreUn.includes("松鼠一敗塗地"));
+  assert.ok(!genre.includes('name="played"'), "類型頁不應再有玩過篩選下拉");
+  assert.ok(!genre.includes("<b>松鼠一敗塗地</b>"), "類型頁不應出現玩過的本");
   const admin = await getHtml(`/party-admin`);
   assert.ok(admin.includes("劇點玩過・未對應（63 筆）"));
-  assert.ok(admin.includes("玩過（劇點）")); // 開團磚標記程式
+  assert.ok(!admin.includes('id="playedOnly"'), "管理頁不應再有「只看玩過」切換");
 });

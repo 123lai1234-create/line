@@ -10,8 +10,9 @@
 //     LINE 在站外抓圖永遠抓不到；給人點的 url 仍是公開站網域。
 //  3. /g 分享退路：copyText 共用複製（clipboard→execCommand→失敗提示），
 //     不再靜默。
-//  4. /party-admin 目錄有「只看玩過」切換（id=playedOnly）＋renderGrid
-//     用同一套標記欄位（played／spotPlayed）篩選；目錄 API 有回標記。
+//  4. v38：/party-admin 不再有「只看玩過」切換——玩過的由 server 端
+//     （listScriptsCatalog）排除出選本器目錄，彙總帶 playedHidden 計數。
+//  5. v38：/g 分享 sheet 的「LINE 群組」按鈕用 LINE 官方綠 #06C755。
 // DB：刻意不設 DATABASE_URL，走 service 的 in-memory 退路。
 import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -285,21 +286,21 @@ test("/g 頁：票券圖與 OG 圖走後端直連網址，人點的網址維持�
   // 分享退路不再靜默：共用 copyText 且失敗有提示
   assert.ok(html.includes("function copyText("), "/g 應有共用 copyText");
   assert.ok(html.includes("自動複製失敗"), "複製失敗應給提示而不是吞掉");
+  // v38：分享 sheet 的「LINE 群組」按鈕用 LINE 官方綠
+  assert.ok(html.includes("#06C755"), "/g 分享 sheet 應有 LINE 綠 #06C755 樣式");
+  assert.ok(html.includes("#shLine"), "LINE 綠應套在 #shLine 按鈕上");
 });
 
-test("/party-admin：目錄有「只看玩過」切換且用同一套標記欄位篩選", async () => {
+test("/party-admin：沒有「只看玩過」切換，彙總行顯示已隱藏本數", async () => {
   const res = await realFetch(`${base}/party-admin`, { headers: { cookie } });
   assert.equal(res.status, 200);
   const html = await res.text();
-  assert.ok(html.includes('id="playedOnly"'), "管理頁應有 playedOnly 切換");
-  assert.ok(html.includes("只看玩過"), "切換文案應含「只看玩過」");
-  assert.ok(
-    html.includes("playedOnly && !s.played && !s.spotPlayed"),
-    "renderGrid 應以 played／spotPlayed 同一套欄位篩選",
-  );
+  assert.ok(!html.includes('id="playedOnly"'), "管理頁不應再有 playedOnly 切換");
+  assert.ok(!html.includes("只看玩過"), "管理頁不應再有「只看玩過」文案");
+  assert.ok(html.includes("playedHidden"), "彙總行應讀 summary.playedHidden 顯示隱藏本數");
 });
 
-test("/api/party-admin/scripts：目錄資料帶 played／spotPlayed 標記（篩選鈕的資料來源）", async () => {
+test("/api/party-admin/scripts：玩過的本被 server 端排除、playedHidden 計數", async () => {
   // reset 後目錄為空是測試既定語意（見 service 註解），自己建兩筆
   // 對得到靜態標記的劇本：一筆逃脫吧 played、一筆劇點 spotPlayed。
   const mk = async (body) => {
@@ -314,13 +315,17 @@ test("/api/party-admin/scripts：目錄資料帶 played／spotPlayed 標記（�
 
   const esc = await adminJson("/api/party-admin/scripts?kind=escape");
   assert.equal(esc.status, 200);
-  const insane = (esc.body.scripts ?? []).find((s) => s.name === "INSANE");
-  assert.ok(insane, "應找得到剛建的 INSANE");
-  assert.ok(insane.played, "INSANE 應帶逃脫吧 played 標記");
+  assert.ok(
+    !(esc.body.scripts ?? []).some((s) => s.name === "INSANE"),
+    "玩過的 INSANE 不應進選本器目錄",
+  );
+  assert.ok((esc.body.summary?.playedHidden ?? 0) >= 1, "escape 的 playedHidden 應至少 1");
 
   const larp = await adminJson("/api/party-admin/scripts?kind=larp");
   assert.equal(larp.status, 200);
-  const squirrel = (larp.body.scripts ?? []).find((s) => s.name === "松鼠一敗塗地");
-  assert.ok(squirrel, "應找得到剛建的松鼠一敗塗地");
-  assert.ok(squirrel.spotPlayed, "松鼠一敗塗地 應帶劇點 spotPlayed 標記");
+  assert.ok(
+    !(larp.body.scripts ?? []).some((s) => s.name === "松鼠一敗塗地"),
+    "玩過的松鼠一敗塗地 不應進選本器目錄",
+  );
+  assert.ok((larp.body.summary?.playedHidden ?? 0) >= 1, "larp 的 playedHidden 應至少 1");
 });

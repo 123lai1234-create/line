@@ -83,7 +83,7 @@ router.get("/party-admin/scripts", requireAuth, async (req, res) => {
   );
   res.json({
     scripts: catalog.scripts,
-    summary: { studioCount: catalog.studioCount, scriptCount: catalog.scriptCount },
+    summary: { studioCount: catalog.studioCount, scriptCount: catalog.scriptCount, playedHidden: catalog.playedHidden },
     cities: catalog.cities,
   });
 });

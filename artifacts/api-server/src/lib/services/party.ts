@@ -2676,6 +2676,40 @@ export interface ScriptCatalog {
   scriptCount: number;
   /** 該 kind 底下有資料的城市（動態產生，給地區點選用；不含「不限」） */
   cities: string[];
+  /** v38：該 kind 底下被「玩過」排除的本數（選本器彙總行顯示用） */
+  playedHidden: number;
+}
+
+/** v38：「玩過」目錄標記判定（逃脫吧 played ∪ 劇點 spotPlayed）。 */
+export function isScriptPlayed(s: PartyScript): boolean {
+  return Boolean(s.played || s.spotPlayed);
+}
+
+/**
+ * v38：站主個人「玩過」標記（v21 marks，uid = OWNER_LINE_USER_ID）
+ * 命中的 script id 集合。env 未設時回空集合。
+ */
+export function ownerPlayedScriptIds(): Set<string> {
+  const ownerId = (process.env.OWNER_LINE_USER_ID ?? "").trim();
+  const out = new Set<string>();
+  if (!ownerId) return out;
+  for (const [scriptId, list] of memory.marks) {
+    if (list.some((m) => m.lineUserId === ownerId && m.mark === "played")) {
+      out.add(scriptId);
+    }
+  }
+  return out;
+}
+
+/**
+ * v38：「玩過」聯集（逃脫吧 ∪ 劇點 ∪ 站主個人標記）的 script id 集合。
+ * 站主指示（2026-12-31）：玩過的不要渲進目錄／選本器頁面，預設排除；
+ * 要看去 /played 玩過清單。
+ */
+export function playedScriptIds(scripts: PartyScript[]): Set<string> {
+  const out = ownerPlayedScriptIds();
+  for (const s of scripts) if (isScriptPlayed(s)) out.add(s.id);
+  return out;
 }
 
 /**
@@ -2684,10 +2718,15 @@ export interface ScriptCatalog {
  * - city 有給時，列出 city 相同 **或 city 為空（不限地區）** 的劇本
  *   ——不限地區的劇本在每個地區都可玩，彙總數字與列表一致。
  * - cities 只看 kind（不看 city），讓 UI 能列出該分類所有有資料的城市。
+ * - v38：玩過的（playedScriptIds 聯集）一律排除、不進選本器；
+ *   被排除的本數（kind 口徑）回 playedHidden 給彙總行顯示。
  */
 export async function listScriptsCatalog(filter: CatalogFilter = {}): Promise<ScriptCatalog> {
   const all = await listScripts();
-  const byKind = filter.kind ? all.filter((s) => s.kind === filter.kind) : all;
+  const playedIds = playedScriptIds(all);
+  const kindAll = filter.kind ? all.filter((s) => s.kind === filter.kind) : all;
+  const playedHidden = kindAll.filter((s) => playedIds.has(s.id)).length;
+  const byKind = kindAll.filter((s) => !playedIds.has(s.id));
   const cities: string[] = [];
   for (const s of byKind) {
     if (s.city && !cities.includes(s.city)) cities.push(s.city);
@@ -2696,7 +2735,7 @@ export async function listScriptsCatalog(filter: CatalogFilter = {}): Promise<Sc
     ? byKind.filter((s) => s.city === filter.city || s.city === "")
     : byKind;
   const studios = new Set(scripts.map((s) => s.studio).filter(Boolean));
-  return { scripts, studioCount: studios.size, scriptCount: scripts.length, cities };
+  return { scripts, studioCount: studios.size, scriptCount: scripts.length, cities, playedHidden };
 }
 
 // ── v8 劇本專屬頁（對照缺一角 /s 頁） ─────────────────────────
