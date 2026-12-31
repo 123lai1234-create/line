@@ -18,6 +18,7 @@ import {
   listEvents,
   listQuestions,
   listScripts,
+  listScriptMarksByUser,
   listPublicEvents,
   listVenues,
   ogDescription,
@@ -35,6 +36,7 @@ import {
   type PartyEventWithJoins,
   type PartyScript,
   type PartyVenue,
+  type UserScriptMark,
 } from "../lib/services/party";
 import {
   FILTER_ICONS,
@@ -318,7 +320,7 @@ function renderEventPage(
     ${sc?.intro ? `<h2>${ev.type === "escape" ? "主題介紹" : "故事簡介"}</h2><p class="intro-t">${escapeHtml(sc.intro)}</p>` : ""}
     <h2>問主揪</h2>
     <div class="askbox">
-      <textarea id="askText" rows="3" maxlength="500" placeholder="想問主揪的事寫在這裡（只有主揪看得到）" aria-label="問主揪"></textarea>
+      <textarea id="askText" rows="3" maxlength="500" placeholder="想問主揪的事寫在這裡（只有主揪看得到；送出需先用 LINE 登入）" aria-label="問主揪"></textarea>
       <button class="bt pink" id="askBtn" type="button">送出</button>
       <p class="joinmsg" id="askHint"></p>
     </div>
@@ -887,8 +889,11 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
       return;
     }
     if (!profile) {
+      // 未登入：LIFF 可用就直接帶去登入（同申請鈕 v22 的作法），
+      // 不要只丟一行錯誤讓人打完字才發現送不出去。
+      if (liffCanLogin) { try { liff.login(); } catch (e) {} return; }
       askHint.className = "joinmsg err";
-      askHint.textContent = "請先用 LINE 登入（點下方申請按鈕會帶你登入），或改在 LINE 裡開啟此頁。";
+      askHint.textContent = LOGIN_NOTE;
       return;
     }
     askBtn.disabled = true;
@@ -935,7 +940,8 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   function postComment(text, parentId, done) {
     var idn = cmtIdentity();
     if (!idn) {
-      if (cmtHint) { cmtHint.className = "joinmsg err"; cmtHint.textContent = "請先用 LINE 登入（點下方申請按鈕會帶你登入），或改在 LINE 裡開啟此頁。"; }
+      if (liffCanLogin) { try { liff.login(); } catch (e) {} return; }
+      if (cmtHint) { cmtHint.className = "joinmsg err"; cmtHint.textContent = LOGIN_NOTE; }
       return;
     }
     fetch("/g/" + cfg.code + "/comments", {
@@ -1008,16 +1014,46 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   });
   loadComments();
 
+  // ── 問主揪／留言的登入提示（v31）──
+  // 設計依據：問主揪（v20）與留言（v26）身分都走 LIFF profile（主揪要
+  // 知道是誰問的），未登入本來就送不出。舊版要等打完字按送出才跳錯誤，
+  // 而且「沒寫」錯誤在打字後不會自己消失，看起來像打了字還被說沒寫。
+  // 改成：① 身分確定未登入時，欄位旁先常駐說明＋送出鈕直接帶去登入；
+  // ② 一打字就清掉「沒寫」的舊錯誤（未登入時改回登入說明）。
+  var LOGIN_NOTE = "問主揪／留言要用 LINE 登入（主揪要知道是誰問的）。按送出會帶你去登入，或改在 LINE 裡開啟此頁。";
+  var LINE_ONLY_NOTE = "問主揪／留言要在 LINE 裡開啟此頁才能用。";
+  var liffCanLogin = false; // LIFF init 成功但未登入時，按送出可直接 liff.login()
+  var loginNoteText = ""; // 已顯示的登入說明（空字串＝目前身分可用或未定）
+  function showLoginNotes(noteText) {
+    loginNoteText = noteText;
+    if (askHint && !askHint.textContent) { askHint.className = "joinmsg"; askHint.textContent = noteText; }
+    if (cmtHint && !cmtHint.textContent && !cfg.isAdmin) { cmtHint.className = "joinmsg"; cmtHint.textContent = noteText; }
+  }
+  function clearStaleEmptyHint(ta, hint, emptyMsg) {
+    if (!ta || !hint) return;
+    ta.addEventListener("input", function () {
+      if (ta.value.trim() && hint.textContent === emptyMsg) {
+        hint.className = "joinmsg";
+        hint.textContent = (!profile && loginNoteText) ? loginNoteText : "";
+      }
+    });
+  }
+  clearStaleEmptyHint(document.getElementById("askText"), askHint, "請先寫下想問的問題。");
+  clearStaleEmptyHint(document.getElementById("cmtText"), cmtHint, "請先寫下留言內容。");
+
   if (cfg.closed) return;
   if (!cfg.liffId || !btn) {
     if (btn) {
       btn.disabled = true;
       hint.textContent = "申請／候補要在 LINE 裡開啟此連結才能用（主揪尚未完成 LIFF 設定）；在 LINE 看到這頁的人請直接點連結開啟。";
     }
+    showLoginNotes(LINE_ONLY_NOTE);
     return;
   }
   liff.init({ liffId: cfg.liffId }).then(function () {
     if (!liff.isLoggedIn()) {
+      liffCanLogin = true;
+      showLoginNotes(LOGIN_NOTE);
       hint.textContent = "點下方按鈕用 LINE 登入後即可" + (cfg.waitlistMode ? "候補" : "申請") + "。";
       btn.addEventListener("click", function () { liff.login(); });
       // v22：底部列的「我要加入／我要候補」也要先登入（強制登入）。
@@ -1061,6 +1097,7 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
         .catch(function () {});
     });
   }).catch(function () {
+    showLoginNotes(LINE_ONLY_NOTE);
     hint.textContent = "LIFF 初始化失敗，請改在 LINE App 裡開啟此連結。";
   });
   btn.addEventListener("click", function () {
@@ -2102,15 +2139,211 @@ router.get("/store/:id", async (req, res) => {
   );
 });
 
-// ── v16：/me 引導頁（範本 /me 是帳號中心；我方身分在 LIFF/管理頁，
-// 不假造帳號系統：站主導向管理頁，一般使用者導向 LINE 小幫手） ──
-router.get("/me", (req, res) => {
+// ── v31：/me 個人頁（止血版） ────────────────────────────────────────
+// v16 的 /me 只是引導頁（owner 還被 302 去管理頁），站主點頭像進 /me
+// 看不到自己的東西；且 donttalk.pages.dev 那層原本沒代理 /me、直接
+// 404。本版做成真的個人頁，三塊：
+//   1. 我開的團——開團是站主專用，所以只有 owner 有內容（全部團）。
+//   2. 我申請／加入的團——joins 裡 lineUserId 是本人的，附審核狀態。
+//   3. 我的玩過／想玩標記——v21 的 per-user 劇本標記（與逃脫吧目錄
+//      標記是兩套資料，頁面上有註明）。
+// 身分：admin session（站主桌機）→ 伺服器端直接渲染；LIFF 登入 →
+// 前端拿 idToken 打 POST /me/data 驗章（liff-auth）後組字；未登入
+// → LINE 登入引導（不 404、不空白）。缺一角 /me 的版式細節等站主
+// 給截圖再對齊，本版先求資料正確、可用。
+
+const ME_JOIN_LABEL: Record<string, string> = {
+  pending: "申請中",
+  accepted: "已加入",
+  waitlist: "候補中",
+  declined: "已婉拒",
+};
+const ME_EVENT_LABEL: Record<string, string> = {
+  open: "招募中",
+  closed: "已截止",
+  cancelled: "已取消",
+};
+
+interface MeEventSummary {
+  code: string;
+  title: string;
+  type: PartyEventType;
+  when: string;
+  startsAt: number;
+  city: string;
+  venue: string;
+  fee: number;
+  status: string;
+  statusLabel: string;
+  spotsLeft: number;
+  headcount: number;
+  seatsTotal: number;
+  pendingCount: number;
+}
+
+function meEventSummary(ev: PartyEventWithJoins): MeEventSummary {
+  return {
+    code: ev.code,
+    title: ev.title,
+    type: ev.type,
+    when: formatEventWhen(ev),
+    startsAt: ev.startsAt,
+    city: ev.city,
+    venue: ev.venue,
+    fee: ev.fee,
+    status: ev.status,
+    statusLabel: ME_EVENT_LABEL[ev.status] ?? ev.status,
+    spotsLeft: ev.spotsLeft,
+    headcount: ev.headcount,
+    seatsTotal: ev.seatsTotal,
+    pendingCount: ev.pendingCount,
+  };
+}
+
+/** 未來且未取消的排前面（時間近到遠），其餘照時間新到舊。 */
+function sortMeEvents<T extends { startsAt: number; status: string }>(list: T[]): T[] {
+  const now = Date.now();
+  const rank = (e: T): number =>
+    e.status !== "cancelled" && e.startsAt >= now ? 0 : 1;
+  return [...list].sort((a, b) => {
+    const r = rank(a) - rank(b);
+    if (r !== 0) return r;
+    return rank(a) === 0 ? a.startsAt - b.startsAt : b.startsAt - a.startsAt;
+  });
+}
+
+interface MeData {
+  isOwner: boolean;
+  hosted: MeEventSummary[];
+  joined: Array<MeEventSummary & { myStatus: string; myStatusLabel: string }>;
+  marksPlayed: UserScriptMark[];
+  marksWant: UserScriptMark[];
+}
+
+async function buildMeData(uid: string, sessionOwner: boolean): Promise<MeData> {
+  const ownerId = (process.env.OWNER_LINE_USER_ID ?? "").trim();
+  const isOwner = sessionOwner || Boolean(uid && ownerId && uid === ownerId);
+  const events = await listEvents();
+  const hosted = isOwner ? sortMeEvents(events.map(meEventSummary)) : [];
+  const joined: MeData["joined"] = [];
+  if (uid) {
+    for (const ev of events) {
+      const mine = ev.joins.find((j) => j.lineUserId === uid);
+      if (mine) {
+        joined.push({
+          ...meEventSummary(ev),
+          myStatus: mine.status,
+          myStatusLabel: ME_JOIN_LABEL[mine.status] ?? mine.status,
+        });
+      }
+    }
+  }
+  const marks = await listScriptMarksByUser(uid);
+  return {
+    isOwner,
+    hosted,
+    joined: sortMeEvents(joined),
+    marksPlayed: marks.filter((m) => m.mark === "played"),
+    marksWant: marks.filter((m) => m.mark === "want"),
+  };
+}
+
+function meRowHtml(href: string, title: string, sub: string, chip: string): string {
+  return `<a class="merow" href="${escapeHtml(href)}"><span class="met"><b>${escapeHtml(title)}</b><small>${escapeHtml(sub)}</small></span>${chip ? `<span class="mechip">${escapeHtml(chip)}</span>` : ""}</a>`;
+}
+
+const ME_STYLE = `<style>
+.mehello{font-size:19px;font-weight:900;margin:6px 0 12px}
+.merow{display:flex;align-items:center;gap:12px;padding:13px 4px;border-bottom:1px solid #e8edf1;text-decoration:none;color:inherit}
+.merow .met{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.merow .met b{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.merow .met small{color:var(--sub);font-size:13px}
+.mechip{flex:none;font-size:12px;font-weight:800;padding:4px 10px;border-radius:99px;background:var(--dark);color:#fff}
+.meempty{color:var(--sub);padding:14px 4px 20px;margin:0}
+.menote{color:var(--sub);font-size:14px;line-height:1.7}
+.menote a{color:var(--acc);font-weight:700}
+.mesub{font-size:15px;font-weight:900;margin:20px 0 2px}
+</style>`;
+
+router.get("/me", async (req, res) => {
+  const liffId = (process.env.PARTY_LIFF_ID ?? "").trim();
+
+  // 站主桌機（admin session）：伺服器端直接渲染三塊，不必經 LIFF。
   if (isOwnerRequest(req)) {
-    res.redirect(302, "/party-admin");
+    const ownerId = (process.env.OWNER_LINE_USER_ID ?? "").trim();
+    const [data, events, scripts, venues] = await Promise.all([
+      buildMeData(ownerId, true),
+      listEvents(),
+      listScripts(),
+      listVenues(),
+    ]);
+    const scriptByName = new Map(scripts.map((s) => [s.name, s]));
+    const venuesByName = new Map(venues.map((v) => [v.name, v]));
+    const byCode = new Map(events.map((e) => [e.code, e]));
+    const hostedCards = data.hosted
+      .map((s) => byCode.get(s.code))
+      .filter((e): e is PartyEventWithJoins => Boolean(e))
+      .map((ev) => eventCardHtml(toCard(ev, scriptByName, venuesByName)))
+      .join("");
+    const pendingTotal = data.hosted.reduce((n, s) => n + s.pendingCount, 0);
+    const joinedHtml = data.joined.length
+      ? data.joined
+          .map((s) =>
+            meRowHtml(
+              `/g/${s.code}`,
+              s.title,
+              `${s.when}${s.venue ? `・${s.venue}` : ""}`,
+              s.myStatusLabel,
+            ),
+          )
+          .join("")
+      : `<p class="meempty">你沒有申請加入的團——你開的團在上面那區。</p>`;
+    const markRows = (list: UserScriptMark[]): string =>
+      list
+        .map((m) =>
+          meRowHtml(
+            `/s/${m.scriptId}`,
+            m.scriptName,
+            m.kind === "escape" ? "密室" : "劇本殺",
+            m.mark === "played" ? "玩過" : "想玩",
+          ),
+        )
+        .join("");
+    const marksHtml =
+      data.marksPlayed.length || data.marksWant.length
+        ? `${data.marksPlayed.length ? `<p class="mesub">玩過</p>${markRows(data.marksPlayed)}` : ""}${data.marksWant.length ? `<p class="mesub">想玩</p>${markRows(data.marksWant)}` : ""}`
+        : `<p class="meempty">還沒有標記。在劇本頁按「+想玩／✓玩過」就會出現在這裡。</p>`;
+    const body = `${heroHtml("我的", "")}
+<div class="pan"><div class="w">
+  <p class="mehello">站主，你好</p>
+  <div class="row">
+    <a class="bt pink" href="/party-admin">前往開團管理</a>
+    <a class="bt line" href="/party/host">我要開團</a>
+  </div>
+  <div class="sh"><h2>我開的團</h2><a href="/party-admin">開團管理 ›</a></div>
+  ${pendingTotal ? `<p class="menote">有 <b>${pendingTotal}</b> 筆申請待審核，<a href="/party-admin">去管理頁審核 ›</a></p>` : ""}
+  ${hostedCards ? `<ul class="grid">${hostedCards}</ul>` : `<p class="meempty">你還沒開過團。</p>`}
+  <div class="sh"><h2>我申請／加入的團</h2></div>
+  ${joinedHtml}
+  <div class="sh"><h2>我的玩過／想玩標記</h2><a href="/scripts">去標記 ›</a></div>
+  ${marksHtml}
+  <p class="menote">你在逃脫吧的玩過清單是「目錄標記」，跟上面這區的個人標記是兩套資料——在<a href="/scripts">劇本・密室頁</a>或管理頁用「只看玩過」看。</p>
+  <p class="memini">服務條款・隱私權政策・<a href="https://line.me/R/ti/p/@787wrtgy" target="_blank" rel="noopener">聯絡我們</a></p>
+</div></div>${ME_STYLE}`;
+    res.type("html").send(
+      uiShell({
+        title: "我的｜不說揪團",
+        desc: "我開的團、我加入的團、我的玩過標記。",
+        active: "me",
+        loggedIn: true,
+        body,
+      }),
+    );
     return;
   }
-  const liffId = (process.env.PARTY_LIFF_ID ?? "").trim();
-  const guide = `<div class="emp" id="meGuide" ${liffId ? "hidden" : ""}>
+
+  // 一般訪客：LIFF 登入後由 POST /me/data 組字；未設定 LIFF 時退引導。
+  const guide = `<div class="emp" id="meGuide">
     <p class="big">申請與通知都在 LINE 裡</p>
     <p>在單團頁點「我要加入」申請，團主確認後會用 LINE 通知你；<br>主揪開團與審核在管理頁進行。</p>
     <div class="row">
@@ -2122,39 +2355,104 @@ router.get("/me", (req, res) => {
   const wall = liffId
     ? `<div id="meWall">
     <div class="melogo" aria-hidden="true"></div>
-    <p style="text-align:center;color:var(--sub);margin:0 0 16px" id="meHint">用 LINE 登入後，就能申請加入、接收通知。</p>
+    <p style="text-align:center;color:var(--sub);margin:0 0 16px" id="meHint">用 LINE 登入後，就能看到你加入的團與你的標記。</p>
     <p style="text-align:center"><button class="bt lgreen" id="meLogin" type="button" style="max-width:340px;margin:0 auto">用 LINE 登入</button></p>
+  </div>
+  <div id="meMain" hidden>
+    <p class="mehello" id="meHello">你好</p>
+    <div class="row" id="meAdminRow" hidden><a class="bt pink" href="/party-admin">前往開團管理</a></div>
+    <div class="sh"><h2>我開的團</h2></div>
+    <div id="meHosted"></div>
+    <div class="sh"><h2>我申請／加入的團</h2></div>
+    <div id="meJoined"></div>
+    <div class="sh"><h2>我的玩過／想玩標記</h2></div>
+    <div id="meMarks"></div>
   </div>
 <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
 <script>
 (function(){
   var hint = document.getElementById("meHint");
   var btn = document.getElementById("meLogin");
+  function el(tag, cls, text){
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function row(href, title, sub, chip){
+    var a = el("a", "merow");
+    a.href = href;
+    var met = el("span", "met");
+    met.appendChild(el("b", "", title));
+    met.appendChild(el("small", "", sub));
+    a.appendChild(met);
+    if (chip) a.appendChild(el("span", "mechip", chip));
+    return a;
+  }
+  function empty(box, text){ box.appendChild(el("p", "meempty", text)); }
+  function render(d){
+    document.getElementById("meWall").hidden = true;
+    document.getElementById("meMain").hidden = false;
+    if (d.displayName) document.getElementById("meHello").textContent = d.displayName + "，你好";
+    if (d.isOwner) document.getElementById("meAdminRow").hidden = false;
+    var H = document.getElementById("meHosted");
+    if (d.hosted && d.hosted.length) {
+      d.hosted.forEach(function(s){
+        H.appendChild(row("/g/" + s.code, s.title, s.when + (s.venue ? "・" + s.venue : ""), s.statusLabel + (s.pendingCount ? "・待審 " + s.pendingCount : "")));
+      });
+    } else {
+      empty(H, d.isOwner ? "你還沒開過團" : "你沒有開團（目前只有站主能開團）");
+    }
+    var J = document.getElementById("meJoined");
+    if (d.joined && d.joined.length) {
+      d.joined.forEach(function(s){
+        J.appendChild(row("/g/" + s.code, s.title, s.when + (s.venue ? "・" + s.venue : ""), s.myStatusLabel));
+      });
+    } else {
+      empty(J, "還沒有申請或加入的團，去找團看看吧");
+    }
+    var M = document.getElementById("meMarks");
+    var hasMarks = false;
+    if (d.marksPlayed && d.marksPlayed.length) {
+      hasMarks = true;
+      M.appendChild(el("p", "mesub", "玩過"));
+      d.marksPlayed.forEach(function(m){
+        M.appendChild(row("/s/" + m.scriptId, m.scriptName, m.kind === "escape" ? "密室" : "劇本殺", "玩過"));
+      });
+    }
+    if (d.marksWant && d.marksWant.length) {
+      hasMarks = true;
+      M.appendChild(el("p", "mesub", "想玩"));
+      d.marksWant.forEach(function(m){
+        M.appendChild(row("/s/" + m.scriptId, m.scriptName, m.kind === "escape" ? "密室" : "劇本殺", "想玩"));
+      });
+    }
+    if (!hasMarks) empty(M, "還沒有標記。在劇本頁按「+想玩／✓玩過」就會出現在這裡");
+  }
   liff.init({ liffId: ${JSON.stringify(liffId)} }).then(function(){
     if (!liff.isLoggedIn()) {
       btn.addEventListener("click", function(){ liff.login(); });
       return;
     }
-    return liff.getProfile().then(function(p){
-      return fetch("/party/host/status?uid=" + encodeURIComponent(p.userId))
-        .then(function(r){ return r.json(); })
-        .then(function(s){
-          document.getElementById("meWall").hidden = true;
-          document.getElementById("meGuide").hidden = false;
-          if (s && s.isOwner) {
-            hint.textContent = "";
-            var row = document.querySelector("#meGuide .row");
-            if (row) {
-              var a = document.createElement("a");
-              a.className = "bt pink"; a.textContent = "前往開團管理";
-              a.href = "/party/host/enter?uid=" + encodeURIComponent(p.userId);
-              row.insertBefore(a, row.firstChild);
-            }
-          }
-        });
-    });
-  }).catch(function(){
-    hint.textContent = "LIFF 初始化失敗，請改在 LINE App 裡開啟此頁。";
+    var token = "";
+    try { token = liff.getIDToken() || ""; } catch (e) { token = ""; }
+    if (!token) {
+      hint.textContent = "拿不到登入憑證，請在 LINE App 裡開啟此頁再試一次。";
+      return;
+    }
+    hint.textContent = "載入中…";
+    return fetch("/me/data", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ idToken: token })
+    }).then(function(r){
+      return r.json().then(function(j){
+        if (!r.ok) throw new Error(j && j.error ? j.error : "載入失敗");
+        return j;
+      });
+    }).then(render);
+  }).catch(function(err){
+    hint.textContent = (err && err.message) ? err.message : "LIFF 初始化失敗，請改在 LINE App 裡開啟此頁。";
   });
 })();
 </script>`
@@ -2162,17 +2460,56 @@ router.get("/me", (req, res) => {
   const body = `${heroHtml("我的", "")}
 <div class="pan"><div class="w">
   ${wall}
-  ${guide}
+  ${liffId ? "" : guide}
   <p class="memini">服務條款・隱私權政策・<a href="https://line.me/R/ti/p/@787wrtgy" target="_blank" rel="noopener">聯絡我們</a></p>
-</div></div>`;
+</div></div>${ME_STYLE}`;
   res.type("html").send(
     uiShell({
       title: "我的｜不說揪團",
-      desc: "用 LINE 登入後申請加入、接收通知。",
+      desc: "我開的團、我加入的團、我的玩過標記。",
       active: "me",
       body,
     }),
   );
+});
+
+/** v31：/me 個人頁資料（JSON）。身分認法（強到弱）：
+ * LIFF idToken 驗章 → admin session（站主）→ PARTY_LIFF_ID 未設時
+ * （本機/測試）比照其他讀取端點吃 body.uid。 */
+router.post("/me/data", async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const ownerId = (process.env.OWNER_LINE_USER_ID ?? "").trim();
+  const idToken = typeof body.idToken === "string" ? body.idToken.trim() : "";
+  let uid = "";
+  let displayName = "";
+  let pictureUrl = "";
+  if (idToken) {
+    const identity = await verifyLiffIdToken(idToken);
+    if (!identity) {
+      res
+        .status(401)
+        .json({ error: "LINE 登入驗證失敗，請在 LINE 裡重新開啟此頁再試一次" });
+      return;
+    }
+    uid = identity.lineUserId;
+    displayName = identity.displayName;
+    pictureUrl = identity.pictureUrl;
+  } else if (isOwnerRequest(req)) {
+    uid = ownerId;
+    displayName = "站主";
+  } else if ((process.env.PARTY_LIFF_ID ?? "").trim()) {
+    res.status(401).json({ error: "請先用 LINE 登入" });
+    return;
+  } else {
+    uid = typeof body.uid === "string" ? body.uid.trim() : "";
+    displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
+  }
+  if (!uid) {
+    res.status(400).json({ error: "缺少身分" });
+    return;
+  }
+  const data = await buildMeData(uid, isOwnerRequest(req));
+  res.json({ ok: true, displayName, pictureUrl, ...data });
 });
 
 // ── v3：開團改站主專用。/party/new 不再是公開表單，直接 302 導向

@@ -934,130 +934,411 @@ async function ensureVenueSeeds(): Promise<void> {
   }
 }
 
-/** DB 可用回傳 true 並把資料同步進 memory 快取；不可用回傳 false 走純 memory。 */
-async function syncFromDb(): Promise<boolean> {
+// ── DB 同步（v32 重構：逐表隔離＋自癒） ─────────────────────────
+// 舊版是 all-or-nothing：十來個 SELECT 串在同一個 try 裡，任一張表
+// throw 就整批不載入；啟動時中招會讓 /party 一直空到下次重啟
+// （2026-12-31 v30 部署後實發：舊團全消失、新團正常，log 只有一句
+// 「db sync failed」看不出是哪張表）。改版原則：
+//   1. 逐表隔離：每張表各自 try/catch，失敗 log 出表名＋錯誤原文，
+//      其他表照常載入；換入 memory 一律在該表查詢成功之後，失敗時
+//      該表舊 memory 原封不動（不清空）。
+//   2. 優先序：events → joins 先載先換；目錄（scripts/venues）與
+//      互動表（questions/marks/scriptComments/scriptReports/
+//      eventComments）best-effort 後載，壞掉不擋活動列表。
+//   3. 自癒：events 載不到時背景重試（先 3 次指數退避，之後每
+//      5 分鐘）直到成功；讀取路徑在 events 為空時也會觸發 sync
+//      （60 秒節流，見 ensureSyncedForRead）。
+//   4. 可觀測：每次 sync 結尾記一條含各表筆數與失敗表名的 log，
+//      並透過 getPartySyncStatus() 匯出最新狀態。
+
+export interface PartySyncStatus {
+  /** 最近一次 sync 是否有從 DB 載到 events（沒 DB／載不到 = false）。 */
+  ok: boolean;
+  /** 最近一次 sync 嘗試時間（epoch ms；從未跑過 = 0）。 */
+  at: number;
+  /** 最近一次 events 載入成功的時間（epoch ms；從未成功 = 0）。 */
+  lastSuccessAt: number;
+  /** 各表最近一次成功載入的筆數（鍵見 SyncTableKey）。 */
+  counts: Record<string, number>;
+  /** 最近一次 sync 失敗的表名（ensureTables 失敗記 "ensureTables"）。 */
+  failedTables: string[];
+}
+
+type SyncTableKey =
+  | "events"
+  | "joins"
+  | "scripts"
+  | "venues"
+  | "questions"
+  | "marks"
+  | "scriptComments"
+  | "scriptReports"
+  | "eventComments";
+
+const syncStatus: PartySyncStatus = {
+  ok: false,
+  at: 0,
+  lastSuccessAt: 0,
+  counts: {},
+  failedTables: [],
+};
+
+export function getPartySyncStatus(): PartySyncStatus {
+  return {
+    ...syncStatus,
+    counts: { ...syncStatus.counts },
+    failedTables: [...syncStatus.failedTables],
+  };
+}
+
+let syncInFlight: Promise<boolean> | null = null;
+let lastSyncAttemptAt = 0;
+
+// ── 背景自癒重試：events 載不到時啟動，先指數退避 3 次、之後每 5
+// 分鐘試一次，成功即停。timer unref，不擋 process 結束（測試/關機）。
+const RECOVERY_BACKOFF_MS = [1000, 3000, 9000];
+const RECOVERY_INTERVAL_MS = 5 * 60 * 1000;
+let recoveryActive = false;
+let recoveryAttempts = 0;
+let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+
+function stopRecovery(): void {
+  recoveryActive = false;
+  recoveryAttempts = 0;
+  if (recoveryTimer) {
+    clearTimeout(recoveryTimer);
+    recoveryTimer = null;
+  }
+}
+
+function scheduleRecoveryStep(delay: number): void {
+  recoveryTimer = setTimeout(() => {
+    void recoveryStep();
+  }, delay);
+  recoveryTimer.unref?.();
+}
+
+async function recoveryStep(): Promise<void> {
+  recoveryTimer = null;
+  if (!recoveryActive) return;
+  recoveryAttempts += 1;
+  const ok = await syncFromDb();
+  if (ok || !recoveryActive) return; // 成功時 noteSyncOutcome 已停鏈
+  scheduleRecoveryStep(
+    recoveryAttempts <= RECOVERY_BACKOFF_MS.length
+      ? RECOVERY_BACKOFF_MS[recoveryAttempts - 1]!
+      : RECOVERY_INTERVAL_MS,
+  );
+}
+
+function startRecovery(): void {
+  if (recoveryActive) return;
+  recoveryActive = true;
+  recoveryAttempts = 0;
+  partyLog({ msg: "db sync recovery started" });
+  scheduleRecoveryStep(RECOVERY_BACKOFF_MS[0]!);
+}
+
+/** 每次 DB sync 結束都記結果；events 載不到就確保自癒鏈在跑。 */
+function noteSyncOutcome(dbBacked: boolean, eventsOk: boolean): void {
+  if (!dbBacked) return; // 純 memory 模式（沒設 DB）不是故障，不重試
+  if (eventsOk) {
+    if (recoveryActive) partyLog({ msg: "db sync recovered" });
+    stopRecovery();
+  } else {
+    startRecovery();
+  }
+}
+
+/** 單表載入器：查詢＋組新內容＋換入 memory 一次做完；throw 由呼叫端
+ * 隔離處理（失敗就不換，舊資料保留）。回傳載入筆數。 */
+type TableLoader = (db: Db) => Promise<number>;
+
+const tableLoaders: { key: SyncTableKey; load: TableLoader }[] = [
+  {
+    key: "events",
+    load: async (db) => {
+      const res = await db.execute(
+        sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy, group_url, member_note, date_text, time_text
+            FROM party_events ORDER BY created_at DESC`,
+      );
+      const nextEvents = new Map<string, PartyEvent>();
+      const nextByCode = new Map<string, string>();
+      for (const r of res.rows as Record<string, unknown>[]) {
+        const ev = rowToEvent(r);
+        nextEvents.set(ev.id, ev);
+        nextByCode.set(ev.code, ev.id);
+      }
+      memory.events.clear();
+      for (const [id, ev] of nextEvents) memory.events.set(id, ev);
+      memory.byCode.clear();
+      for (const [code, id] of nextByCode) memory.byCode.set(code, id);
+      return nextEvents.size;
+    },
+  },
+  {
+    key: "joins",
+    load: async (db) => {
+      const res = await db.execute(
+        sql`SELECT id, event_id, line_user_id, display_name, created_at, status, contact, note, segment, picture_url, is_test
+            FROM party_joins ORDER BY created_at ASC`,
+      );
+      const next = new Map<string, PartyJoin[]>();
+      let n = 0;
+      for (const r of res.rows as Record<string, unknown>[]) {
+        const j = rowToJoin(r);
+        const list = next.get(j.eventId) ?? [];
+        list.push(j);
+        next.set(j.eventId, list);
+        n += 1;
+      }
+      memory.joins.clear();
+      for (const [k, v] of next) memory.joins.set(k, v);
+      return n;
+    },
+  },
+  {
+    // 劇本與密室同存 memory.scripts（kind 區分），兩查詢任一失敗整表
+    // 不換，避免只換一半把另一半目錄洗掉。
+    key: "scripts",
+    load: async (db) => {
+      const scriptRes = await db.execute(
+        sql`SELECT id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro
+            FROM party_scripts ORDER BY created_at ASC`,
+      );
+      const escapeRes = await db.execute(
+        sql`SELECT id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro
+            FROM party_escape_themes ORDER BY created_at ASC`,
+      );
+      const next = new Map<string, PartyScript>();
+      for (const r of scriptRes.rows as Record<string, unknown>[]) {
+        const s = rowToScript(r);
+        next.set(s.id, s);
+      }
+      for (const r of escapeRes.rows as Record<string, unknown>[]) {
+        const s = rowToScript(r);
+        next.set(s.id, s);
+      }
+      memory.scripts.clear();
+      for (const [k, v] of next) memory.scripts.set(k, v);
+      return next.size;
+    },
+  },
+  {
+    key: "venues",
+    load: async (db) => {
+      const res = await db.execute(
+        sql`SELECT id, name, city, kind, district, address, source, created_at, org_type
+            FROM party_venues ORDER BY created_at ASC`,
+      );
+      const next = new Map<string, PartyVenue>();
+      for (const r of res.rows as Record<string, unknown>[]) {
+        const v = rowToVenue(r);
+        next.set(v.id, v);
+      }
+      memory.venues.clear();
+      for (const [k, v] of next) memory.venues.set(k, v);
+      return next.size;
+    },
+  },
+  {
+    key: "questions",
+    load: async (db) => {
+      const res = await db.execute(
+        sql`SELECT id, event_id, line_user_id, display_name, text, created_at
+            FROM party_questions ORDER BY created_at ASC`,
+      );
+      const next = new Map<string, PartyQuestion[]>();
+      let n = 0;
+      for (const r of res.rows as Record<string, unknown>[]) {
+        const q = rowToQuestion(r);
+        const list = next.get(q.eventId) ?? [];
+        list.push(q);
+        next.set(q.eventId, list);
+        n += 1;
+      }
+      memory.questions.clear();
+      for (const [k, v] of next) memory.questions.set(k, v);
+      return n;
+    },
+  },
+  {
+    key: "marks",
+    load: async (db) => {
+      const res = await db.execute(
+        sql`SELECT script_id, line_user_id, display_name, mark, created_at
+            FROM party_script_marks ORDER BY created_at ASC`,
+      );
+      const next = new Map<string, PartyScriptMark[]>();
+      let n = 0;
+      for (const r of res.rows as Record<string, unknown>[]) {
+        const mk = rowToScriptMark(r);
+        if (!mk) continue;
+        const list = next.get(mk.scriptId) ?? [];
+        list.push(mk);
+        next.set(mk.scriptId, list);
+        n += 1;
+      }
+      memory.marks.clear();
+      for (const [k, v] of next) memory.marks.set(k, v);
+      return n;
+    },
+  },
+  {
+    key: "scriptComments",
+    load: async (db) => {
+      const res = await db.execute(
+        sql`SELECT id, script_id, line_user_id, display_name, text, created_at
+            FROM party_script_comments ORDER BY created_at ASC`,
+      );
+      const next = new Map<string, PartyScriptComment[]>();
+      let n = 0;
+      for (const r of res.rows as Record<string, unknown>[]) {
+        const c = rowToScriptComment(r);
+        const list = next.get(c.scriptId) ?? [];
+        list.push(c);
+        next.set(c.scriptId, list);
+        n += 1;
+      }
+      memory.scriptComments.clear();
+      for (const [k, v] of next) memory.scriptComments.set(k, v);
+      return n;
+    },
+  },
+  {
+    key: "scriptReports",
+    load: async (db) => {
+      const res = await db.execute(
+        sql`SELECT id, script_id, line_user_id, display_name, text, created_at
+            FROM party_script_reports ORDER BY created_at ASC`,
+      );
+      const next: PartyScriptReport[] = [];
+      for (const r of res.rows as Record<string, unknown>[]) {
+        next.push(rowToScriptReport(r));
+      }
+      memory.scriptReports = next;
+      return next.length;
+    },
+  },
+  {
+    key: "eventComments",
+    load: async (db) => {
+      const res = await db.execute(
+        sql`SELECT id, event_id, parent_id, line_user_id, display_name, picture_url, text, created_at
+            FROM party_event_comments ORDER BY created_at ASC`,
+      );
+      const next = new Map<string, PartyEventComment[]>();
+      let n = 0;
+      for (const r of res.rows as Record<string, unknown>[]) {
+        const c = rowToEventComment(r);
+        const list = next.get(c.eventId) ?? [];
+        list.push(c);
+        next.set(c.eventId, list);
+        n += 1;
+      }
+      memory.eventComments.clear();
+      for (const [k, v] of next) memory.eventComments.set(k, v);
+      return n;
+    },
+  },
+];
+
+async function doSyncFromDb(): Promise<boolean> {
+  lastSyncAttemptAt = Date.now();
   const mod = await loadDbModule();
   if (!mod) {
     await ensureScriptSeeds();
     await ensureVenueSeeds();
+    syncStatus.at = Date.now();
+    syncStatus.ok = false;
     return false;
   }
   try {
     await ensureTables(mod.db);
-    const evRows = await mod.db.execute(
-      sql`SELECT id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy, group_url, member_note, date_text, time_text
-          FROM party_events ORDER BY created_at DESC`,
-    );
-    const joinRows = await mod.db.execute(
-      sql`SELECT id, event_id, line_user_id, display_name, created_at, status, contact, note, segment, picture_url, is_test
-          FROM party_joins ORDER BY created_at ASC`,
-    );
-    const scriptRows = await mod.db.execute(
-      sql`SELECT id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro
-          FROM party_scripts ORDER BY created_at ASC`,
-    );
-    const escapeRows = await mod.db.execute(
-      sql`SELECT id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro
-          FROM party_escape_themes ORDER BY created_at ASC`,
-    );
-    const venueRows = await mod.db.execute(
-      sql`SELECT id, name, city, kind, district, address, source, created_at, org_type
-          FROM party_venues ORDER BY created_at ASC`,
-    );
-    const questionRows = await mod.db.execute(
-      sql`SELECT id, event_id, line_user_id, display_name, text, created_at
-          FROM party_questions ORDER BY created_at ASC`,
-    );
-    const markRows = await mod.db.execute(
-      sql`SELECT script_id, line_user_id, display_name, mark, created_at
-          FROM party_script_marks ORDER BY created_at ASC`,
-    );
-    const scriptCommentRows = await mod.db.execute(
-      sql`SELECT id, script_id, line_user_id, display_name, text, created_at
-          FROM party_script_comments ORDER BY created_at ASC`,
-    );
-    const scriptReportRows = await mod.db.execute(
-      sql`SELECT id, script_id, line_user_id, display_name, text, created_at
-          FROM party_script_reports ORDER BY created_at ASC`,
-    );
-    const eventCommentRows = await mod.db.execute(
-      sql`SELECT id, event_id, parent_id, line_user_id, display_name, picture_url, text, created_at
-          FROM party_event_comments ORDER BY created_at ASC`,
-    );
-    memory.events.clear();
-    memory.byCode.clear();
-    memory.joins.clear();
-    memory.scripts.clear();
-    memory.venues.clear();
-    memory.questions.clear();
-    memory.marks.clear();
-    memory.scriptComments.clear();
-    memory.scriptReports = [];
-    memory.eventComments.clear();
-    for (const r of evRows.rows as Record<string, unknown>[]) {
-      const ev = rowToEvent(r);
-      memory.events.set(ev.id, ev);
-      memory.byCode.set(ev.code, ev.id);
-    }
-    for (const r of joinRows.rows as Record<string, unknown>[]) {
-      const j = rowToJoin(r);
-      const list = memory.joins.get(j.eventId) ?? [];
-      list.push(j);
-      memory.joins.set(j.eventId, list);
-    }
-    for (const r of scriptRows.rows as Record<string, unknown>[]) {
-      const s = rowToScript(r);
-      memory.scripts.set(s.id, s);
-    }
-    for (const r of escapeRows.rows as Record<string, unknown>[]) {
-      const s = rowToScript(r);
-      memory.scripts.set(s.id, s);
-    }
-    for (const r of venueRows.rows as Record<string, unknown>[]) {
-      const v = rowToVenue(r);
-      memory.venues.set(v.id, v);
-    }
-    for (const r of questionRows.rows as Record<string, unknown>[]) {
-      const q = rowToQuestion(r);
-      const list = memory.questions.get(q.eventId) ?? [];
-      list.push(q);
-      memory.questions.set(q.eventId, list);
-    }
-    for (const r of markRows.rows as Record<string, unknown>[]) {
-      const mk = rowToScriptMark(r);
-      if (!mk) continue;
-      const list = memory.marks.get(mk.scriptId) ?? [];
-      list.push(mk);
-      memory.marks.set(mk.scriptId, list);
-    }
-    for (const r of scriptCommentRows.rows as Record<string, unknown>[]) {
-      const c = rowToScriptComment(r);
-      const list = memory.scriptComments.get(c.scriptId) ?? [];
-      list.push(c);
-      memory.scriptComments.set(c.scriptId, list);
-    }
-    for (const r of scriptReportRows.rows as Record<string, unknown>[]) {
-      memory.scriptReports.push(rowToScriptReport(r));
-    }
-    for (const r of eventCommentRows.rows as Record<string, unknown>[]) {
-      const c = rowToEventComment(r);
-      const list = memory.eventComments.get(c.eventId) ?? [];
-      list.push(c);
-      memory.eventComments.set(c.eventId, list);
-    }
-    await ensureScriptSeeds();
-    await ensureVenueSeeds();
-    await ensureScriptEnrichment();
-    return true;
   } catch (err) {
-    partyLog({ msg: "db sync failed, memory fallback", err: String(err) });
-    // DB 暫時不可用走 memory 退路時，目錄種子也要能植入（冷啟動＋DB
-    // 死埠的冒煙情境）；旗標保證同 process 只植一次，DB 復原後以 DB
-    // 內容為準（下次成功 sync 會整表重載）。
-    await ensureScriptSeeds();
-    await ensureVenueSeeds();
+    // DDL 都跑不完就沒辦法讀任何表：保留舊 memory、自癒鏈接手重試。
+    partyLog({ msg: "db sync ensureTables failed", err: String(err) });
+    syncStatus.at = Date.now();
+    syncStatus.ok = false;
+    syncStatus.failedTables = ["ensureTables"];
+    noteSyncOutcome(true, false);
     return false;
   }
+  const failed: string[] = [];
+  const counts: Record<string, number> = {};
+  const loaded = new Set<SyncTableKey>();
+  for (const { key, load } of tableLoaders) {
+    try {
+      counts[key] = await load(mod.db);
+      loaded.add(key);
+    } catch (err) {
+      failed.push(key);
+      partyLog({ msg: "db sync table failed", table: key, err: String(err) });
+    }
+  }
+  const eventsOk = loaded.has("events");
+  // 種子/回填是 best-effort 後處理：失敗只記 log，不翻轉本次 sync 判定
+  // （舊版把它們包在同一個 try，種子出錯會連同已載入的資料一起被
+  // 記成 sync 失敗）。
+  try {
+    await ensureScriptSeeds();
+    await ensureVenueSeeds();
+    if (loaded.has("scripts")) await ensureScriptEnrichment();
+  } catch (err) {
+    partyLog({ msg: "db sync post-load step failed", err: String(err) });
+  }
+  syncStatus.at = Date.now();
+  syncStatus.ok = eventsOk;
+  if (eventsOk) syncStatus.lastSuccessAt = Date.now();
+  Object.assign(syncStatus.counts, counts);
+  syncStatus.failedTables = failed;
+  partyLog({ msg: "db sync done", ok: eventsOk, counts, failedTables: failed });
+  noteSyncOutcome(true, eventsOk);
+  return eventsOk;
+}
+
+/**
+ * DB 同步入口（回傳 true = events 已從 DB 載入；false = 純 memory
+ * 模式或 events 載不到）。同時只跑一份（in-flight 去重），避免大量
+ * 請求/操作同時打 DB。
+ */
+async function syncFromDb(): Promise<boolean> {
+  if (syncInFlight) return syncInFlight;
+  const p = doSyncFromDb();
+  syncInFlight = p;
+  try {
+    return await p;
+  } finally {
+    if (syncInFlight === p) syncInFlight = null;
+  }
+}
+
+const READ_SYNC_MIN_INTERVAL_MS = 60 * 1000;
+
+/**
+ * 讀取路徑（/party 列表、/g 頁）專用 sync：
+ * - events 非空：照舊每次 sync（保持新鮮度；寫入路徑本來就會同步
+ *   更新 memory，這裡是保險）。
+ * - events 為空：觸發一次 sync 自癒，但上次嘗試未滿 60 秒就跳過
+ *   （in-flight 去重由 syncFromDb 負責），避免 DB 掛掉時每個請求
+ *   都打 DB；背景自癒鏈會接手持續重試。
+ */
+async function ensureSyncedForRead(): Promise<void> {
+  if (memory.events.size > 0) {
+    await syncFromDb();
+    return;
+  }
+  if (syncInFlight) {
+    await syncInFlight;
+    return;
+  }
+  if (
+    lastSyncAttemptAt > 0 &&
+    Date.now() - lastSyncAttemptAt < READ_SYNC_MIN_INTERVAL_MS
+  ) {
+    return;
+  }
+  await syncFromDb();
 }
 
 function cleanCount(v: unknown): number {
@@ -2256,7 +2537,7 @@ function withJoins(ev: PartyEvent): PartyEventWithJoins {
 }
 
 export async function getEventByCode(code: string): Promise<PartyEventWithJoins | null> {
-  await syncFromDb();
+  await ensureSyncedForRead();
   const id = memory.byCode.get(code);
   if (!id) return null;
   const ev = memory.events.get(id);
@@ -2264,13 +2545,13 @@ export async function getEventByCode(code: string): Promise<PartyEventWithJoins 
 }
 
 export async function getEventById(id: string): Promise<PartyEventWithJoins | null> {
-  await syncFromDb();
+  await ensureSyncedForRead();
   const ev = memory.events.get(id);
   return ev ? withJoins(ev) : null;
 }
 
 export async function listEvents(): Promise<PartyEventWithJoins[]> {
-  await syncFromDb();
+  await ensureSyncedForRead();
   return [...memory.events.values()]
     .sort((a, b) => b.createdAt - a.createdAt)
     .map(withJoins);
@@ -2288,7 +2569,7 @@ export interface PublicEventFilter {
 export async function listPublicEvents(
   filter: PublicEventFilter = {},
 ): Promise<PartyEventWithJoins[]> {
-  await syncFromDb();
+  await ensureSyncedForRead();
   const now = Date.now();
   return [...memory.events.values()]
     .filter((ev) => ev.status === "open" && ev.startsAt > now)
@@ -2804,6 +3085,40 @@ export async function toggleScriptMark(
   return scriptMarkState(scriptId, input.lineUserId);
 }
 
+export interface UserScriptMark {
+  scriptId: string;
+  scriptName: string;
+  kind: PartyEventType;
+  mark: "want" | "played";
+  createdAt: number;
+}
+
+/** v31：某人的全部劇本標記（想玩／玩過），照標記時間新到舊，附劇本名。
+ * /me 個人頁「我的玩過標記」用；劇本已刪的標記不列。 */
+export async function listScriptMarksByUser(
+  lineUserId: string,
+): Promise<UserScriptMark[]> {
+  await syncFromDb();
+  if (!lineUserId) return [];
+  const out: UserScriptMark[] = [];
+  for (const [scriptId, list] of memory.marks) {
+    const sc = memory.scripts.get(scriptId);
+    if (!sc) continue;
+    for (const m of list) {
+      if (m.lineUserId === lineUserId) {
+        out.push({
+          scriptId,
+          scriptName: sc.name,
+          kind: sc.kind,
+          mark: m.mark,
+          createdAt: m.createdAt,
+        });
+      }
+    }
+  }
+  return out.sort((a, b) => b.createdAt - a.createdAt);
+}
+
 export interface ScriptCommentInput {
   lineUserId: string;
   displayName: string;
@@ -3155,4 +3470,23 @@ export function __resetPartyMemory(): void {
   memory.marks.clear();
   memory.scriptComments.clear();
   memory.scriptReports = [];
+  memory.eventComments.clear();
+  // v32：sync 狀態一併重置（自癒鏈停掉、節流時間歸零），測試情境互不污染。
+  syncStatus.ok = false;
+  syncStatus.at = 0;
+  syncStatus.lastSuccessAt = 0;
+  syncStatus.counts = {};
+  syncStatus.failedTables = [];
+  lastSyncAttemptAt = 0;
+  stopRecovery();
+}
+
+/**
+ * 測試用：注入假的 DB module（null = 純 memory 模式），讓 sync 的
+ * 逐表隔離/自癒行為可以在不連真 DB 的情況下驗。順手重置
+ * ensureTables 旗標，讓假 DB 也完整走一遍 DDL 分支。
+ */
+export function __setPartyDbModuleForTest(mod: DbModule | null): void {
+  dbModulePromise = Promise.resolve(mod);
+  ensurePromise = null;
 }
