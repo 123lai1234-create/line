@@ -1007,6 +1007,8 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     if (!profile) {
       // 未登入：LIFF 可用就直接帶去登入（同申請鈕 v22 的作法），
       // 不要只丟一行錯誤讓人打完字才發現送不出去。
+      // v42：init 還沒啟動（外部瀏覽器延後 init）先啟動並帶去登入。
+      if (!liffStarted) { initLiff(true); return; }
       if (liffCanLogin) { liffLogin(); return; }
       askHint.className = "joinmsg err";
       askHint.textContent = LOGIN_NOTE;
@@ -1056,6 +1058,8 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   function postComment(text, parentId, done) {
     var idn = cmtIdentity();
     if (!idn) {
+      // v42：init 還沒啟動（外部瀏覽器延後 init）先啟動並帶去登入。
+      if (!liffStarted) { initLiff(true); return; }
       if (liffCanLogin) { liffLogin(); return; }
       if (cmtHint) { cmtHint.className = "joinmsg err"; cmtHint.textContent = LOGIN_NOTE; }
       return;
@@ -1166,7 +1170,21 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     showLoginNotes(LINE_ONLY_NOTE);
     return;
   }
-  liff.init({ liffId: cfg.liffId }).then(function () {
+  // v42：LIFF init 改「需要時才啟動」——站主 2026-12-31 錄影實證：
+  // 在 LINE App 外的瀏覽器（一般瀏覽器／App 內建瀏覽器）開啟 /g，
+  // liff.init() 會把整頁丟去 access.line.me 登入，登入態在該環境
+  // 又留不住，變成一開頁就被反覆丟去登入頁（站主：「Liff應用」
+  // 還沒解決）。改成：人在 LINE App 內（UA 帶 Line/）或帶
+  // ?share／?focus 意圖進來才一進頁 init；其餘環境先不 init，
+  // 等使用者點申請／候補／送出問題／留言（真的需要身分）才啟動
+  // 並直接帶去登入。純看團不再被登入流程打斷。
+  var liffStarted = false;
+  var liffWantLogin = false;
+  function initLiff(wantLogin) {
+    if (wantLogin) liffWantLogin = true;
+    if (liffStarted) return;
+    liffStarted = true;
+    liff.init({ liffId: cfg.liffId }).then(function () {
     // v36：帶 ?share=1 意圖進來的（非 LIFF 環境按「LINE 群組」導向
     // LIFF 深連結），init 完成且確定人在 LINE 內就先打開分享 sheet，
     // 讓站主親手點「LINE 群組」送 Flex 票券卡（不自動呼叫
@@ -1176,6 +1194,8 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
       liffCanLogin = true;
       showLoginNotes(LOGIN_NOTE);
       hint.textContent = "點下方按鈕用 LINE 登入後即可" + (cfg.waitlistMode ? "候補" : "申請") + "。";
+      // v42：這次 init 是使用者點了需要身分的動作才啟動的 → 直接帶去登入，不必再點一次。
+      if (liffWantLogin) { liffLogin(); return; }
       btn.addEventListener("click", function () { liffLogin(); });
       // v22：底部列的「我要加入／我要候補」也要先登入（強制登入）。
       if (barBtn && barBtn.getAttribute("data-mode") === "apply") {
@@ -1217,10 +1237,20 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
         })
         .catch(function () {});
     });
-  }).catch(function () {
-    showLoginNotes(LINE_ONLY_NOTE);
-    hint.textContent = "LIFF 初始化失敗，請改在 LINE App 裡開啟此連結。";
-  });
+    }).catch(function () {
+      showLoginNotes(LINE_ONLY_NOTE);
+      hint.textContent = "LIFF 初始化失敗，請改在 LINE App 裡開啟此連結。";
+    });
+  }
+  var inLineApp = (navigator.userAgent || "").indexOf("Line/") >= 0;
+  if (inLineApp || shareIntent || focusIntent) {
+    initLiff(false);
+  } else {
+    if (btn) btn.addEventListener("click", function () { initLiff(true); });
+    if (barBtn && barBtn.getAttribute("data-mode") === "apply") {
+      barBtn.addEventListener("click", function () { initLiff(true); });
+    }
+  }
   btn.addEventListener("click", function () {
     if (!profile) return;
     var contactEl = document.getElementById("fContact");
