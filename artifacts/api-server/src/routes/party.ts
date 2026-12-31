@@ -3880,6 +3880,17 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       box.appendChild(row);
     });
   }
+  // v51：兩段式確認（取代原生 confirm()）：第一次點按鈕變「確定刪除？
+  // （無法復原）」，3 秒內再點一次才執行。原生 confirm 在自動化操作與
+  // 部分 webview 會被自動取消（2026-12-31 刪重複《第九夜》實證卡住），
+  // 改成頁面內兩段式，站主本人操作也更清楚。
+  function armConfirm(btn, label, fn) {
+    if (btn.dataset.armed) { btn.dataset.armed = ""; fn(); return; }
+    btn.dataset.armed = "1";
+    var old = btn.textContent;
+    btn.textContent = label;
+    setTimeout(function () { btn.dataset.armed = ""; btn.textContent = old; }, 3000);
+  }
   function refresh() {
     var title = currentTitle();
     var genreText = "";
@@ -4467,9 +4478,11 @@ const ADMIN_PAGE = `<!DOCTYPE html>
             .catch(function () { b.disabled = false; alert("網路不穩，請再試一次"); });
         });
         card.querySelector(".act-del").addEventListener("click", function () {
-          if (!confirm("確定要刪除《" + ev.title + "》這一團嗎？名單會一起刪除，無法復原。")) return;
-          fetch("/api/party-admin/events/" + ev.id, { method: "DELETE" })
-            .then(function () { loadList(); });
+          var btn = this;
+          armConfirm(btn, "確定刪除？（無法復原）", function () {
+            fetch("/api/party-admin/events/" + ev.id, { method: "DELETE" })
+              .then(function () { loadList(); });
+          });
         });
         card.querySelector(".act-reschedule").addEventListener("click", function () {
           var v = card.querySelector(".act-time").value;
@@ -4516,8 +4529,10 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           card.querySelector(".names").textContent = "名單：" + (accNames.length ? accNames.join("、") : "（還沒有人）");
           var link = card.querySelector("a"); link.href = "/g/" + ev.code; link.textContent = "打開公開頁 /g/" + ev.code;
           card.querySelector(".act-del").addEventListener("click", function () {
-            if (!confirm("確定要徹底刪除《" + ev.title + "》嗎？名單會一起刪除，無法復原。")) return;
-            fetch("/api/party-admin/events/" + ev.id, { method: "DELETE" }).then(function () { loadList(); });
+            var btn = this;
+            armConfirm(btn, "確定徹底刪除？（無法復原）", function () {
+              fetch("/api/party-admin/events/" + ev.id, { method: "DELETE" }).then(function () { loadList(); });
+            });
           });
           abox.appendChild(card);
         });
