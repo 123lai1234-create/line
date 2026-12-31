@@ -589,7 +589,7 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
       : "<span class='av' aria-hidden='true'>" + esc((j.displayName || "？").slice(0, 1)) + "</span>";
     row.dataset.joinId = j.id;
     row.innerHTML = avHtml
-      + "<span><b>" + esc(j.displayName) + "</b>" + (seg ? " <span class='segt'>" + esc(seg) + "</span>" : "")
+      + "<span><b>" + esc(j.displayName) + "</b>" + (j.isTest ? " <span class='segt'>測試</span>" : "") + (seg ? " <span class='segt'>" + esc(seg) + "</span>" : "")
       + contactLine(j)
       + (j.note ? "<small class='notel'>" + esc(j.note) + "</small>" : "")
       + "</span>" + (acts || stHtml);
@@ -2060,7 +2060,7 @@ router.get("/g/:code/status", async (req, res) => {
     return;
   }
   const mine = uid ? ev.joins.find((j) => j.lineUserId === uid) : undefined;
-  const acceptedCount = ev.joins.filter((j) => j.status === "accepted").length;
+  const acceptedCount = ev.joins.filter((j) => j.status === "accepted" && !j.isTest).length;
   res.json({
     // v14：joined 只認已被收（accepted）；申請中另看 myStatus。
     joined: mine?.status === "accepted",
@@ -2145,7 +2145,7 @@ router.post("/g/:code/join", async (req, res) => {
     join: result.join,
     // v22：已被接受的人才回群組連結（同 status 端點的揭露規則）。
     groupUrl: result.join.status === "accepted" ? (result.event.groupUrl ?? "") : "",
-    count: result.event.joins.filter((j) => j.status === "accepted").length,
+    count: result.event.joins.filter((j) => j.status === "accepted" && !j.isTest).length,
     spotsLeft: result.event.spotsLeft,
   });
 });
@@ -2240,7 +2240,8 @@ router.post("/g/:code/joins/:joinId/review", async (req, res) => {
       return;
     }
     // v20：移除已收的人騰出名額 → 通知第一位候補者（失敗不擋）。
-    if (removedJoin?.status === "accepted") {
+    // v23：測試申請不佔位，移除不算騰位。
+    if (removedJoin?.status === "accepted" && !removedJoin.isTest) {
       await notifyWaitlistSpotAvailable(updated);
     }
     res.json({ event: updated });
@@ -2359,6 +2360,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     <p class="msg" id="loginMsg"></p>
   </div>
   <div id="mainBox" class="hidden">
+    <p class="meta" style="margin:0 2px 12px">🧪 想測試申請流程？在任一團按「送測試申請」，你的 LINE 會收到跟真申請一樣的推播卡，點進去就能練審核（測試申請不佔名額，名單上會標「測試」，練完可直接移除）。</p>
     <div class="card">
       <h2 style="margin-top:0">開新團</h2>
       <div class="preview">
@@ -2975,7 +2977,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       var box = $("list"); box.innerHTML = "";
       (data.events || []).forEach(function (ev) {
         var card = document.createElement("div"); card.className = "card";
-        var accNames = (ev.joins || []).filter(function (j) { return j.status === "accepted"; }).map(function (j) { return j.displayName; });
+        var accNames = (ev.joins || []).filter(function (j) { return j.status === "accepted" && !j.isTest; }).map(function (j) { return j.displayName; });
         var names = accNames.length ? accNames.join("、") : "（還沒有人）";
         if (ev.pendingCount) names += "（另有 " + ev.pendingCount + " 人申請中）";
         var when = new Date(ev.startsAt);
@@ -2988,7 +2990,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           "<p class='meta'></p><p class='names'></p><div class='joinrows'></div>" +
           "<div class='actions'><a target='_blank'>公開頁</a><button class='sub act-status'></button><button class='danger act-del'>刪除</button></div>" +
           "<div class='actions'><input type='datetime-local' class='act-time' style='flex:1;min-height:44px'><button class='sub act-reschedule'>改時間（通知報名者）</button><button class='danger act-cancel'>取消整團（通知報名者）</button></div>" +
-          "<div class='actions'><input type='url' class='act-group' style='flex:1;min-height:44px' placeholder='LINE 群組邀請連結（https://line.me/ti/g/…）'><button class='sub act-group-save'>存群組連結</button></div>";
+          "<div class='actions'><input type='url' class='act-group' style='flex:1;min-height:44px' placeholder='LINE 群組邀請連結（https://line.me/ti/g/…）'><button class='sub act-group-save'>存群組連結</button></div>" +
+          "<div class='actions'><button class='sub act-testjoin'>🧪 送測試申請（練審核）</button></div>";
         card.querySelector(".ev-title").textContent = "《" + ev.title + "》";
         var needTxt = needTextClient(ev.needFemale || 0, ev.needMale || 0, ev.needAny || 0, !!ev.canCrossdress) || ev.needNote || ev.note || "";
         card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (needTxt ? "・" + needTxt : "") + (ev.beginnerOk ? "・新手可" : "") + (ev.roleNote ? "・指定角色：" + ev.roleNote : "") + (ev.contactNote ? "・主揪的話：" + ev.contactNote : "");
@@ -3003,7 +3006,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           var lab = document.createElement("span");
           var segTxt = j.segment === "male" ? "男" : j.segment === "female" ? "女" : j.segment === "any" ? "男女不限" : "";
           var stTxt = j.status === "accepted" ? "已加入" : j.status === "pending" ? "待審核" : j.status === "waitlist" ? "候補" : "已婉拒";
-          lab.textContent = j.displayName + (segTxt ? "（" + segTxt + "）" : "") + "・" + stTxt + (j.lineUserId ? "" : "・無 LINE 身分") + (j.contact ? "・聯絡：" + j.contact : "") + (j.note ? "・備註：" + j.note : "");
+          lab.textContent = j.displayName + (j.isTest ? "・【測試】" : "") + (segTxt ? "（" + segTxt + "）" : "") + "・" + stTxt + (j.lineUserId ? "" : "・無 LINE 身分") + (j.contact ? "・聯絡：" + j.contact : "") + (j.note ? "・備註：" + j.note : "");
           // v22：有 LINE 頭像先放小頭像，主揪一眼認人。
           if (j.pictureUrl) {
             var av = document.createElement("img");
@@ -3056,6 +3059,19 @@ const ADMIN_PAGE = `<!DOCTYPE html>
               else alert(v ? "已儲存群組連結，被接受的成員會在團頁看到「加入 LINE 群組」。" : "已清除群組連結。");
               loadList();
             });
+        });
+        // v23：送測試申請——後端建一筆假申請並推播站主，手機上練審核。
+        card.querySelector(".act-testjoin").addEventListener("click", function () {
+          var b = this; b.disabled = true;
+          fetch("/api/party-admin/events/" + ev.id + "/test-join", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+            .then(function (r) { return r.json().then(function (bd) { return { s: r.status, bd: bd }; }); })
+            .then(function (res) {
+              b.disabled = false;
+              if (res.s !== 200) { alert((res.bd && res.bd.error) || "送出失敗"); return; }
+              alert("測試申請已送出！你的 LINE 會收到跟真申請一樣的推播卡，點「審核這筆申請」就能練一次完整審核。");
+              loadList();
+            })
+            .catch(function () { b.disabled = false; alert("網路不穩，請再試一次"); });
         });
         card.querySelector(".act-del").addEventListener("click", function () {
           if (!confirm("確定要刪除《" + ev.title + "》這一團嗎？名單會一起刪除，無法復原。")) return;

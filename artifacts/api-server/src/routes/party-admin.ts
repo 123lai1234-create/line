@@ -5,6 +5,7 @@ import {
   cancelEvent,
   cleanGroupUrl,
   createEvent,
+  createTestApplication,
   createScript,
   createVenue,
   declineJoin,
@@ -33,6 +34,7 @@ import {
   notifyEventTimeChanged,
   notifyJoinAccepted,
   notifyJoinDeclined,
+  notifyOwnerOfApplication,
   notifyWaitlistSpotAvailable,
 } from "../lib/services/party-bot";
 
@@ -181,6 +183,20 @@ router.post("/party-admin/events/:id/group-url", requireAuth, async (req, res) =
   res.json({ ok: true, event });
 });
 
+// v23：站主自測——送一筆測試申請（假身分「測試小明」）並比照真申請
+// 推播通知站主本人，讓站主在手機上完整練一次審核流程（點卡→審核頁
+// →收/婉拒）。測試申請不佔名額、申請人向推播全面略過（party-bot）。
+router.post("/party-admin/events/:id/test-join", requireAuth, async (req, res) => {
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const result = await createTestApplication(id);
+  if (!result) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  await notifyOwnerOfApplication(result.event, result.join);
+  res.json({ event: result.event, join: result.join });
+});
+
 // v6：取消整團——先取快照通知報名者，再刪除整團（含名單）。
 router.post("/party-admin/events/:id/cancel", requireAuth, async (req, res) => {
   const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
@@ -244,7 +260,8 @@ router.delete("/party-admin/events/:id/joins/:joinId", requireAuth, async (req, 
     res.status(404).json({ error: "event or join not found" });
     return;
   }
-  if (removedJoin?.status === "accepted") {
+  // v23：移除的是測試申請不算騰出名額（本來就不佔位），不通知候補。
+  if (removedJoin?.status === "accepted" && !removedJoin.isTest) {
     await notifyWaitlistSpotAvailable(event);
   }
   res.json({ event });

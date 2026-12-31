@@ -285,6 +285,9 @@ export interface PartyJoin {
   note: string;
   /** v14：申請的性別段（"" = 未選） */
   segment: PartyJoinSegment;
+  /** v23：站主自測申請（管理頁「送測試申請」）——不佔名額、不對其
+   * 發任何申請人向推播，名單上加「測試」徽章。 */
+  isTest: boolean;
   createdAt: number;
 }
 
@@ -591,6 +594,10 @@ async function ensureTables(db: Db): Promise<void> {
       // v22：申請人 LINE 頭像（LIFF 驗證帶入）＋團的群組邀請連結。
       await db.execute(
         sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS picture_url text NOT NULL DEFAULT ''`,
+      );
+      // v23：站主自測申請標記（1 = 測試，不佔名額）。
+      await db.execute(
+        sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS is_test integer NOT NULL DEFAULT 0`,
       );
       await db.execute(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS group_url text NOT NULL DEFAULT ''`,
@@ -1045,6 +1052,7 @@ function rowToJoin(r: Record<string, unknown>): PartyJoin {
         : "accepted",
     contact: String(r.contact ?? ""),
     note: String(r.note ?? ""),
+    isTest: r.is_test === 1 || r.is_test === true,
     segment:
       r.segment === "male" || r.segment === "female" || r.segment === "any"
         ? r.segment
@@ -1199,8 +1207,8 @@ async function dbInsertJoin(j: PartyJoin): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_joins (id, event_id, line_user_id, display_name, created_at, status, contact, note, segment, picture_url)
-          VALUES (${j.id}, ${j.eventId}, ${j.lineUserId}, ${j.displayName}, ${j.createdAt}, ${j.status}, ${j.contact}, ${j.note}, ${j.segment}, ${j.pictureUrl})
+      sql`INSERT INTO party_joins (id, event_id, line_user_id, display_name, created_at, status, contact, note, segment, picture_url, is_test)
+          VALUES (${j.id}, ${j.eventId}, ${j.lineUserId}, ${j.displayName}, ${j.createdAt}, ${j.status}, ${j.contact}, ${j.note}, ${j.segment}, ${j.pictureUrl}, ${j.isTest ? 1 : 0})
           ON CONFLICT (event_id, line_user_id) DO NOTHING`,
     );
   } catch (err) {
@@ -1215,7 +1223,7 @@ async function dbUpdateJoin(j: PartyJoin): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`UPDATE party_joins SET status = ${j.status}, contact = ${j.contact}, note = ${j.note}, segment = ${j.segment}, display_name = ${j.displayName}, picture_url = ${j.pictureUrl}, created_at = ${j.createdAt}
+      sql`UPDATE party_joins SET status = ${j.status}, contact = ${j.contact}, note = ${j.note}, segment = ${j.segment}, display_name = ${j.displayName}, picture_url = ${j.pictureUrl}, is_test = ${j.isTest ? 1 : 0}, created_at = ${j.createdAt}
           WHERE id = ${j.id}`,
     );
   } catch (err) {
@@ -2022,7 +2030,8 @@ function withJoins(ev: PartyEvent): PartyEventWithJoins {
   const joins = [...(memory.joins.get(ev.id) ?? [])].sort((a, b) => a.createdAt - b.createdAt);
   // v14 缺額公式：總名額 − 開團已卡位 − 已收（accepted）人數。
   // pending 是申請中、declined 是婉拒，都不佔位（申請審核制）。
-  const acceptedCount = joins.filter((j) => j.status === "accepted").length;
+  // v23：測試申請被接受也不算真人數（不佔名額、不進 headcount）。
+  const acceptedCount = joins.filter((j) => j.status === "accepted" && !j.isTest).length;
   const spotsLeft = Math.max(0, ev.seatsTotal - ev.seatsTaken - acceptedCount);
   return {
     ...ev,
@@ -2257,6 +2266,7 @@ export async function joinEvent(
       contact: input.contact ?? "",
       note: input.note ?? "",
       segment: input.segment ?? "",
+      isTest: false,
       createdAt: Date.now(),
     };
     const wlist = memory.joins.get(found.id) ?? [];
@@ -2296,6 +2306,7 @@ export async function joinEvent(
     contact: input.contact ?? "",
     note: input.note ?? "",
     segment: input.segment ?? "",
+    isTest: false,
     createdAt: Date.now(),
   };
   const list = memory.joins.get(found.id) ?? [];
@@ -2303,6 +2314,47 @@ export async function joinEvent(
   memory.joins.set(found.id, list);
   await dbInsertJoin(join);
   return { kind: "joined", join, event: withJoins(memory.events.get(found.id)!) };
+}
+
+/** v23：站主自測申請的固定假身分（頭像用 ui-avatars 產生的預設圖，
+ * 不外連隨機圖；Flex 卡與名單頭像都吃這個網址）。 */
+export const TEST_JOIN_DISPLAY_NAME = "測試小明（系統測試）";
+export const TEST_JOIN_AVATAR_URL =
+  "https://ui-avatars.com/api/?name=%E6%B8%AC%E8%A9%A6&background=cc2860&color=fff&size=256&bold=true";
+
+/**
+ * v23：站主自測申請——管理頁「送測試申請」專用（端點在 party-admin、
+ * requireAuth 把關）。刻意不走 joinEvent：不驗 LIFF、不擋額滿/截止
+ * （滿團正是站主最想練審核的情境）、不觸發 joinEvent 的 owner 擋人。
+ * 建一筆 isTest 的 pending 申請；主揪推播由呼叫端比照真申請觸發
+ * （notifyOwnerOfApplication），申請人向推播則在 party-bot 全面略過
+ * isTest。每次按都新建一筆（userId 帶隨機尾碼，可重複練、可移除）。
+ * 找不到團回 null。
+ */
+export async function createTestApplication(
+  eventId: string,
+): Promise<{ join: PartyJoin; event: PartyEventWithJoins } | null> {
+  await syncFromDb();
+  const ev = memory.events.get(eventId);
+  if (!ev) return null;
+  const join: PartyJoin = {
+    id: randomUUID(),
+    eventId: ev.id,
+    lineUserId: `test_${randomUUID().slice(0, 8)}`,
+    displayName: TEST_JOIN_DISPLAY_NAME,
+    pictureUrl: TEST_JOIN_AVATAR_URL,
+    status: "pending",
+    contact: "test_line_id",
+    note: "這是系統測試申請",
+    segment: "",
+    isTest: true,
+    createdAt: Date.now(),
+  };
+  const list = memory.joins.get(ev.id) ?? [];
+  list.push(join);
+  memory.joins.set(ev.id, list);
+  await dbInsertJoin(join);
+  return { join, event: withJoins(ev) };
 }
 
 export type ReviewResult =
@@ -2323,7 +2375,8 @@ export async function acceptJoin(eventId: string, joinId: string): Promise<Revie
   if (!join) return { kind: "notfound" };
   const cur = withJoins(ev);
   if (join.status !== "pending") return { kind: "notpending", join, event: cur };
-  if (cur.spotsLeft <= 0) return { kind: "full", join, event: cur };
+  // v23：測試申請不佔名額，額滿也照收（站主在滿團時也要能練審核）。
+  if (!join.isTest && cur.spotsLeft <= 0) return { kind: "full", join, event: cur };
   join.status = "accepted";
   await dbUpdateJoin(join);
   return { kind: "ok", join, event: withJoins(ev) };

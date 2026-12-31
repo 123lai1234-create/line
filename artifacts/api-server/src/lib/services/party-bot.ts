@@ -314,6 +314,7 @@ export async function notifyOwnerOfApplication(
  * 「加入 LINE 群組」按鈕，雙路並行）。push 失敗只記 log、不擋接受。
  */
 export async function notifyJoinAccepted(ev: PartyEventWithJoins, join: PartyJoin): Promise<void> {
+  if (join.isTest) return; // v23：測試申請是假人，不發申請人向推播
   if (!join.lineUserId) return;
   const lines = [
     `你申請的《${ev.title}》已被接受 ✅`,
@@ -329,6 +330,7 @@ export async function notifyJoinAccepted(ev: PartyEventWithJoins, join: PartyJoi
 
 /** v14：團主按「婉拒」→ push 申請者（只推有 LINE 身分的人）。 */
 export async function notifyJoinDeclined(ev: PartyEventWithJoins, join: PartyJoin): Promise<void> {
+  if (join.isTest) return; // v23：測試申請是假人，不發申請人向推播
   if (!join.lineUserId) return;
   await pushText(
     join.lineUserId,
@@ -387,7 +389,7 @@ export async function notifyWaitlistSpotAvailable(
 ): Promise<PartyJoin | null> {
   if (ev.status !== "open" || ev.spotsLeft <= 0) return null;
   const first = firstWaitlistJoin(ev);
-  if (!first || !first.lineUserId) return null;
+  if (!first || !first.lineUserId || first.isTest) return null;
   const ok = await pushText(
     first.lineUserId,
     [
@@ -413,6 +415,7 @@ export function notifiableJoins(ev: PartyEventWithJoins): {
   const targets: { lineUserId: string; displayName: string }[] = [];
   let skipped = 0;
   for (const j of ev.joins) {
+    if (j.isTest) continue; // v23：測試申請不是真成員，異動通知不算它
     if (j.status !== "accepted") continue;
     if (j.lineUserId && j.lineUserId.trim()) {
       targets.push({ lineUserId: j.lineUserId, displayName: j.displayName });
