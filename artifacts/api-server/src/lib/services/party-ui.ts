@@ -716,7 +716,7 @@ export function needText(d: { m: number; f: number; a: number; spots: number; fu
 
 /** 團卡片（server 端首屏版；client 端 HOME_JS 有同一份組字邏輯） */
 export function eventCardHtml(d: CardData): string {
-  const place = d.priv ? "私團" : d.city ? `${d.city}-${d.venue}` : d.venue;
+  const place = d.priv ? `私團・${d.venue}` : d.city ? `${d.city}-${d.venue}` : d.venue;
   const ttCls = d.title.length > 14 ? "tt ln" : d.title.length > 7 ? "tt l8" : "tt";
   return `<li class="tl${d.full ? " off" : ""}" data-t="${esc(d.main)}">
 <a class="tc" href="/g/${esc(d.code)}" aria-label="${esc(d.title)}">${coverHtml(d.cover, d.title)}<em>${esc(d.main)}</em>${d.city ? `<span class="ct">${esc(d.city)}</span>` : ""}</a>
@@ -783,7 +783,7 @@ function esc(s){ return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,
 function needText(d){ if(d.full) return "已額滿"; var p=[]; if(d.m>0)p.push(d.m+" 男"); if(d.f>0)p.push(d.f+" 女"); if(d.a>0)p.push(d.a+" 不限"); return p.length? "缺 "+p.join(" ") : "缺 "+d.spots+" 人"; }
 function coverHtml(url,name){ var ch = esc((name||"？").slice(0,1)); return '<span class="cv"><i aria-hidden="true">'+ch+'</i>'+(url? '<img src="'+esc(url)+'" alt="" loading="lazy" onerror="this.remove()">':'')+'</span>'; }
 function cardHtml(d){
-  var place = d.priv? "私團" : (d.city? d.city+"-"+d.venue : d.venue);
+  var place = d.priv? "私團・"+d.venue : (d.city? d.city+"-"+d.venue : d.venue);
   var tt = d.title.length>14? "tt ln" : d.title.length>7? "tt l8" : "tt";
   return '<li class="tl'+(d.full?" off":"")+'" data-t="'+esc(d.main)+'">'
   + '<a class="tc" href="/g/'+esc(d.code)+'">'+coverHtml(d.cover,d.title)+'<em>'+esc(d.main)+'</em>'

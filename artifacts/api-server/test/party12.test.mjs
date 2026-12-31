@@ -289,6 +289,27 @@ test("4 指定角色：開團帶入 → /g「這一團」區顯示", async () =>
   assert.match(html, /想玩醫生角/);
 });
 
+// ── 第 5 項：私團名稱 ────────────────────────────────────────
+test("5 私團名稱：私團場地的名字在 /g 與卡片顯示（不再只剩「私團」）", async () => {
+  const v = await adminJson("/api/party-admin/venues", {
+    method: "POST",
+    body: JSON.stringify({ name: "阿明家私團", city: "台北", kind: "larp", district: "", address: "", orgType: "private" }),
+  });
+  assert.equal(v.status, 201, JSON.stringify(v.body));
+  const ev = await makeEvent({ venue: "阿明家私團" });
+  const g = await realFetch(`${base}/g/${ev.code}`);
+  const html = await g.text();
+  assert.match(html, /私團・阿明家私團/);
+
+  const card = mod.partyUi.eventCardHtml({
+    code: ev.code, title: ev.title, cover: "", main: "劇本", city: "台北",
+    venue: "阿明家私團", priv: true, host: "不說", hostTag: "", ts: ev.startsAt,
+    date: "1/16 週六", time: "10:00", m: 1, f: 2, a: 2, spots: 5, total: 8,
+    fee: 750, subsidy: "", type: "larp", full: false,
+  });
+  assert.match(card, /私團・阿明家私團/);
+});
+
 // ── 第 10 項：取消歸檔 ────────────────────────────────────────
 test("10 取消歸檔：狀態 cancelled、不進公開列表、/g 顯示已取消、管理清單仍在", async () => {
   const ev = await makeEvent();

@@ -188,7 +188,7 @@ function renderEventPage(
   const waitlistMode = !closed && ev.spotsLeft <= 0;
   const needSum = ev.needMale + ev.needFemale + ev.needAny;
   const venue = opts.venue;
-  const placeText = venue?.orgType === "private" ? "私團" : ev.city ? `${ev.city}-${ev.venue}` : ev.venue;
+  const placeText = venue?.orgType === "private" ? `私團・${ev.venue}` : ev.city ? `${ev.city}-${ev.venue}` : ev.venue;
   const mapsUrl = venue?.address
     ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(venue.address)}`
     : "";
@@ -2497,7 +2497,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       <button type="button" id="fVenueBtn" class="venue-btn">選擇場地</button>
       <div id="venueList" class="venue-list hidden"></div>
       <div id="venueCustomBox" class="hidden">
-        <label>自訂地點</label><input id="fVenue" placeholder="例：某桌遊店">
+        <label>私團名稱／自訂地點（會照這個名字顯示）</label><input id="fVenue" placeholder="例：阿明家私團">
       </div>
       <label id="capLabel">總名額（選劇本後自動帶入人數，可改）</label><input id="fCap" type="number" min="1" max="99" value="6">
       <label>缺幾位（用 + / − 調整）</label>
