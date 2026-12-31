@@ -18,7 +18,7 @@ const bundlePath = path.join(artifactDir, `.stock-predict-test-${process.pid}.mj
 await build({
   stdin: {
     contents:
-      'export { parseYahooDailyBars, computeSignal, directionFromPct, runPredictions, runReconcile, listPredictions, getLiveStats, resetStockPredictState, FLAT_THRESHOLD_PCT } from "./src/lib/services/stock-predict.ts";\n' +
+      'export { parseYahooDailyBars, computeSignal, directionFromPct, runPredictions, runReconcile, listPredictions, getLiveStats, resetStockPredictState, buildReconcileNotifyText, notifyReconcileResultIfNeeded, FLAT_THRESHOLD_PCT } from "./src/lib/services/stock-predict.ts";\n' +
       'export { TW_STOCK_CATALOG } from "./src/lib/services/stock.ts";',
     resolveDir: artifactDir,
     loader: "ts",
@@ -27,6 +27,10 @@ await build({
   platform: "node",
   format: "esm",
   outfile: bundlePath,
+  // stock-predict 的對帳推播動態 import lib/line → logger(pino);
+  // pino 設 external 從 node_modules 載真品(比照 party-bot/agent-bridge
+  // 測試),bundle 放在 artifact 目錄內才解析得到。
+  external: ["pino", "pino-http", "thread-stream"],
 });
 const svc = await import(pathToFileURL(bundlePath).href);
 after(async () => {
@@ -207,6 +211,112 @@ test("全流程:live 對帳進統計;無當日 K 的日子整批 void", async ()
   assert.equal(stats2.overall.hitRate, 1);
   assert.equal(stats2.lastDate, "2026-12-31");
   assert.equal(stats2.last20.days, 1);
+});
+
+test("buildReconcileNotifyText:文案含今日命中、三方向拆解、累積與覆盤連結", () => {
+  const mk = (direction, hit) => ({
+    tradeDate: "2026-12-31",
+    code: "0000",
+    name: "測試",
+    symbol: "0000.TW",
+    direction,
+    reason: "",
+    signals: {},
+    baseClose: 100,
+    createdAt: 0,
+    kind: "live",
+    status: "reconciled",
+    actualClose: 101,
+    actualPct: 1,
+    actualDirection: direction,
+    hit,
+    reconciledAt: 1,
+  });
+  const rows = [mk("up", true), mk("up", false), mk("down", true), mk("flat", false), mk("flat", true), mk("flat", true)];
+  const text = svc.buildReconcileNotifyText("2026-12-31", rows, { days: 3, total: 20, hits: 9, hitRate: 0.45 });
+  assert.ok(text.includes("今日命中 4/6（66.7%）"), text);
+  assert.ok(text.includes("看漲 1/2・看跌 1/1・盤整 2/3"), text);
+  assert.ok(text.includes("累積命中率 45.0%（9/20・共 3 天）"), text);
+  assert.ok(text.includes("https://donttalk.pages.dev/stock-app/predict.html"), text);
+});
+
+// 推播流程專用 fetch stub:Yahoo 走日 K 假資料,LINE push 記下來回成功
+function stubFetchWithPushCapture(allBars, pushes) {
+  const payload = payloadOf(allBars);
+  globalThis.fetch = async (url, opts) => {
+    if (String(url).includes("api.line.me")) {
+      pushes.push(JSON.parse(opts.body));
+      return { ok: true, text: async () => "" };
+    }
+    return { ok: true, json: async () => payload };
+  };
+}
+
+function risingDayScenario() {
+  const history = risingBars("2026-12-30", 26); // 到 12/30 的上升序列
+  const dayBar = { date: "2026-12-31", close: history[history.length - 1].close * 1.02, high: 0, low: 0, volume: 2000 };
+  dayBar.high = dayBar.close * 1.005;
+  dayBar.low = dayBar.close * 0.995;
+  return [...history, dayBar];
+}
+
+test("對帳推播:沒設 OWNER_LINE_USER_ID 時結算了也不推", async () => {
+  svc.resetStockPredictState();
+  const prevOwner = process.env.OWNER_LINE_USER_ID;
+  delete process.env.OWNER_LINE_USER_ID;
+  const pushes = [];
+  stubFetchWithPushCapture(risingDayScenario(), pushes);
+  try {
+    await svc.runPredictions("2026-12-31", "live");
+    await svc.runReconcile("2026-12-31", "live");
+    assert.equal(await svc.notifyReconcileResultIfNeeded("2026-12-31"), false);
+    assert.equal(pushes.length, 0);
+  } finally {
+    if (prevOwner !== undefined) process.env.OWNER_LINE_USER_ID = prevOwner;
+  }
+});
+
+test("對帳推播:結算後推站主一則、重複呼叫不重推、未結算/無預測不推", async () => {
+  svc.resetStockPredictState();
+  const prevOwner = process.env.OWNER_LINE_USER_ID;
+  const prevToken = process.env.LINE_CHANNEL_ACCESS_TOKEN;
+  process.env.OWNER_LINE_USER_ID = "U_OWNER_TEST";
+  process.env.LINE_CHANNEL_ACCESS_TOKEN = "test-token";
+  const pushes = [];
+  stubFetchWithPushCapture(risingDayScenario(), pushes);
+  try {
+    const n = svc.TW_STOCK_CATALOG.length;
+    await svc.runPredictions("2026-12-31", "live");
+    // 尚未對帳(全 pending)→ 不推
+    assert.equal(await svc.notifyReconcileResultIfNeeded("2026-12-31"), false);
+    assert.equal(pushes.length, 0);
+
+    await svc.runReconcile("2026-12-31", "live");
+    // 結算完成 → 推一則給站主本人
+    assert.equal(await svc.notifyReconcileResultIfNeeded("2026-12-31"), true);
+    assert.equal(pushes.length, 1);
+    assert.equal(pushes[0].to, "U_OWNER_TEST");
+    assert.equal(pushes[0].messages.length, 1);
+    assert.equal(pushes[0].messages[0].type, "text");
+    const text = pushes[0].messages[0].text;
+    assert.ok(text.includes(`今日命中 ${n}/${n}（100.0%）`), text);
+    assert.ok(text.includes(`看漲 ${n}/${n}`), text);
+    assert.ok(text.includes("累積命中率 100.0%"), text);
+    assert.ok(text.includes("https://donttalk.pages.dev/stock-app/predict.html"), text);
+
+    // 重複呼叫(重啟/補跑情境)→ 已推紀錄擋下,不重推
+    assert.equal(await svc.notifyReconcileResultIfNeeded("2026-12-31"), false);
+    assert.equal(pushes.length, 1);
+
+    // 當日無預測 → 不推
+    assert.equal(await svc.notifyReconcileResultIfNeeded("2026-12-25"), false);
+    assert.equal(pushes.length, 1);
+  } finally {
+    if (prevOwner === undefined) delete process.env.OWNER_LINE_USER_ID;
+    else process.env.OWNER_LINE_USER_ID = prevOwner;
+    if (prevToken === undefined) delete process.env.LINE_CHANNEL_ACCESS_TOKEN;
+    else process.env.LINE_CHANNEL_ACCESS_TOKEN = prevToken;
+  }
 });
 
 test("live 預測新鮮度:最後一根 K 太舊就跳過不寫", async () => {

@@ -21,6 +21,11 @@ import { TW_STOCK_CATALOG } from "./stock";
 // K 線就把該日整批標 void(作廢、不計命中率),不硬編假日表。
 // 週六補班交易日 v1 不支援(排程只跑週一到週五),報告有註明。
 //
+// 對帳完成推播:當日 live 對帳全數結算後,push 一則結果給站主本人
+// (OWNER_LINE_USER_ID,比照 party-bot / cwa 的 owner 推播慣例),一天
+// 最多一則——已推紀錄落 DB(stock_predict_notify_log),重啟/補跑不
+// 重複推;當日無預測或對帳未完成不推,推播失敗只記 log 不擋對帳。
+//
 // 儲存比照 mt5-alerts.ts:DB 優先(CREATE TABLE IF NOT EXISTS,不走
 // migration),不可用退回 in-memory(測試環境無 DATABASE_URL 時)。
 // 排程是 in-process 60 秒 tick(比照 mt5-alerts checker),Render
@@ -309,6 +314,12 @@ async function ensureTable(db: Db): Promise<void> {
         sql`CREATE INDEX IF NOT EXISTS stock_predictions_kind_status_idx
             ON stock_predictions (kind, status, trade_date)`,
       );
+      await db.execute(
+        sql`CREATE TABLE IF NOT EXISTS stock_predict_notify_log (
+          trade_date text PRIMARY KEY,
+          notified_at bigint NOT NULL
+        )`,
+      );
     })().catch((err: unknown) => {
       ensurePromise = null;
       throw err;
@@ -331,6 +342,34 @@ async function withDb<T>(op: string, fn: (db: Db) => Promise<T>): Promise<T | un
 
 const memoryRows = new Map<string, PredictionRow>();
 const memKey = (kind: PredictKind, date: string, code: string) => `${kind}|${date}|${code}`;
+
+/** 對帳推播已推紀錄的 in-memory 備援(DB 可用時以 DB 為準)。 */
+const memoryNotified = new Set<string>();
+
+async function hasReconcileNotified(date: string): Promise<boolean> {
+  const fromDb = await withDb("notify_check", async (db) => {
+    const out = await db.execute(
+      sql`SELECT trade_date FROM stock_predict_notify_log WHERE trade_date = ${date}`,
+    );
+    const rows = (out as unknown as { rows?: unknown[] }).rows ?? [];
+    return rows.length > 0;
+  });
+  if (fromDb !== undefined) return fromDb;
+  return memoryNotified.has(date);
+}
+
+async function markReconcileNotified(date: string): Promise<void> {
+  const fromDb = await withDb("notify_mark", async (db) => {
+    await db.execute(
+      sql`INSERT INTO stock_predict_notify_log (trade_date, notified_at)
+          VALUES (${date}, ${Date.now()})
+          ON CONFLICT (trade_date) DO NOTHING`,
+    );
+    return true;
+  });
+  if (fromDb !== undefined) return;
+  memoryNotified.add(date);
+}
 
 function rowFromDb(r: Record<string, unknown>): PredictionRow {
   return {
@@ -472,6 +511,76 @@ export async function getLiveStats(): Promise<{ overall: HitStats; last20: HitSt
     last20: summarize(rows.filter((r) => last20Dates.has(r.tradeDate))),
     lastDate: datesDesc[0] ?? null,
   };
+}
+
+// ── 對帳結果推播(只推站主本人,一天一則) ─────────────────────────────
+
+export const PREDICT_REVIEW_URL = "https://donttalk.pages.dev/stock-app/predict.html";
+
+const DIRECTION_LABEL: Record<PredictDirection, string> = { up: "看漲", down: "看跌", flat: "盤整" };
+
+function pctText(rate: number | null): string {
+  return rate === null ? "—" : `${(rate * 100).toFixed(1)}%`;
+}
+
+/** 對帳推播文案(純函式):今日命中/命中率、三方向拆解、累積命中率、覆盤頁連結。 */
+export function buildReconcileNotifyText(date: string, todayRows: PredictionRow[], overall: HitStats): string {
+  const settled = todayRows.filter((r) => r.status === "reconciled");
+  const hits = settled.filter((r) => r.hit).length;
+  const byDir = (["up", "down", "flat"] as PredictDirection[])
+    .map((d) => {
+      const rows = settled.filter((r) => r.direction === d);
+      const h = rows.filter((r) => r.hit).length;
+      return `${DIRECTION_LABEL[d]} ${h}/${rows.length}`;
+    })
+    .join("・");
+  return [
+    `📊 台股盯盤預測對帳（${date}）`,
+    `今日命中 ${hits}/${settled.length}（${pctText(settled.length > 0 ? hits / settled.length : null)}）`,
+    byDir,
+    `累積命中率 ${pctText(overall.hitRate)}（${overall.hits}/${overall.total}・共 ${overall.days} 天）`,
+    `覆盤明細：${PREDICT_REVIEW_URL}`,
+  ].join("\n");
+}
+
+/**
+ * 當日 live 對帳全數結算(無 pending、至少一檔 reconciled)且尚未推過時,
+ * push 一則對帳結果給站主本人並落已推紀錄。回 true 表示這次有推。
+ * 對帳未完成/當日無預測/全 void/已推過/沒設 OWNER_LINE_USER_ID → 不推。
+ * 推播失敗只記 log、不落紀錄(排程之後會再試),不影響對帳主流程。
+ */
+export async function notifyReconcileResultIfNeeded(date: string): Promise<boolean> {
+  const owner = process.env.OWNER_LINE_USER_ID;
+  if (!owner) return false;
+  const rows = await listPredictions("live", date);
+  if (rows.some((r) => r.status === "pending")) return false;
+  const settled = rows.filter((r) => r.status === "reconciled");
+  if (settled.length === 0) return false;
+  if (await hasReconcileNotified(date)) return false;
+
+  const stats = await getLiveStats();
+  const text = buildReconcileNotifyText(date, rows, stats.overall);
+  let ok = false;
+  try {
+    // lib/line 一律動態 import(比照 party-bot / cwa / mt5-alerts 的 service 層慣例)。
+    const { pushMessages } = await import("../line");
+    ok = await pushMessages(owner, [{ type: "text", text }]);
+  } catch (err) {
+    predLog({ event: "reconcile_notify_failed", date, err: String(err) });
+    return false;
+  }
+  if (!ok) {
+    predLog({ event: "reconcile_notify_failed", date, err: "pushMessages returned false" });
+    return false;
+  }
+  await markReconcileNotified(date);
+  predLog({
+    event: "reconcile_notified",
+    date,
+    hits: settled.filter((r) => r.hit).length,
+    total: settled.length,
+  });
+  return true;
 }
 
 // ── 批次工作 ────────────────────────────────────────────────────────────
@@ -648,8 +757,10 @@ let schedulerStarted = false;
 let ticking = false;
 let lastPredictAttempt = 0;
 let lastReconcileAttempt = 0;
+let lastNotifyAttempt = 0;
 const PREDICT_RETRY_MS = 30 * 60_000;
 const RECONCILE_RETRY_MS = 15 * 60_000;
+const NOTIFY_RETRY_MS = 15 * 60_000;
 
 async function schedulerTick(): Promise<void> {
   const now = taipeiNow();
@@ -669,6 +780,11 @@ async function schedulerTick(): Promise<void> {
       lastReconcileAttempt = nowMs;
       await runReconcile(now.date, "live");
     }
+  }
+  // 對帳結算後推一則結果給站主(冪等判斷在 notifyReconcileResultIfNeeded 內)。
+  if (now.hhmm >= RECONCILE_AT && nowMs - lastNotifyAttempt >= NOTIFY_RETRY_MS) {
+    lastNotifyAttempt = nowMs;
+    await notifyReconcileResultIfNeeded(now.date);
   }
 }
 
@@ -697,4 +813,5 @@ export function startStockPredictScheduler(): void {
 /** 測試專用:清掉 in-memory 備援狀態(正式流程不要呼叫)。 */
 export function resetStockPredictState(): void {
   memoryRows.clear();
+  memoryNotified.clear();
 }
