@@ -117,7 +117,7 @@ test("查團:沒有團時回友善文字", async () => {
   assert.match(textOf(msgs), /目前沒有缺人的團/);
 });
 
-test("查團:Flex carousel 卡片內容與兩顆鈕", async () => {
+test("查團:Flex carousel 票根卡內容與兩顆鈕", async () => {
   const ev = await makeEvent();
   const msgs = await routeMessage("揪團", CTX, AMIN);
   assert.equal(msgs.length, 1);
@@ -128,9 +128,15 @@ test("查團:Flex carousel 卡片內容與兩顆鈕", async () => {
   const bubble = flex.contents.contents[0];
   const bubbleJson = JSON.stringify(bubble);
   assert.match(bubbleJson, /無盡夏的謊言/);
-  assert.match(bubbleJson, /劇本殺/);
-  assert.match(bubbleJson, /目前 3\/6 人・還缺 3 人/);
+  assert.match(bubbleJson, /劇本殺・6 人本/);
+  assert.match(bubbleJson, /900 元/);
+  assert.match(bubbleJson, /台北-優雅謀殺/);
   assert.match(bubbleJson, /缺 3 女/);
+  // v27 票根卡:開放態淡藍底、存根直字「加入」、缺額大字天藍
+  assert.equal(bubble.body.backgroundColor, "#F0F9FF");
+  assert.match(bubbleJson, /"text":"加"/);
+  assert.match(bubbleJson, /"text":"入"/);
+  assert.match(bubbleJson, /"text":"3","size":"xxl"/);
   const [joinBtn, detailBtn] = bubble.footer.contents;
   assert.equal(joinBtn.action.type, "postback");
   assert.equal(joinBtn.action.data, `s=party&act=join&code=${ev.code}`);

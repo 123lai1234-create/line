@@ -1,12 +1,11 @@
 import { textMessage, linkButton, type LineMessage } from "./flex";
 import {
   listPublicEvents,
+  listScripts,
   getEventByCode,
   joinEvent,
   firstWaitlistJoin,
-  formatNeed,
   formatEventWhen,
-  needBadges,
   PARTY_TYPE_LABELS,
   type PartyEventWithJoins,
   type PartyJoin,
@@ -14,6 +13,7 @@ import {
   type PartyScript,
   type PartyScriptReport,
 } from "./party";
+import { buildTicketFlexBubble, ticketFlexDataFromEvent } from "./party-ticket-flex";
 
 // ════════════════════════════════════════════════════════════════════════
 // 揪團 × LINE 機器人整合（不說小幫手的聊天入口）
@@ -83,60 +83,47 @@ export function partyWelcomeMessage(): LineMessage {
 
 const MAX_CARDS = 10;
 
-function partyBubble(ev: PartyEventWithJoins, baseUrl: string): LineMessage {
-  const place = ev.city ? `${ev.city}・${ev.venue}` : ev.venue;
-  const lines: LineMessage[] = [
-    { type: "text", text: PARTY_TYPE_LABELS[ev.type], size: "xs", weight: "bold", color: "#0EA5E9" },
-    { type: "text", text: `《${ev.title}》`, size: "xl", weight: "bold", color: "#0F172A", margin: "sm", wrap: true },
-    { type: "text", text: `🗓 ${formatEventWhen(ev)}`, size: "sm", color: "#334155", margin: "md", wrap: true },
-    { type: "text", text: `📍 ${place}`, size: "sm", color: "#334155", margin: "xs", wrap: true },
-    {
-      type: "text",
-      text: `👥 目前 ${ev.headcount}/${ev.seatsTotal} 人・還缺 ${ev.spotsLeft} 人`,
-      size: "sm",
-      weight: "bold",
-      color: "#0F172A",
-      margin: "xs",
-      wrap: true,
-    },
-  ];
-  const needText = formatNeed(ev);
-  if (needText) {
-    lines.push({ type: "text", text: `🎯 ${needText}`, size: "xs", color: "#64748B", margin: "xs", wrap: true });
-  }
-  const badges = needBadges(ev);
-  if (badges.length) {
-    lines.push({ type: "text", text: `🏷 ${badges.join("・")}`, size: "xs", color: "#64748B", margin: "xs", wrap: true });
-  }
-  if (ev.fee > 0) {
-    lines.push({ type: "text", text: `💰 每人 ${ev.fee} 元`, size: "xs", color: "#64748B", margin: "xs", wrap: true });
-  }
-  return {
-    type: "bubble",
-    size: "mega",
-    body: { type: "box", layout: "vertical", paddingAll: "20px", spacing: "none", contents: lines },
-    footer: {
-      type: "box",
-      layout: "vertical",
-      paddingAll: "12px",
-      spacing: "sm",
-      contents: [
-        {
-          type: "button",
-          style: "primary",
-          height: "sm",
-          color: "#0F172A",
-          action: {
-            type: "postback",
-            label: "加入",
-            data: `s=party&act=join&code=${ev.code}`,
-            displayText: `報名《${ev.title}》`,
-          },
+/**
+ * v27：carousel 卡片本體改用 Flex 票根卡（party-ticket-flex，與 /g
+ * 分享同一張卡：左封面、規格/日期/地點/價格、缺額大字、存根「加入」），
+ * spec 前綴分類標籤比照舊卡第一列；footer 兩顆鈕（加入 postback／
+ * 看詳情）原樣保留——聊天內申請入口與流程不變，點卡片本體開 /g 頁。
+ */
+function partyBubble(
+  ev: PartyEventWithJoins,
+  baseUrl: string,
+  script?: PartyScript | null,
+): LineMessage {
+  const data = ticketFlexDataFromEvent(ev, {
+    script: script ?? null,
+    url: `${baseUrl}/g/${ev.code}`,
+  });
+  data.spec = data.spec
+    ? `${PARTY_TYPE_LABELS[ev.type]}・${data.spec}`
+    : PARTY_TYPE_LABELS[ev.type];
+  const bubble = buildTicketFlexBubble(data) as Record<string, unknown>;
+  bubble.footer = {
+    type: "box",
+    layout: "vertical",
+    paddingAll: "12px",
+    spacing: "sm",
+    contents: [
+      {
+        type: "button",
+        style: "primary",
+        height: "sm",
+        color: "#0F172A",
+        action: {
+          type: "postback",
+          label: "加入",
+          data: `s=party&act=join&code=${ev.code}`,
+          displayText: `報名《${ev.title}》`,
         },
-        linkButton("看詳情", `${baseUrl}/g/${ev.code}`, "#64748B"),
-      ],
-    },
-  } as LineMessage;
+      },
+      linkButton("看詳情", `${baseUrl}/g/${ev.code}`, "#64748B"),
+    ],
+  };
+  return bubble as LineMessage;
 }
 
 /** 「揪團」回覆：缺人中的團做成 Flex carousel；一團都沒有時回友善文字。 */
@@ -148,11 +135,24 @@ export async function partyCarouselReply(): Promise<LineMessage[]> {
     return [textMessage("目前沒有缺人的團 🙏 有新團的時候主揪會再揪大家！")];
   }
   const base = partyPublicBaseUrl();
+  // 票根卡規格列要帶目錄劇本的類型標籤；目錄讀不到就用事件欄位組卡。
+  let scriptByKey = new Map<string, PartyScript>();
+  try {
+    const scripts = await listScripts();
+    scriptByKey = new Map(scripts.map((s) => [`${s.kind}:${s.name}`, s]));
+  } catch {
+    scriptByKey = new Map();
+  }
   return [
     {
       type: "flex",
       altText: `揪團・目前缺人的團（${events.length} 團）`,
-      contents: { type: "carousel", contents: events.map((ev) => partyBubble(ev, base)) },
+      contents: {
+        type: "carousel",
+        contents: events.map((ev) =>
+          partyBubble(ev, base, scriptByKey.get(`${ev.type}:${ev.title}`) ?? null),
+        ),
+      },
     },
   ];
 }

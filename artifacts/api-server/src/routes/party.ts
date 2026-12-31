@@ -60,11 +60,13 @@ import {
   notifyOwnerOfQuestion,
   notifyOwnerOfScriptReport,
   notifyWaitlistSpotAvailable,
+  partyReviewUrl,
 } from "../lib/services/party-bot";
 import { SESSION_COOKIE_NAME, SESSION_MAX_AGE_MS, createSessionToken, isValidSessionToken } from "../lib/auth";
 import { verifyLiffIdToken } from "../lib/services/liff-auth";
 import { loadDefaultPng, renderOgPng } from "../lib/services/party-og";
 import { renderTicketPng } from "../lib/services/party-ticket";
+import { buildTicketFlexMessage, ticketFlexDataFromEvent } from "../lib/services/party-ticket-flex";
 import { PARTY_SPOT_META, PARTY_SPOT_UNMATCHED } from "../lib/services/party-spot-data";
 
 // ════════════════════════════════════════════════════════════════════════
@@ -211,6 +213,18 @@ function renderEventPage(
       : ev.dateText
     : `${fmtMD(ev.startsAt)} ${fmtWD(ev.startsAt)} ${ev.timeText || fmtT(ev.startsAt)}`;
   const shareText = `《${ev.title}》${whenShort}・${placeText}／${shareStatus}${ev.canCrossdress ? "（可反串）" : ""}`;
+  // v27：LIFF 分享到 LINE 改送 Flex 票根卡（形式照範本票根、配色用
+  // 本站 Flex 語言）；欄位與票券圖共用同一批組字，點卡開團頁
+  // （有 LIFF 走 LIFF 深連結）。PNG 票券圖保留給存圖片與 OG 預覽。
+  const ticketFlex = buildTicketFlexMessage(
+    ticketFlexDataFromEvent(ev, {
+      script: sc,
+      url: liffId ? partyReviewUrl(ev.code) : pageUrl,
+      placeText,
+      specText,
+      whenText: whenShort,
+    }),
+  );
 
   // 這一團（範本定義清單：時長/新手/反串/地址；有資料才列）
   const facts: Array<[string, string, string?]> = [];
@@ -327,7 +341,7 @@ function renderEventPage(
   <div id="toast" hidden>已複製連結</div>
 </article>
 <script>window.__PARTY__ = { code: ${JSON.stringify(ev.code)}, liffId: ${JSON.stringify(liffId)}, joinable: ${joinable}, waitlistMode: ${waitlistMode}, closed: ${closed}, full: ${full}, eventId: ${JSON.stringify(ev.id)}, isAdmin: ${opts.isAdmin} };</script>
-<script>window.__TICKET__ = { title: ${JSON.stringify(ev.title)}, spec: ${JSON.stringify(specText)}, when: ${JSON.stringify(whenText)}, place: ${JSON.stringify(placeText)}, price: ${JSON.stringify(feeText)}, status: ${JSON.stringify(ticketStatus)}, subsidy: ${JSON.stringify(subsidyBadgeText(ev.subsidy))}, cover: ${JSON.stringify(ev.coverUrl || "")}, full: ${full}, url: ${JSON.stringify(pageUrl)}, ticket: ${JSON.stringify(`${baseUrl(req)}/ticket/${ev.code}.png`)}, text: ${JSON.stringify(shareText)} };</script>
+<script>window.__TICKET__ = { title: ${JSON.stringify(ev.title)}, spec: ${JSON.stringify(specText)}, when: ${JSON.stringify(whenText)}, place: ${JSON.stringify(placeText)}, price: ${JSON.stringify(feeText)}, status: ${JSON.stringify(ticketStatus)}, subsidy: ${JSON.stringify(subsidyBadgeText(ev.subsidy))}, cover: ${JSON.stringify(ev.coverUrl || "")}, full: ${full}, url: ${JSON.stringify(pageUrl)}, ticket: ${JSON.stringify(`${baseUrl(req)}/ticket/${ev.code}.png`)}, text: ${JSON.stringify(shareText)}, flex: ${JSON.stringify(ticketFlex)} };</script>
 ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>' : ""}
 <script>
 (function () {
@@ -355,13 +369,22 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   var shareText = TK.text || (TK.title + "｜" + TK.when + " " + TK.place);
   var shLine = document.getElementById("shLine");
   if (shLine) shLine.addEventListener("click", function () {
-    // v26：LINE 群組——LIFF shareTargetPicker 分享票券圖；非 LIFF 環境退回複製網址
+    // v27：LINE 群組——LIFF shareTargetPicker 改送 Flex 票根卡；
+    // Flex 送失敗退回 v26 票券圖訊息、再失敗退回複製網址；
+    // 非 LIFF 環境直接複製網址。
     var fallback = function () {
       if (navigator.clipboard) navigator.clipboard.writeText(TK.url).then(function () { toast("已複製連結（在 LINE App 內開啟可直接分享票券）"); }).catch(function () {});
     };
+    var imgMsg = [{ type: "image", originalContentUrl: TK.ticket, previewImageUrl: TK.ticket }];
     try {
       if (window.liff && cfg.liffId && liff.isInClient() && liff.shareTargetPicker) {
-        liff.shareTargetPicker([{ type: "image", originalContentUrl: TK.ticket, previewImageUrl: TK.ticket }]).catch(fallback);
+        if (TK.flex) {
+          liff.shareTargetPicker([TK.flex]).catch(function () {
+            liff.shareTargetPicker(imgMsg).catch(fallback);
+          });
+        } else {
+          liff.shareTargetPicker(imgMsg).catch(fallback);
+        }
       } else fallback();
     } catch (e) { fallback(); }
   });
