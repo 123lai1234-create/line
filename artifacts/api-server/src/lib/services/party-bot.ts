@@ -274,7 +274,7 @@ function ownerApplicationBubble(
  * v28：站主實測截圖回報申請通知同內容來兩則（Flex 卡＋文字版），
  * 明令只要出現一次——kind="apply" 改只推 Flex 卡一則，文字版整則
  * 拿掉（Flex 卡本體已含申請者／聯絡／備註／人數與審核鈕，資訊不缺）。
- * 候補（waitlist）仍維持 Flex＋文字兩則，不在本單範圍，未動。
+ * v29：候補（waitlist）比照辦理——同樣只推 Flex 卡一則，文字版拿掉。
  */
 export async function notifyOwnerOfApplication(
   ev: PartyEventWithJoins,
@@ -291,17 +291,7 @@ export async function notifyOwnerOfApplication(
       contents: ownerApplicationBubble(ev, join, kind),
     } as LineMessage,
   ];
-  // v28：申請只推 Flex 一則（見函式頭註）；候補暫仍附文字版，未動。
-  if (isWl) {
-    const lines = [`《${ev.title}》收到新候補：${join.displayName}`];
-    if (join.contact) lines.push(`聯絡：${join.contact}`);
-    if (join.note) lines.push(`備註：${join.note}`);
-    lines.push(
-      `目前 ${ev.headcount}/${ev.seatsTotal} 人（候補共 ${ev.waitlistCount} 人）——點連結看這筆候補`,
-    );
-    lines.push(`審核連結：${partyReviewUrl(ev.code, join.id)}`);
-    messages.push({ type: "text", text: lines.join("\n") } as LineMessage);
-  }
+  // v28/v29：申請與候補都只推 Flex 一則（見函式頭註），不再附文字版。
   try {
     const { pushMessages } = await lineApi();
     await pushMessages(owner, messages);

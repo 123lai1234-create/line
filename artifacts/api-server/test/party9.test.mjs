@@ -265,7 +265,8 @@ test("候補比照：滿團候補申請也推主揪（候補版卡＋focus 連�
 
   const ownerPushes = pushesTo(OWNER);
   assert.equal(ownerPushes.length, 1);
-  const [flexMsg, textMsg] = ownerPushes[0].messages;
+  assert.equal(ownerPushes[0].messages.length, 1); // v29：候補也只推 Flex 一則（比照 v28 申請）
+  const [flexMsg] = ownerPushes[0].messages;
   assert.match(flexMsg.altText, /收到新候補：小寶/);
   const bubbleJson = JSON.stringify(flexMsg.contents);
   assert.match(bubbleJson, /揪團新候補/);
@@ -276,7 +277,6 @@ test("候補比照：滿團候補申請也推主揪（候補版卡＋focus 連�
     btn.action.uri,
     `https://liff.line.me/2013488028-YjRzqzN3/g/${ev.code}?focus=${w.body.join.id}`,
   );
-  assert.match(textMsg.text, /收到新候補：小寶/);
 });
 
 test("群組連結：接受後才揭露（status＋接受通知），pending／外人拿不到", async () => {

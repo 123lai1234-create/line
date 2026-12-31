@@ -195,11 +195,32 @@ test("站主開團驗證：爛資料 400", async () => {
     { title: "x", startsAt: FUTURE, venue: "x", seatsTotal: 6, hostName: "驗證五", needNote: "長".repeat(101) },
     { title: "x", startsAt: FUTURE, venue: "x", seatsTotal: 6, hostName: "驗證六", contactNote: "長".repeat(201) },
     { title: "x", startsAt: "abc", venue: "x", seatsTotal: 6, hostName: "驗證七" },
+    // v29：過去日期（站主實測 2026/11/18 照樣建團的回歸防線）
+    { title: "x", startsAt: PAST, venue: "x", seatsTotal: 6, hostName: "驗證八" },
   ];
   for (const c of cases) {
     const { status } = await createOwner(c);
     assert.equal(status, 400, JSON.stringify(c));
   }
+});
+
+test("v29 開團日期：過去日期 400 且錯誤講明；日期待定（無日期）照常 201", async () => {
+  const past = await createOwner({ title: "過去團", startsAt: PAST, venue: "x", seatsTotal: 6, hostName: "驗證九" });
+  assert.equal(past.status, 400);
+  assert.match(past.body.error, /過去/);
+
+  // 今天的團可以開（日期粒度：今天整天合法，時間早於現在也行）。
+  // 「今天」照 Asia/Taipei 算，不受測試機本地時區影響。
+  const tp = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const tg = (t) => tp.find((p) => p.type === t).value;
+  const todayStart = Date.parse(`${tg("year")}-${tg("month")}-${tg("day")}T00:05:00+08:00`);
+  const today = await createOwner({ title: "今天團", startsAt: todayStart, venue: "x", seatsTotal: 6, hostName: "驗證九" });
+  assert.equal(today.status, 201, JSON.stringify(today.body));
+
+  // 日期待定：沒有 startsAt、只有 dateText → 合法
+  const tbd = await createOwner({ title: "待定團", dateText: "六月假日晚上", venue: "x", seatsTotal: 6, hostName: "驗證九" });
+  assert.equal(tbd.status, 201, JSON.stringify(tbd.body));
+  assert.equal(tbd.body.event.dateText, "六月假日晚上");
 });
 
 test("缺額公式（v14）：pending 不佔位、收了才佔位，accepted 滿了新申請 409", async () => {
@@ -274,15 +295,15 @@ test("公開首頁（v9 照 que1go 結構）：標語、缺人團清單、翻翻
   assert.equal(esc.status, 201);
   escapeCode = esc.body.event.code;
 
-  const past = await createOwner({
-    title: "過期團",
-    startsAt: PAST,
-    city: "台北",
-    venue: "舊場地",
-    seatsTotal: 6,
-    hostName: "主揪丁",
+  // v29：開團 API 已擋過去日期，「過期團」fixture 改走 service 層直接種
+  // （本段要驗的是首頁排除過期團，不是 API 建團）。
+  await mod.partyService.createEvent({
+    type: "larp", title: "過期團", startsAt: PAST, city: "台北", venue: "舊場地",
+    fee: 0, seatsTotal: 6, seatsTaken: 0, needNote: "", needMale: 0, needFemale: 0,
+    needAny: 0, canCrossdress: false, beginnerOk: false, roleNote: "",
+    contactNote: "", coverUrl: "", subsidy: "", groupUrl: "", memberNote: "",
+    dateText: "", timeText: "", hostName: "主揪丁",
   });
-  assert.equal(past.status, 201);
 
   const home = await (await fetch(`${base}/party`)).text();
   assert.match(home, /property="og:title" content="不說揪團｜台灣劇本殺揪團、密室揪團"/);

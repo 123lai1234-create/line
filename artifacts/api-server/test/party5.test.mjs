@@ -253,6 +253,14 @@ test("改時間：更新＋只通知有 userId 的報名者＋站主完成通知
   });
   assert.equal(bad.status, 400);
 
+  // v29：改時間也不能改到過去日期
+  const pastBad = await adminJson(`/api/party-admin/events/${ev.id}/reschedule`, {
+    method: "POST",
+    body: JSON.stringify({ startsAt: Date.parse("2020-01-01T19:00:00+08:00") }),
+  });
+  assert.equal(pastBad.status, 400);
+  assert.match(pastBad.body.error, /過去/);
+
   const res = await adminJson(`/api/party-admin/events/${ev.id}/reschedule`, {
     method: "POST",
     body: JSON.stringify({ startsAt: LATER }),

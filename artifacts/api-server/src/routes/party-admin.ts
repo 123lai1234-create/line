@@ -21,6 +21,7 @@ import {
   listScriptReports,
   listScriptsCatalog,
   listVenuesCatalog,
+  pastEventDateError,
   removeJoin,
   setEventStatus,
   updateEventGroupUrl,
@@ -197,6 +198,12 @@ router.post("/party-admin/events/:id/reschedule", requireAuth, async (req, res) 
   const startsAt = Number((req.body as Record<string, unknown> | undefined)?.startsAt);
   if (!Number.isFinite(startsAt) || startsAt <= 0) {
     res.status(400).json({ error: "startsAt 必須是 epoch ms" });
+    return;
+  }
+  // v29：改時間也不能改到過去日期（與開團同一條規則）。
+  const pastErr = pastEventDateError(startsAt);
+  if (pastErr) {
+    res.status(400).json({ error: pastErr });
     return;
   }
   const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;

@@ -2786,6 +2786,16 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   var $ = function (id) { return document.getElementById(id); };
   function show(id) { $(id).classList.remove("hidden"); }
   function hide(id) { $(id).classList.add("hidden"); }
+  // v29：今天（Asia/Taipei）的日期 key（YYYY-MM-DD）——日期欄下限與
+  // 送出前「不可選過去日期」檢查共用（後端也會再驗一次）。
+  function todayKey() {
+    try {
+      return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    } catch (e) {
+      var d = new Date();
+      return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+    }
+  }
   // 日期/時間欄改點選：點欄位任意位置就跳出原生日曆/時鐘點選（showPicker），
   // 不用打字；開團的 #fDate/#fTime 與清單卡的改時間 .act-time 都走這條委派。
   // 不支援 showPicker 的舊瀏覽器自動退回原生行為（點右側圖示開 picker）。
@@ -3211,6 +3221,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     applyKindWording();
     loadCatalog();
     loadVenues();
+    // v29：日期欄下限設今天，日曆直接翻不到過去（後端仍會再驗）。
+    $("fDate").min = todayKey();
     // v17：分類切換——先存舊分類的已選狀態、換文案、再取新分類的
     // 狀態；目錄與場地照新分類重新抓（kind 參數本來就有）。
     $("fType").addEventListener("change", function () {
@@ -3303,6 +3315,11 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   $("createBtn").addEventListener("click", function () {
     var dateTbd = $("fDateTbd").checked;
     var timeTbd = $("fTimeTbd").checked;
+    // v29：有填日期就不准是過去（日期待定不在此擋）；後端也會再驗。
+    if (!dateTbd && $("fDate").value && $("fDate").value < todayKey()) {
+      $("createMsg").textContent = "日期不能選過去的日期，請選今天或之後的日期（日期未定的話請勾「日期待定」）。";
+      return;
+    }
     // 時間待定但有日期：startsAt 用當天 19:00 當錨點（顯示走 timeText）。
     var when = 0;
     if (!dateTbd && $("fDate").value) {
@@ -3346,7 +3363,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           "<div class='d-head'><b>草稿 " + (i + 1) + "</b><button type='button' class='danger' data-rm='" + i + "'>移除</button></div>" +
           "<div class='d-grid'>" +
           "<div><label>劇名</label><input data-i='" + i + "' data-k='title' value=''></div>" +
-          "<div><label>日期時間（沒選＝用右邊待定文字）</label><input type='datetime-local' data-i='" + i + "' data-k='dt' value='" + dtVal + "'></div>" +
+          "<div><label>日期時間（沒選＝用右邊待定文字）</label><input type='datetime-local' min='" + todayKey() + "T00:00' data-i='" + i + "' data-k='dt' value='" + dtVal + "'></div>" +
           "<div><label>日期待定文字</label><input data-i='" + i + "' data-k='dateText' placeholder='例：六月假日'></div>" +
           "<div><label>地點（店名）</label><input data-i='" + i + "' data-k='venue'></div>" +
           "<div><label>城市</label><input data-i='" + i + "' data-k='city'></div>" +
@@ -3595,6 +3612,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           "<details class='ev-more'><summary>更多操作（改時間／取消整團）</summary><div class='actions'><input type='datetime-local' step='900' class='act-time' style='flex:1;min-height:44px'><button class='sub act-reschedule'>改時間（通知報名者）</button><button class='danger act-cancel'>取消整團（通知報名者）</button></div></details>" +
           "<div class='actions'><input type='url' class='act-group' style='flex:1;min-height:44px' placeholder='LINE 群組邀請連結（https://line.me/ti/g/…）'><button class='sub act-group-save'>存群組連結</button></div>" +
           "<div class='actions'><button class='sub act-testjoin'>🧪 送測試申請（練審核）</button></div>";
+        // v29：改時間欄下限設今天（後端仍會再驗過去日期）。
+        card.querySelector(".act-time").min = todayKey() + "T00:00";
         card.querySelector(".ev-title").textContent = "《" + ev.title + "》";
         var subTxt = ev.subsidy ? (/^\\d+$/.test(String(ev.subsidy).trim()) ? "↓補貼 " + Number(ev.subsidy) + " 元" : "主揪補貼：" + ev.subsidy) : "";
         function paintMeta() {
@@ -3722,11 +3741,14 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         card.querySelector(".act-reschedule").addEventListener("click", function () {
           var v = card.querySelector(".act-time").value;
           if (!v) { alert("先選新的日期時間"); return; }
+          // v29：改時間不能改到過去日期（後端也會再驗）。
+          if (v.slice(0, 10) < todayKey()) { alert("日期不能選過去的日期，請選今天或之後的日期。"); return; }
           var ts = new Date(v).getTime();
           if (!confirm("要把《" + ev.title + "》改到 " + v.replace("T", " ") + " 嗎？會用 LINE 通知所有有留身分的報名者。")) return;
           fetch("/api/party-admin/events/" + ev.id + "/reschedule", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ startsAt: ts }) })
             .then(function (r) { return r.json(); })
             .then(function (b) {
+              if (b && b.error) { alert(b.error); return; }
               if (b && b.notify) alert("已改時間，通知了 " + b.notify.notified + " 位報名者" + (b.notify.skipped ? "（" + b.notify.skipped + " 位無 LINE 身分未通知）" : "") + "。");
               loadList();
             });

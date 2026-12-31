@@ -1581,6 +1581,32 @@ export function cleanGroupUrl(v: unknown): string | null {
   return t;
 }
 
+/** v29：把 epoch ms 換成 Asia/Taipei 的日期 key（YYYY-MM-DD），供日期先後比對。 */
+export function taipeiDateKey(ms: number): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(ms));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+/**
+ * v29：日期不可早於今天（Asia/Taipei、日期粒度——今天整天都算合法）。
+ * 站主實測開團選了過去日期（2026/11/18）照樣建團成功、還被系統當
+ * 已結束（管理卡片按鈕變「重新開啟」）才補此驗。開團（validateCreateEvent）
+ * 與改時間（reschedule route）共用；日期待定沒有日期、不走這支。
+ * 合法回 null，不合法回給人看的錯誤訊息。
+ */
+export function pastEventDateError(startsAt: number, now: number = Date.now()): string | null {
+  if (!Number.isFinite(startsAt) || startsAt <= 0) return null;
+  return taipeiDateKey(startsAt) < taipeiDateKey(now)
+    ? "日期不能選過去的日期，請選今天或之後的日期（日期未定的話請用「日期待定」）"
+    : null;
+}
+
 export function validateCreateEvent(
   raw: Record<string, unknown>,
 ): { ok: true; value: CreateEventInput } | { ok: false; error: string } {
@@ -1618,6 +1644,12 @@ export function validateCreateEvent(
   }
   if (dateText && Number.isFinite(startsAt) && startsAt < 0) {
     return { ok: false, error: "startsAt 必須是 epoch ms" };
+  }
+  // v29：有確定日期（非日期待定）時，日期不可早於今天（Asia/Taipei）。
+  // 待定（dateText 非空）沒有日期、startsAt 只是錨點，不在此擋。
+  if (!dateText) {
+    const pastErr = pastEventDateError(startsAt);
+    if (pastErr) return { ok: false, error: pastErr };
   }
   const fee = Number(raw.fee ?? 0);
   if (!Number.isInteger(fee) || fee < 0 || fee > 100000) {
