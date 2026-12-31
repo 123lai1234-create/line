@@ -3274,6 +3274,9 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   .draft .d-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
   .draft label { margin-top: 4px; }
   .sharebar { position: sticky; bottom: 12px; background: #1d2733; border: 1px solid #2c313a; border-radius: 12px; padding: 10px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; z-index: 5; margin-top: 12px; }
+  /* v47：站主定版——「LINE 群組」分享鈕一律 LINE 綠 #06C755（公開頁
+     .bt.lgreen 早有，管理頁 sharebar 這顆漏了，他 2026-12-31 截圖指出） */
+  #shareMultiLine { background: #06C755; color: #fff; }
   .needs-adj { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 8px 0 2px; color: #9fb0c3; font-size: 13.5px; }
   .needs-adj button { min-width: 36px; min-height: 36px; padding: 2px 8px; }
   .needs-adj b { min-width: 18px; text-align: center; color: #e8edf3; }

@@ -291,12 +291,14 @@ test("/g 頁：票券圖與 OG 圖走後端直連網址，人點的網址維持�
   assert.ok(html.includes("#shLine"), "LINE 綠應套在 #shLine 按鈕上");
 });
 
-test("/party-admin：沒有「只看玩過」切換，彙總行顯示已隱藏本數", async () => {
+test("/party-admin：舊 playedOnly 切換已移除，彙總行顯示已隱藏本數（v46 改版見 party28）", async () => {
   const res = await realFetch(`${base}/party-admin`, { headers: { cookie } });
   assert.equal(res.status, 200);
   const html = await res.text();
-  assert.ok(!html.includes('id="playedOnly"'), "管理頁不應再有 playedOnly 切換");
-  assert.ok(!html.includes("只看玩過"), "管理頁不應再有「只看玩過」文案");
+  assert.ok(!html.includes('id="playedOnly"'), "管理頁不應再有舊 playedOnly 切換");
+  // v46（2026-12-31 站主要求）：玩過篩選以 playedSel 下拉加回（含
+  // 「只看玩過」選項），預設仍是未玩過；細節斷言在 party28。
+  assert.ok(html.includes('id="playedSel"'), "管理頁應有 v46 的 playedSel 玩過篩選");
   assert.ok(html.includes("playedHidden"), "彙總行應讀 summary.playedHidden 顯示隱藏本數");
 });
 

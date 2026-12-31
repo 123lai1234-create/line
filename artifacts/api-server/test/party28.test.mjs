@@ -123,6 +123,16 @@ test("v46：?played=all 總數 = 預設 + 只看玩過", async () => {
   assert.equal(all.scripts.length, def.scripts.length + only.scripts.length);
 });
 
+test("v47：管理頁 sharebar 的 LINE 群組鈕是 LINE 綠 #06C755", async () => {
+  const res = await realFetch(`${base}/party-admin`);
+  const html = await res.text();
+  assert.ok(html.includes('id="shareMultiLine"'), "sharebar 應有 LINE 群組鈕");
+  assert.ok(
+    /#shareMultiLine\s*\{\s*background:\s*#06C755/i.test(html),
+    "LINE 群組鈕應有 #06C755 綠底規則（站主定版）",
+  );
+});
+
 test("v46：管理頁有玩過篩選下拉與徽章產生端", async () => {
   const res = await realFetch(`${base}/party-admin`);
   const html = await res.text();
