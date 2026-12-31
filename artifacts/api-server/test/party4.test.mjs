@@ -111,8 +111,14 @@ async function adminJson(pathname, init = {}) {
 }
 
 test("抓取種子：手寫對應、來源標記、密室目錄與城市清單", async () => {
-  const all = await adminJson("/api/party-admin/scripts");
-  assert.equal(all.status, 200);
+  // v34：讀取改背景觸發 sync、種子改在背景植入；輪詢等落地。
+  let all = { status: 200, body: { scripts: [] } };
+  for (let i = 0; i < 50; i++) {
+    all = await adminJson("/api/party-admin/scripts");
+    assert.equal(all.status, 200);
+    if (all.body.scripts.length > 500) break;
+    await new Promise((res) => setTimeout(res, 100));
+  }
   assert.ok(all.body.scripts.length > 500, `目錄總數應含抓取種子，實際 ${all.body.scripts.length}`);
   const byName = new Map(all.body.scripts.map((s) => [s.name, s]));
   // 手寫種子兩本的已知對應（抓取資料未收錄這兩本，不被覆蓋）

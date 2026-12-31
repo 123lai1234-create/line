@@ -388,6 +388,73 @@ function errInfo(err: unknown): Record<string, unknown> {
   return info;
 }
 
+// ── v34 DB 逾時基礎設施 ────────────────────────────────────────
+// 2026-12-31 正式環境全 party 頁卡死根因（程式可證）：
+//   1. @workspace/db 的 pg Pool 沒設任何逾時（statement_timeout／
+//      query_timeout／connectionTimeoutMillis 全缺）——一句等鎖的
+//      DDL 或卡在半死連線上的查詢可以無限期不回。
+//   2. syncFromDb 用單一 syncInFlight promise 去重，其中任何一句
+//      execute 永不 settle，整個 promise 永遠不結算、in-flight
+//      槽位永遠不清。
+//   3. 每個讀取 getter 都 await 那個 promise（events 非空時還每讀
+//      必跑完整 sync：探針＋約 45 句 DDL＋9 表載入）→ 一句卡死，
+//      全站 party 頁永久空白，直到 process 重啟；重啟後開機 sync
+//      又撞同一顆殭屍鎖，立刻再死。
+// 修法：party 的每句 DB 呼叫一律過 withTimeout（預設 15 秒，
+// PARTY_DB_TIMEOUT_MS 可調，測試用小值）；DDL 另進交易用
+// SET LOCAL 把 lock_timeout 壓到 5 秒；讀取路徑改背景觸發 sync、
+// 永不 await（見 ensureSyncedForRead）。
+const DB_STMT_TIMEOUT_MS = ((): number => {
+  const v = Number(process.env.PARTY_DB_TIMEOUT_MS);
+  return Number.isFinite(v) && v > 0 ? v : 15_000;
+})();
+
+export class PartyDbTimeoutError extends Error {
+  readonly code = "PARTY_DB_TIMEOUT";
+  constructor(label: string, ms: number) {
+    super(`party db statement timed out after ${ms}ms (${label})`);
+    this.name = "PartyDbTimeoutError";
+  }
+}
+
+/** Promise.race 逾時包裝：underlying promise 超時後仍會在背景跑完
+ * （race 已掛 handler，不會 unhandled rejection），但呼叫端保證在
+ * ms 內拿到結果或 PartyDbTimeoutError，永不無限等待。 */
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new PartyDbTimeoutError(label, ms)), ms);
+    timer.unref?.();
+  });
+  return Promise.race([p, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+/** 遞迴收集 err 與 cause 鏈上的 code（比照 errInfo 的走法）。 */
+function errorCodes(err: unknown): string[] {
+  const codes: string[] = [];
+  let cur: unknown = err;
+  let depth = 0;
+  while (cur != null && depth < 6) {
+    const c = (cur as { code?: unknown }).code;
+    if (c != null) codes.push(String(c));
+    cur = (cur as { cause?: unknown }).cause;
+    depth += 1;
+  }
+  return codes;
+}
+
+/** 是否為「等鎖／逾時」型錯誤：55P03 lock_not_available、
+ * 57014 query_canceled（statement_timeout）、自家 race 逾時。
+ * 這類錯誤代表 DB 端可能有殭屍 backend 佔鎖 → 觸發清鎖。 */
+function isLockishError(err: unknown): boolean {
+  if (err instanceof PartyDbTimeoutError) return true;
+  return errorCodes(err).some(
+    (c) => c === "55P03" || c === "57014" || c === "PARTY_DB_TIMEOUT",
+  );
+}
+
 // ── 儲存層（DB + in-memory 雙軌，比照 mt5-quotes） ─────────────────
 
 /** v20：「問主揪」私訊（對照缺一角單團頁）——只有主揪看得到，
@@ -474,12 +541,59 @@ const memory: PartyStore = {
 type DbModule = typeof import("@workspace/db");
 type Db = DbModule["db"];
 
-let dbModulePromise: Promise<DbModule | null> | null = null;
-function loadDbModule(): Promise<DbModule | null> {
-  if (!dbModulePromise) {
-    dbModulePromise = import("@workspace/db").catch(() => null);
+let rawDbModulePromise: Promise<DbModule | null> | null = null;
+function loadRawDbModule(): Promise<DbModule | null> {
+  if (!rawDbModulePromise) {
+    rawDbModulePromise = import("@workspace/db").catch(() => null);
   }
-  return dbModulePromise;
+  return rawDbModulePromise;
+}
+
+/**
+ * 把 db.execute 包上 race 逾時（v34）：party 經手的所有 SQL 都從
+ * loadDbModule 拿到的 wrapped db 出去，保證每句最慢
+ * DB_STMT_TIMEOUT_MS 必回（結果或逾時錯誤）。其他屬性
+ * （transaction 等）原樣綁回 target 透傳。
+ */
+function withStmtTimeout(db: Db): Db {
+  return new Proxy(db, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target) as unknown;
+      if (prop === "execute" && typeof value === "function") {
+        return (...args: unknown[]) =>
+          withTimeout(
+            (value as (...a: unknown[]) => Promise<unknown>).apply(target, args),
+            DB_STMT_TIMEOUT_MS,
+            "db.execute",
+          );
+      }
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+let wrappedDbCache: { raw: unknown; wrapped: DbModule } | null = null;
+
+/**
+ * party 資料層的 DB 入口：
+ * - @workspace/db 有 partyDb（= 有設 PARTY_DATABASE_URL，專用 pool）
+ *   時優先用它，party 流量與主站 DB 完全隔離；沒設就沿用共用 db，
+ *   行為與 v33 以前完全相同（向後相容）。
+ * - 回傳的 db 一律過 withStmtTimeout 包裝（每句 15 秒上限）。
+ * - 測試注入（__setPartyDbModuleForTest）走同一條包裝路徑。
+ */
+async function loadDbModule(): Promise<DbModule | null> {
+  const raw = await loadRawDbModule();
+  if (!raw) return null;
+  if (wrappedDbCache?.raw === raw) return wrappedDbCache.wrapped;
+  const rawAny = raw as unknown as { db: Db; partyDb?: Db | null };
+  const usingPartyDb = rawAny.partyDb != null;
+  const wrapped = { db: withStmtTimeout(rawAny.partyDb ?? rawAny.db) } as DbModule;
+  if (usingPartyDb) {
+    partyLog({ msg: "party db source: dedicated PARTY_DATABASE_URL pool" });
+  }
+  wrappedDbCache = { raw, wrapped };
+  return wrapped;
 }
 
 /**
@@ -491,20 +605,19 @@ function loadDbModule(): Promise<DbModule | null> {
  * 不快取結果（ensurePromise 清掉），下次呼叫會重試 DDL。
  */
 let ensurePromise: Promise<number> | null = null;
+/** 最近一次 DDL 批次是否撞到等鎖/逾時型錯誤（doSyncFromDb 據此
+ * 決定要不要觸發清鎖＋重試）。ensureTables 開始時歸零。 */
+let lastEnsureLockish = false;
 async function ensureTables(db: Db): Promise<number> {
   if (!ensurePromise) {
     ensurePromise = (async () => {
-      let failures = 0;
-      let stmtNo = 0;
-      const runStmt = async (q: Parameters<Db["execute"]>[0]): Promise<void> => {
-        stmtNo += 1;
-        const n = stmtNo;
-        try {
-          await db.execute(q);
-        } catch (err) {
-          failures += 1;
-          partyLog({ msg: "ensureTables statement failed", statement: n, ...errInfo(err) });
-        }
+      lastEnsureLockish = false;
+      // v34：runStmt 只收集語句，整批在 runDdlBatch 裡進單一交易
+      // 執行（SET LOCAL lock_timeout/statement_timeout＋逐句
+      // SAVEPOINT 容錯），不再逐句裸打 db.execute 無限等鎖。
+      const stmts: Parameters<Db["execute"]>[0][] = [];
+      const runStmt = (q: Parameters<Db["execute"]>[0]): void => {
+        stmts.push(q);
       };
       await runStmt(
         sql`CREATE TABLE IF NOT EXISTS party_events (
@@ -774,21 +887,93 @@ async function ensureTables(db: Db): Promise<number> {
           created_at bigint NOT NULL
         )`,
       );
-      if (failures > 0) {
-        partyLog({ msg: "ensureTables finished with failures", failures, statements: stmtNo });
-        // 有失敗就不快取：下次呼叫（sync 重試/寫入路徑）會重跑 DDL。
-        ensurePromise = null;
-      }
-      return failures;
+      return runDdlBatch(db, stmts);
     })().catch((err: unknown) => {
       // 保底：逐句容錯之外若還有未預期錯誤，記真因但不 throw——
       // 建表失敗不該擋住後面的讀取（表多半早就存在）。
       partyLog({ msg: "ensureTables failed", ...errInfo(err) });
+      if (isLockishError(err)) lastEnsureLockish = true;
       ensurePromise = null;
       return -1;
     });
   }
   return ensurePromise;
+}
+
+/**
+ * v34：DDL 批次執行——單一交易＋SET LOCAL 先把伺服器端逾時釘死
+ * （lock_timeout 5s：等鎖最多 5 秒就以 55P03 失敗，不再排隊到
+ * 天荒地老；statement_timeout 15s：單句執行上限），逐句以
+ * SAVEPOINT 隔離（一句失敗 rollback 到 savepoint，交易不 abort、
+ * 後續句照跑，維持 v33 逐句容錯語意），每句另有 app 層 race
+ * 逾時兜底；整批另有 60 秒總預算，超支的剩餘句直接記失敗跳過。
+ * 回傳失敗句數（0 = 全過）；交易層級的未預期錯誤回 -1。
+ */
+const DDL_BATCH_BUDGET_MS = 60_000;
+async function runDdlBatch(
+  db: Db,
+  stmts: Parameters<Db["execute"]>[0][],
+): Promise<number> {
+  let failures = 0;
+  const deadline = Date.now() + DDL_BATCH_BUDGET_MS;
+  try {
+    await db.transaction(async (tx) => {
+      await withTimeout(
+        tx.execute(sql`SET LOCAL lock_timeout = '5s'`),
+        10_000,
+        "ddl set lock_timeout",
+      );
+      await withTimeout(
+        tx.execute(sql`SET LOCAL statement_timeout = '15s'`),
+        10_000,
+        "ddl set statement_timeout",
+      );
+      let txDead = false;
+      for (let i = 0; i < stmts.length; i++) {
+        const n = i + 1;
+        if (Date.now() > deadline) {
+          const skipped = stmts.length - i;
+          failures += skipped;
+          partyLog({ msg: "ensureTables budget exhausted", skipped });
+          break;
+        }
+        try {
+          await withTimeout(tx.execute(sql`SAVEPOINT party_ddl`), 5_000, "ddl savepoint");
+        } catch {
+          txDead = true;
+          break;
+        }
+        try {
+          await withTimeout(tx.execute(stmts[i]!), DB_STMT_TIMEOUT_MS, `ddl#${n}`);
+          await withTimeout(tx.execute(sql`RELEASE SAVEPOINT party_ddl`), 5_000, "ddl release").catch(
+            () => {},
+          );
+        } catch (err) {
+          failures += 1;
+          if (isLockishError(err)) lastEnsureLockish = true;
+          partyLog({ msg: "ensureTables statement failed", statement: n, ...errInfo(err) });
+          await withTimeout(tx.execute(sql`ROLLBACK TO SAVEPOINT party_ddl`), 5_000, "ddl rollback-to").catch(
+            () => {},
+          );
+          await withTimeout(tx.execute(sql`RELEASE SAVEPOINT party_ddl`), 5_000, "ddl release").catch(
+            () => {},
+          );
+        }
+      }
+      if (txDead) throw new Error("ensureTables transaction died at savepoint setup");
+    });
+  } catch (err) {
+    partyLog({ msg: "ensureTables failed", ...errInfo(err) });
+    if (isLockishError(err)) lastEnsureLockish = true;
+    ensurePromise = null;
+    return -1;
+  }
+  if (failures > 0) {
+    partyLog({ msg: "ensureTables finished with failures", failures, statements: stmts.length });
+    // 有失敗就不快取：下次呼叫（sync 重試/寫入路徑）會重跑 DDL。
+    ensurePromise = null;
+  }
+  return failures;
 }
 
 /**
@@ -1298,6 +1483,78 @@ const tableLoaders: { key: SyncTableKey; load: TableLoader }[] = [
   },
 ];
 
+// ── v34 自動清鎖 ──────────────────────────────────────────────
+// sync 撞到等鎖/逾時型錯誤時，研判 DB 端有殭屍 backend 佔著
+// party 表的鎖（idle in transaction 不放、或查詢跑到天荒地老）。
+// 這裡查 pg_stat_activity＋pg_blocking_pids，只 terminate 符合
+// 下列條件、且不是自己（pg_backend_pid 排除）的 backend：
+//   (a) 正在擋住 party 查詢的 Lock 等待者（blocker）；
+//   (b) idle in transaction 超過 5 分鐘、最後一句碰過 party 表；
+//   (c) active 超過 5 分鐘、SQL 涉及 party 表。
+// 60 秒內最多跑一次（節流），terminate 名單與結果全記 log 供定案。
+let lastLockCleanupAt = 0;
+const LOCK_CLEANUP_MIN_INTERVAL_MS = 60_000;
+
+async function clearPartyLocks(db: Db, reason: string): Promise<number> {
+  const now = Date.now();
+  if (now - lastLockCleanupAt < LOCK_CLEANUP_MIN_INTERVAL_MS) {
+    partyLog({ msg: "lock cleanup skipped", reason, why: "throttled" });
+    return 0;
+  }
+  lastLockCleanupAt = now;
+  let terminated = 0;
+  try {
+    const res = await db.execute(
+      sql`SELECT a.pid AS pid, a.state AS state,
+                 left(a.query, 160) AS query_head,
+                 COALESCE(EXTRACT(EPOCH FROM (now() - a.query_start)), 0) AS query_age_s,
+                 COALESCE(EXTRACT(EPOCH FROM (now() - a.state_change)), 0) AS state_age_s,
+                 CASE
+                   WHEN a.pid IN (SELECT unnest(pg_blocking_pids(w.pid)) FROM pg_stat_activity w WHERE w.wait_event_type = 'Lock' AND w.query ILIKE '%party_%') THEN 'blocking-party-waiter'
+                   WHEN a.state = 'idle in transaction' THEN 'idle-in-transaction'
+                   ELSE 'long-active'
+                 END AS lock_reason
+          FROM pg_stat_activity a
+          WHERE a.pid <> pg_backend_pid()
+            AND a.datname = current_database()
+            AND a.backend_type = 'client backend'
+            AND a.query NOT ILIKE '%pg_stat_activity%'
+            AND (
+              a.pid IN (SELECT unnest(pg_blocking_pids(w.pid)) FROM pg_stat_activity w WHERE w.wait_event_type = 'Lock' AND w.query ILIKE '%party_%')
+              OR (a.state = 'idle in transaction' AND a.query ILIKE '%party_%' AND now() - a.state_change > interval '5 minutes')
+              OR (a.state = 'active' AND a.query ILIKE '%party_%' AND now() - a.query_start > interval '5 minutes')
+            )`,
+    );
+    const rows = res.rows as Record<string, unknown>[];
+    partyLog({ msg: "lock cleanup scan", reason, candidates: rows.length });
+    for (const r of rows) {
+      const pid = Number(r.pid);
+      if (!Number.isFinite(pid) || pid <= 0) continue;
+      partyLog({
+        msg: "lock cleanup terminating backend",
+        pid,
+        state: String(r.state ?? ""),
+        lockReason: String(r.lock_reason ?? ""),
+        queryAgeS: Math.round(Number(r.query_age_s ?? 0)),
+        stateAgeS: Math.round(Number(r.state_age_s ?? 0)),
+        query: String(r.query_head ?? ""),
+      });
+      try {
+        await db.execute(sql`SELECT pg_terminate_backend(${pid})`);
+        terminated += 1;
+      } catch (err) {
+        partyLog({ msg: "lock cleanup terminate failed", pid, ...errInfo(err) });
+      }
+    }
+    partyLog({ msg: "lock cleanup done", reason, terminated });
+  } catch (err) {
+    partyLog({ msg: "lock cleanup failed", reason, ...errInfo(err) });
+  }
+  return terminated;
+}
+
+const LOADER_TIMEOUT_MS = 20_000;
+
 async function doSyncFromDb(): Promise<boolean> {
   lastSyncAttemptAt = Date.now();
   const mod = await loadDbModule();
@@ -1310,38 +1567,73 @@ async function doSyncFromDb(): Promise<boolean> {
   }
   // v33 探針：先打一句 SELECT 1，分辨「整個 DB 連不上」vs「只有
   // DDL 失敗」——兩種病因修法完全不同，log 要能一眼分清。
+  let lockish = false;
   try {
     await mod.db.execute(sql`SELECT 1`);
     partyLog({ msg: "db probe ok" });
   } catch (err) {
+    if (isLockishError(err)) lockish = true;
     partyLog({ msg: "db probe failed", ...errInfo(err) });
   }
-  const failed: string[] = [];
   // v33：建表與讀取脫鉤——ensureTables 已改逐句容錯、永不 throw；
   // 就算它整批失敗（回 -1）或有句子失敗（回 >0），表多半早就存在，
   // 照常逐表 SELECT 載入，不再整批放棄（舊版就是死在這裡：DDL 第一
   // 句失敗 → 47 次 sync 全滅、活動全消失）。失敗只記進 failedTables
   // 供觀測，不翻轉 events 的載入判定。
+  let ensureFailures = 0;
   try {
-    const ensureFailures = await ensureTables(mod.db);
+    ensureFailures = await ensureTables(mod.db);
     if (ensureFailures !== 0) {
-      failed.push("ensureTables");
       partyLog({ msg: "db sync ensureTables had failures", failures: ensureFailures });
     }
   } catch (err) {
-    failed.push("ensureTables");
+    ensureFailures = -1;
     partyLog({ msg: "db sync ensureTables failed", ...errInfo(err) });
   }
+  if (lastEnsureLockish) lockish = true;
   const counts: Record<string, number> = {};
   const loaded = new Set<SyncTableKey>();
+  const failedLoaders: { key: SyncTableKey; load: TableLoader }[] = [];
   for (const { key, load } of tableLoaders) {
     try {
-      counts[key] = await load(mod.db);
+      counts[key] = await withTimeout(load(mod.db), LOADER_TIMEOUT_MS, `load:${key}`);
       loaded.add(key);
     } catch (err) {
-      failed.push(key);
+      if (isLockishError(err)) lockish = true;
+      failedLoaders.push({ key, load });
       partyLog({ msg: "db sync table failed", table: key, ...errInfo(err) });
     }
+  }
+  // v34：撞到等鎖/逾時且確實有東西失敗 → 清鎖一次，清掉至少一顆
+  // backend 後把 ensure 與失敗的表重跑一次（殭屍鎖不清，重試只是
+  // 再等一次逾時；清完重試通常立刻通）。
+  if (lockish && (ensureFailures !== 0 || failedLoaders.length > 0)) {
+    const killed = await clearPartyLocks(mod.db, "sync-lockish-failure");
+    if (killed > 0) {
+      if (ensureFailures !== 0) {
+        try {
+          const ef2 = await ensureTables(mod.db);
+          if (ef2 === 0) ensureFailures = 0;
+        } catch (err) {
+          partyLog({ msg: "db sync ensureTables retry failed", ...errInfo(err) });
+        }
+      }
+      for (const f of [...failedLoaders]) {
+        try {
+          counts[f.key] = await withTimeout(f.load(mod.db), LOADER_TIMEOUT_MS, `load-retry:${f.key}`);
+          loaded.add(f.key);
+          failedLoaders.splice(failedLoaders.indexOf(f), 1);
+          partyLog({ msg: "db sync table recovered after lock cleanup", table: f.key });
+        } catch (err) {
+          partyLog({ msg: "db sync table retry failed", table: f.key, ...errInfo(err) });
+        }
+      }
+    }
+  }
+  const failed: string[] = [];
+  if (ensureFailures !== 0) failed.push("ensureTables");
+  for (const { key } of tableLoaders) {
+    if (!loaded.has(key)) failed.push(key);
   }
   const eventsOk = loaded.has("events");
   // 種子/回填是 best-effort 後處理：失敗只記 log，不翻轉本次 sync 判定
@@ -1383,29 +1675,28 @@ async function syncFromDb(): Promise<boolean> {
 const READ_SYNC_MIN_INTERVAL_MS = 60 * 1000;
 
 /**
- * 讀取路徑（/party 列表、/g 頁）專用 sync：
- * - events 非空：照舊每次 sync（保持新鮮度；寫入路徑本來就會同步
- *   更新 memory，這裡是保險）。
- * - events 為空：觸發一次 sync 自癒，但上次嘗試未滿 60 秒就跳過
- *   （in-flight 去重由 syncFromDb 負責），避免 DB 掛掉時每個請求
- *   都打 DB；背景自癒鏈會接手持續重試。
+ * 讀取路徑（/party、/g、/s、/scripts、/groups、/stores、/store、
+ * /sitemap-party.xml、/me 等所有 party 頁）專用 sync 觸發：
+ * v34 起「只觸發、不等待」——handler 一律先用 memory 現有狀態
+ * 立即回應（空就回空狀態頁），sync 只在背景跑。舊版在這裡 await
+ * 完整 sync，DB 任何一句卡住就整頁永久空白（2026-12-31 事故）。
+ * 觸發節流：已有 sync 在跑就跳過；上次嘗試未滿 60 秒也跳過
+ * （DB 掛掉時不讓每個請求都去敲 DB；持續失敗由背景自癒鏈接手
+ * 重試）。新鮮度：寫入路徑本來就會同步更新 memory，讀取看到的
+ * 最多舊一個節流週期（60 秒），換取永不卡死。
  */
-async function ensureSyncedForRead(): Promise<void> {
-  if (memory.events.size > 0) {
-    await syncFromDb();
-    return;
-  }
-  if (syncInFlight) {
-    await syncInFlight;
-    return;
-  }
+function ensureSyncedForRead(): void {
+  if (syncInFlight) return;
   if (
     lastSyncAttemptAt > 0 &&
     Date.now() - lastSyncAttemptAt < READ_SYNC_MIN_INTERVAL_MS
   ) {
     return;
   }
-  await syncFromDb();
+  void syncFromDb().catch(() => {
+    // syncFromDb 設計上不 throw，這裡是保底，避免背景 promise
+    // 意外 reject 變 unhandled。
+  });
 }
 
 function cleanCount(v: unknown): number {
@@ -2320,7 +2611,7 @@ export function validateCreateScript(
 
 /** 劇本目錄（照建立順序，種子在最前面）。 */
 export async function listScripts(): Promise<PartyScript[]> {
-  await syncFromDb();
+  ensureSyncedForRead();
   const all = [...memory.scripts.values()].sort((a, b) => a.createdAt - b.createdAt);
   // v19：掛上「玩過」標記（自然鍵對名，見 playedInfoFor）。
   // v25：劇點標記掛在另一個欄位（spotPlayed），兩者分開存、互不覆蓋。
@@ -2532,7 +2823,7 @@ export function validateCreateVenue(
 
 /** 場地目錄（照建立順序，種子在最前面）。 */
 export async function listVenues(): Promise<PartyVenue[]> {
-  await syncFromDb();
+  ensureSyncedForRead();
   return [...memory.venues.values()].sort((a, b) => a.createdAt - b.createdAt);
 }
 
@@ -2604,7 +2895,7 @@ function withJoins(ev: PartyEvent): PartyEventWithJoins {
 }
 
 export async function getEventByCode(code: string): Promise<PartyEventWithJoins | null> {
-  await ensureSyncedForRead();
+  ensureSyncedForRead();
   const id = memory.byCode.get(code);
   if (!id) return null;
   const ev = memory.events.get(id);
@@ -2612,13 +2903,13 @@ export async function getEventByCode(code: string): Promise<PartyEventWithJoins 
 }
 
 export async function getEventById(id: string): Promise<PartyEventWithJoins | null> {
-  await ensureSyncedForRead();
+  ensureSyncedForRead();
   const ev = memory.events.get(id);
   return ev ? withJoins(ev) : null;
 }
 
 export async function listEvents(): Promise<PartyEventWithJoins[]> {
-  await ensureSyncedForRead();
+  ensureSyncedForRead();
   return [...memory.events.values()]
     .sort((a, b) => b.createdAt - a.createdAt)
     .map(withJoins);
@@ -2636,7 +2927,7 @@ export interface PublicEventFilter {
 export async function listPublicEvents(
   filter: PublicEventFilter = {},
 ): Promise<PartyEventWithJoins[]> {
-  await ensureSyncedForRead();
+  ensureSyncedForRead();
   const now = Date.now();
   return [...memory.events.values()]
     .filter((ev) => ev.status === "open" && ev.startsAt > now)
@@ -3066,7 +3357,7 @@ export async function addQuestion(
 
 /** 某團的提問列表（照提問順序）；只有主揪視角的端點會呼叫。 */
 export async function listQuestions(eventId: string): Promise<PartyQuestion[]> {
-  await syncFromDb();
+  ensureSyncedForRead();
   return [...(memory.questions.get(eventId) ?? [])].sort(
     (a, b) => a.createdAt - b.createdAt,
   );
@@ -3118,7 +3409,7 @@ export async function getScriptMarkState(
   scriptId: string,
   lineUserId: string,
 ): Promise<ScriptMarkState | null> {
-  await syncFromDb();
+  ensureSyncedForRead();
   if (!memory.scripts.has(scriptId)) return null;
   return scriptMarkState(scriptId, lineUserId);
 }
@@ -3165,7 +3456,7 @@ export interface UserScriptMark {
 export async function listScriptMarksByUser(
   lineUserId: string,
 ): Promise<UserScriptMark[]> {
-  await syncFromDb();
+  ensureSyncedForRead();
   if (!lineUserId) return [];
   const out: UserScriptMark[] = [];
   for (const [scriptId, list] of memory.marks) {
@@ -3209,7 +3500,7 @@ export function validateScriptCommentInput(
 
 /** 某本的評論列表（照時間舊到新，公開顯示）。 */
 export async function listScriptComments(scriptId: string): Promise<PartyScriptComment[]> {
-  await syncFromDb();
+  ensureSyncedForRead();
   return [...(memory.scriptComments.get(scriptId) ?? [])].sort(
     (a, b) => a.createdAt - b.createdAt,
   );
@@ -3289,7 +3580,7 @@ export function validateEventCommentInput(
 
 /** 某團的留言列表（照時間舊到新，含回覆，公開顯示）。 */
 export async function listEventComments(eventId: string): Promise<PartyEventComment[]> {
-  await syncFromDb();
+  ensureSyncedForRead();
   return [...(memory.eventComments.get(eventId) ?? [])].sort(
     (a, b) => a.createdAt - b.createdAt,
   );
@@ -3354,7 +3645,7 @@ export interface EventCommentWithEvent extends PartyEventComment {
 export async function listRecentEventComments(
   limit = 100,
 ): Promise<EventCommentWithEvent[]> {
-  await syncFromDb();
+  ensureSyncedForRead();
   const all: EventCommentWithEvent[] = [];
   for (const list of memory.eventComments.values()) {
     for (const c of list) {
@@ -3376,7 +3667,7 @@ export interface ScriptCommentWithScript extends PartyScriptComment {
 
 /** 管理頁用：最近的評論（新到舊，附劇本名），上限 100 筆。 */
 export async function listRecentScriptComments(limit = 100): Promise<ScriptCommentWithScript[]> {
-  await syncFromDb();
+  ensureSyncedForRead();
   const all: ScriptCommentWithScript[] = [];
   for (const list of memory.scriptComments.values()) {
     for (const c of list) {
@@ -3432,7 +3723,7 @@ export interface ScriptReportWithScript extends PartyScriptReport {
 
 /** 管理頁用：全部資料回報（新到舊，附劇本名）。 */
 export async function listScriptReports(): Promise<ScriptReportWithScript[]> {
-  await syncFromDb();
+  ensureSyncedForRead();
   return memory.scriptReports
     .map((rp) => {
       const sc = memory.scripts.get(rp.scriptId);
@@ -3545,6 +3836,9 @@ export function __resetPartyMemory(): void {
   syncStatus.counts = {};
   syncStatus.failedTables = [];
   lastSyncAttemptAt = 0;
+  // v34：清鎖節流與 DDL 鎖訊號一併重置，測試情境互不污染。
+  lastLockCleanupAt = 0;
+  lastEnsureLockish = false;
   stopRecovery();
 }
 
@@ -3554,6 +3848,13 @@ export function __resetPartyMemory(): void {
  * ensureTables 旗標，讓假 DB 也完整走一遍 DDL 分支。
  */
 export function __setPartyDbModuleForTest(mod: DbModule | null): void {
-  dbModulePromise = Promise.resolve(mod);
+  rawDbModulePromise = Promise.resolve(mod);
+  wrappedDbCache = null;
   ensurePromise = null;
+}
+
+/** 測試用：直接跑一次完整 sync 並等它結束（v34 起讀取路徑改為
+ * 背景觸發、不再 await sync，需要驗 sync 結果的測試改走這裡）。 */
+export async function __syncPartyFromDbForTest(): Promise<boolean> {
+  return syncFromDb();
 }

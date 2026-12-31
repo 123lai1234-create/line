@@ -116,8 +116,16 @@ test("劇本目錄種子：未登入 401；登入後自動植入 10 筆種子", 
   const noAuth = await fetch(`${base}/api/party-admin/scripts`);
   assert.equal(noAuth.status, 401);
 
-  const { status, body } = await adminJson("/api/party-admin/scripts");
-  assert.equal(status, 200);
+  // v34：讀取改背景觸發 sync、種子改在背景植入，第一拍可能還空；
+  // 輪詢等種子落地（斷言內容不變）。
+  let body = { scripts: [] };
+  for (let i = 0; i < 50; i++) {
+    const r = await adminJson("/api/party-admin/scripts");
+    assert.equal(r.status, 200);
+    body = r.body;
+    if (body.scripts.length >= 10) break;
+    await new Promise((res) => setTimeout(res, 100));
+  }
   // v5 起目錄另含抓取種子（Larpedia/劇點/逃脫吧，見 REPORT-8），總數
   // 不再恰好 10；手寫 10 筆仍須排在最前面、順序不變（下方 names 斷言）。
   assert.ok(body.scripts.length >= 10);

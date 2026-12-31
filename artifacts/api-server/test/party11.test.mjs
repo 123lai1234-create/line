@@ -97,7 +97,13 @@ test("對名查詢：命中劇點標記（來源/日期正確），與逃脫吧�
   // 同一本不是逃脫吧標記（kind=larp，逃脫吧 played 查無）
   assert.equal(partyService.playedInfoFor("松鼠一敗塗地", "劇光燈 Spotlight"), undefined);
   // 逃脫吧標記仍在、且沒有劇點標記（兩邊互不覆蓋）
-  const scripts = await partyService.listScripts();
+  // v34：listScripts 改背景觸發 sync（種子背景植入），輪詢等落地。
+  let scripts = [];
+  for (let i = 0; i < 50; i++) {
+    scripts = await partyService.listScripts();
+    if (scripts.filter((s) => s.spotPlayed).length === 135) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
   const escPlayed = scripts.filter((s) => s.played);
   assert.ok(escPlayed.length > 0);
   assert.ok(escPlayed.every((s) => !s.spotPlayed || s.kind === "larp"));

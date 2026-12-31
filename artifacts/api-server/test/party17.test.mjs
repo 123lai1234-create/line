@@ -204,8 +204,26 @@ function makeFakeDb({ rows = {}, broken = new Set(), failDdl = false } = {}) {
       // 其餘 INSERT/UPDATE/DELETE（種子植入、寫入路徑）：一律成功。
       return { rows: [] };
     },
+    // v34：ensureTables 改走交易（SET LOCAL＋SAVEPOINT）；假 DB
+    // 不模擬交易語意，callback 直接拿 fake 本人當 tx（execute 同一支）。
+    async transaction(cb) {
+      return cb(fake);
+    },
   };
   return { mod: { db: fake }, fake };
+}
+
+// v34：讀取路徑改為「背景觸發 sync、永不 await」，讀到的第一拍
+// 可能是舊 memory；要驗 sync 落地結果的斷言先用這個等 syncStatus.at
+// 推進，或直接呼叫 __syncPartyFromDbForTest 等完整 sync。
+async function settleSync(prevAt) {
+  const start = Date.now();
+  while (Date.now() - start < 3000) {
+    const st = partyService.getPartySyncStatus();
+    if (st.at > 0 && st.at !== prevAt) return st;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return partyService.getPartySyncStatus();
 }
 
 function baseRows() {
@@ -230,6 +248,11 @@ test("1. 邊角表壞掉不拖垮 events/joins", async () => {
   });
   partyService.__setPartyDbModuleForTest(mod);
   partyService.__resetPartyMemory();
+
+  // v34：第一拍讀取只觸發背景 sync、立即回空；sync 落地後才有資料。
+  const firstRead = await partyService.listEvents();
+  assert.equal(firstRead.length, 0);
+  await settleSync(0);
 
   const list = await partyService.listEvents();
   assert.equal(list.length, 1);
@@ -257,6 +280,8 @@ test("2. events 表壞掉時舊 memory 不被清空", async () => {
   partyService.__setPartyDbModuleForTest(mod);
   partyService.__resetPartyMemory();
 
+  await partyService.listEvents();
+  await settleSync(0);
   const first = await partyService.listEvents();
   assert.equal(first.length, 1);
   assert.equal(first[0].id, "ev1");
@@ -265,6 +290,9 @@ test("2. events 表壞掉時舊 memory 不被清空", async () => {
   // 保留舊的 ev1，不能被清空、也不能換成新資料。
   fake.rows.party_events = [eventRow("ev2", "code0002", "第二團")];
   fake.broken.add("party_events");
+
+  const syncOk = await partyService.__syncPartyFromDbForTest();
+  assert.equal(syncOk, false);
 
   const second = await partyService.listEvents();
   assert.equal(second.length, 1);
@@ -284,11 +312,16 @@ test("3. joins 表壞掉時 events 照常換新", async () => {
   partyService.__setPartyDbModuleForTest(mod);
   partyService.__resetPartyMemory();
 
+  await partyService.listEvents();
+  await settleSync(0);
   const first = await partyService.listEvents();
   assert.equal(first[0].id, "ev1");
 
   fake.rows.party_events = [eventRow("ev2", "code0002", "第二團")];
   fake.broken.add("party_joins");
+
+  const syncOk = await partyService.__syncPartyFromDbForTest();
+  assert.equal(syncOk, true);
 
   const second = await partyService.listEvents();
   assert.equal(second.length, 1);
@@ -306,6 +339,8 @@ test("4. ensureTables 壞掉：sync 照常載入 events（v33 建表/讀取脫�
   partyService.__setPartyDbModuleForTest(mod);
   partyService.__resetPartyMemory();
 
+  await partyService.listEvents();
+  await settleSync(0);
   const first = await partyService.listEvents();
   assert.equal(first.length, 1);
 
@@ -315,6 +350,9 @@ test("4. ensureTables 壞掉：sync 照常載入 events（v33 建表/讀取脫�
   partyService.__setPartyDbModuleForTest(mod);
   fake.failDdl = true;
   fake.rows.party_events = [eventRow("ev2", "code0002", "第二團")];
+
+  const syncOk = await partyService.__syncPartyFromDbForTest();
+  assert.equal(syncOk, true);
 
   const second = await partyService.listEvents();
   assert.equal(second.length, 1);
@@ -335,10 +373,15 @@ test("4. ensureTables 壞掉：sync 照常載入 events（v33 建表/讀取脫�
 });
 
 test("5. 讀取路徑自癒＋失敗節流", async () => {
-  // 自癒：events 為空、DB 正常 → 公開列表觸發 sync 後載得到。
+  // 自癒：events 為空、DB 正常 → 公開列表觸發背景 sync，落地後
+  // 載得到（v34：第一拍立即回空，不再等 sync）。
   const good = makeFakeDb({ rows: baseRows() });
   partyService.__setPartyDbModuleForTest(good.mod);
   partyService.__resetPartyMemory();
+  const pub0 = await partyService.listPublicEvents();
+  assert.equal(pub0.length, 0);
+  await settleSync(0);
+  assert.equal(good.fake.selectCounts.party_events, 1);
   const pub = await partyService.listPublicEvents();
   assert.equal(pub.length, 1);
   assert.equal(pub[0].id, "ev1");
@@ -353,6 +396,7 @@ test("5. 讀取路徑自癒＋失敗節流", async () => {
   partyService.__resetPartyMemory();
   const empty1 = await partyService.listPublicEvents();
   assert.equal(empty1.length, 0);
+  await settleSync(0);
   assert.equal(bad.fake.selectCounts.party_events, 1);
   const empty2 = await partyService.listPublicEvents();
   assert.equal(empty2.length, 0);
