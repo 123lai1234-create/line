@@ -362,6 +362,32 @@ function partyLog(fields: Record<string, unknown>): void {
   console.warn(JSON.stringify({ scope: "party", ...fields }));
 }
 
+/**
+ * v33：錯誤真因萃取——drizzle 只把 "Failed query: … params:" 放進
+ * err.message，真正的 DB 錯誤（額度/權限/連線）藏在 err.cause 鏈裡，
+ * 2026-12-31 正式環境就是這樣瞎了 47 次。log 一律帶 cause 鏈文字與
+ * 第一個出現的 code，之後看 log 就能定因，不必再猜。
+ */
+function errInfo(err: unknown): Record<string, unknown> {
+  const info: Record<string, unknown> = { err: String(err) };
+  const topCode = (err as { code?: unknown } | null)?.code;
+  if (topCode != null) info.code = String(topCode);
+  const chain: string[] = [];
+  let cause = (err as { cause?: unknown } | null)?.cause;
+  let depth = 0;
+  while (cause != null && depth < 5) {
+    chain.push(String(cause));
+    if (info.causeCode === undefined) {
+      const c = (cause as { code?: unknown })?.code;
+      if (c != null) info.causeCode = String(c);
+    }
+    cause = (cause as { cause?: unknown }).cause;
+    depth += 1;
+  }
+  if (chain.length > 0) info.cause = chain.join(" <- ");
+  return info;
+}
+
 // ── 儲存層（DB + in-memory 雙軌，比照 mt5-quotes） ─────────────────
 
 /** v20：「問主揪」私訊（對照缺一角單團頁）——只有主揪看得到，
@@ -456,11 +482,31 @@ function loadDbModule(): Promise<DbModule | null> {
   return dbModulePromise;
 }
 
-let ensurePromise: Promise<void> | null = null;
-async function ensureTables(db: Db): Promise<void> {
+/**
+ * v33：ensureTables 改逐句容錯＋永不 throw，回傳失敗句數（0 = 全過）。
+ * 背景：正式環境開機同步全死在第一句 CREATE TABLE IF NOT EXISTS
+ * party_events（24 小時 47 次、零成功），舊版一句 throw 整批 DDL 與
+ * 後面的 sync 全放棄，但表其實早就存在、SELECT 本來就能讀。現在每句
+ * 各自 try/catch：失敗只 log（句號＋cause），後續句子照跑；有失敗時
+ * 不快取結果（ensurePromise 清掉），下次呼叫會重試 DDL。
+ */
+let ensurePromise: Promise<number> | null = null;
+async function ensureTables(db: Db): Promise<number> {
   if (!ensurePromise) {
     ensurePromise = (async () => {
-      await db.execute(
+      let failures = 0;
+      let stmtNo = 0;
+      const runStmt = async (q: Parameters<Db["execute"]>[0]): Promise<void> => {
+        stmtNo += 1;
+        const n = stmtNo;
+        try {
+          await db.execute(q);
+        } catch (err) {
+          failures += 1;
+          partyLog({ msg: "ensureTables statement failed", statement: n, ...errInfo(err) });
+        }
+      };
+      await runStmt(
         sql`CREATE TABLE IF NOT EXISTS party_events (
           id text PRIMARY KEY,
           code text NOT NULL UNIQUE,
@@ -488,41 +534,41 @@ async function ensureTables(db: Db): Promise<void> {
       // v2 新欄位：既有 DB 用 ADD COLUMN IF NOT EXISTS 補上（向後相容）。
       // seats_total／need_note 語意與 v1 的 capacity／note 欄位相同，直接
       // 沿用舊欄位儲存，不另開重複欄位，避免雙欄位分歧。
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS type text NOT NULL DEFAULT 'larp'`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS city text NOT NULL DEFAULT ''`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS seats_taken integer NOT NULL DEFAULT 0`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS contact_note text NOT NULL DEFAULT ''`,
       );
       // v4 新欄位：缺額步進器三組＋可反串/新手可（整數 0/1 存、TS 轉 boolean）
       // ＋指定角色。
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS need_male integer NOT NULL DEFAULT 0`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS need_female integer NOT NULL DEFAULT 0`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS need_any integer NOT NULL DEFAULT 0`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS can_crossdress integer NOT NULL DEFAULT 0`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS beginner_ok integer NOT NULL DEFAULT 0`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS role_note text NOT NULL DEFAULT ''`,
       );
       // v4 劇本目錄。v5 補 kind/city/studio/source 四欄（地區動態篩選
       // 與來源標記用）。
-      await db.execute(
+      await runStmt(
         sql`CREATE TABLE IF NOT EXISTS party_scripts (
           id text PRIMARY KEY,
           name text NOT NULL,
@@ -537,40 +583,40 @@ async function ensureTables(db: Db): Promise<void> {
           cover_file text NOT NULL DEFAULT ''
         )`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'larp'`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS city text NOT NULL DEFAULT ''`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS studio text NOT NULL DEFAULT ''`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT ''`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS cover_url text NOT NULL DEFAULT ''`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS cover_file text NOT NULL DEFAULT ''`,
       );
       // v8：劇本詳細資訊（對照缺一角劇本頁：時長／男女比／簡介）。
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS duration_text text NOT NULL DEFAULT ''`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS male integer NOT NULL DEFAULT 0`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS female integer NOT NULL DEFAULT 0`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_scripts ADD COLUMN IF NOT EXISTS intro text NOT NULL DEFAULT ''`,
       );
       // v11：劇本殺與密室逃脫是兩種娛樂，分表存放（使用者指示）。
       // party_scripts 只放劇本（larp）；密室主題獨立 party_escape_themes。
-      await db.execute(
+      await runStmt(
         sql`CREATE TABLE IF NOT EXISTS party_escape_themes (
           id text PRIMARY KEY,
           name text NOT NULL,
@@ -589,27 +635,27 @@ async function ensureTables(db: Db): Promise<void> {
           intro text NOT NULL DEFAULT ''
         )`,
       );
-      await db.execute(
+      await runStmt(
         sql`INSERT INTO party_escape_themes (id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro)
             SELECT id, name, players, genres, created_at, kind, city, studio, source, cover_url, cover_file, duration_text, male, female, intro
             FROM party_scripts WHERE kind = 'escape'
             ON CONFLICT (id) DO NOTHING`,
       );
-      await db.execute(
+      await runStmt(
         sql`DELETE FROM party_scripts WHERE kind = 'escape'`,
       );
       // v5：events 也帶封面網址（開團時從目錄劇本複製一份，劇本刪掉後
       // 公開頁仍顯示；來源存檔路徑只留在 scripts，不進公開頁資料）。
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS cover_url text NOT NULL DEFAULT ''`,
       );
       // v16：主揪補貼（對照缺一角 sub 欄位；卡片標籤＋補貼篩選用）。
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS subsidy text NOT NULL DEFAULT ''`,
       );
       // v5 場地目錄（取代 v4 的 PARTY_VENUES 寫死常數；常數保留為種子
       // 來源與管理頁靜態退路）。
-      await db.execute(
+      await runStmt(
         sql`CREATE TABLE IF NOT EXISTS party_venues (
           id text PRIMARY KEY,
           name text NOT NULL,
@@ -621,10 +667,10 @@ async function ensureTables(db: Db): Promise<void> {
           created_at bigint NOT NULL
         )`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_venues ADD COLUMN IF NOT EXISTS org_type text NOT NULL DEFAULT 'store'`,
       );
-      await db.execute(
+      await runStmt(
         sql`CREATE TABLE IF NOT EXISTS party_joins (
           id text PRIMARY KEY,
           event_id text NOT NULL,
@@ -641,41 +687,41 @@ async function ensureTables(db: Db): Promise<void> {
       // v14：申請審核制新欄位。status 的 DEFAULT 'accepted' 是刻意的：
       // 既有舊列在 ADD COLUMN 時會被填成 accepted（v14 之前報名即入團，
       // 語意正確）；新申請由 dbInsertJoin 明寫 'pending'，不靠預設值。
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'accepted'`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS contact text NOT NULL DEFAULT ''`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS note text NOT NULL DEFAULT ''`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS segment text NOT NULL DEFAULT ''`,
       );
       // v22：申請人 LINE 頭像（LIFF 驗證帶入）＋團的群組邀請連結。
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS picture_url text NOT NULL DEFAULT ''`,
       );
       // v23：站主自測申請標記（1 = 測試，不佔名額）。
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_joins ADD COLUMN IF NOT EXISTS is_test integer NOT NULL DEFAULT 0`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS group_url text NOT NULL DEFAULT ''`,
       );
       // v26：日期/時間待定文字（"" = 有確定日期時間）＋給成員的話。
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS member_note text NOT NULL DEFAULT ''`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS date_text text NOT NULL DEFAULT ''`,
       );
-      await db.execute(
+      await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS time_text text NOT NULL DEFAULT ''`,
       );
       // v20：「問主揪」私訊表（只有主揪看得到）。
-      await db.execute(
+      await runStmt(
         sql`CREATE TABLE IF NOT EXISTS party_questions (
           id text PRIMARY KEY,
           event_id text NOT NULL,
@@ -686,7 +732,7 @@ async function ensureTables(db: Db): Promise<void> {
         )`,
       );
       // v21：劇本標記（想玩／玩過，per-user toggle）、評論、資料回報。
-      await db.execute(
+      await runStmt(
         sql`CREATE TABLE IF NOT EXISTS party_script_marks (
           script_id text NOT NULL,
           line_user_id text NOT NULL,
@@ -696,7 +742,7 @@ async function ensureTables(db: Db): Promise<void> {
           PRIMARY KEY (script_id, line_user_id, mark)
         )`,
       );
-      await db.execute(
+      await runStmt(
         sql`CREATE TABLE IF NOT EXISTS party_script_comments (
           id text PRIMARY KEY,
           script_id text NOT NULL,
@@ -706,7 +752,7 @@ async function ensureTables(db: Db): Promise<void> {
           created_at bigint NOT NULL
         )`,
       );
-      await db.execute(
+      await runStmt(
         sql`CREATE TABLE IF NOT EXISTS party_event_comments (
           id text PRIMARY KEY,
           event_id text NOT NULL,
@@ -718,7 +764,7 @@ async function ensureTables(db: Db): Promise<void> {
           created_at bigint NOT NULL
         )`,
       );
-      await db.execute(
+      await runStmt(
         sql`CREATE TABLE IF NOT EXISTS party_script_reports (
           id text PRIMARY KEY,
           script_id text NOT NULL,
@@ -728,9 +774,18 @@ async function ensureTables(db: Db): Promise<void> {
           created_at bigint NOT NULL
         )`,
       );
+      if (failures > 0) {
+        partyLog({ msg: "ensureTables finished with failures", failures, statements: stmtNo });
+        // 有失敗就不快取：下次呼叫（sync 重試/寫入路徑）會重跑 DDL。
+        ensurePromise = null;
+      }
+      return failures;
     })().catch((err: unknown) => {
+      // 保底：逐句容錯之外若還有未預期錯誤，記真因但不 throw——
+      // 建表失敗不該擋住後面的讀取（表多半早就存在）。
+      partyLog({ msg: "ensureTables failed", ...errInfo(err) });
       ensurePromise = null;
-      throw err;
+      return -1;
     });
   }
   return ensurePromise;
@@ -1253,18 +1308,30 @@ async function doSyncFromDb(): Promise<boolean> {
     syncStatus.ok = false;
     return false;
   }
+  // v33 探針：先打一句 SELECT 1，分辨「整個 DB 連不上」vs「只有
+  // DDL 失敗」——兩種病因修法完全不同，log 要能一眼分清。
   try {
-    await ensureTables(mod.db);
+    await mod.db.execute(sql`SELECT 1`);
+    partyLog({ msg: "db probe ok" });
   } catch (err) {
-    // DDL 都跑不完就沒辦法讀任何表：保留舊 memory、自癒鏈接手重試。
-    partyLog({ msg: "db sync ensureTables failed", err: String(err) });
-    syncStatus.at = Date.now();
-    syncStatus.ok = false;
-    syncStatus.failedTables = ["ensureTables"];
-    noteSyncOutcome(true, false);
-    return false;
+    partyLog({ msg: "db probe failed", ...errInfo(err) });
   }
   const failed: string[] = [];
+  // v33：建表與讀取脫鉤——ensureTables 已改逐句容錯、永不 throw；
+  // 就算它整批失敗（回 -1）或有句子失敗（回 >0），表多半早就存在，
+  // 照常逐表 SELECT 載入，不再整批放棄（舊版就是死在這裡：DDL 第一
+  // 句失敗 → 47 次 sync 全滅、活動全消失）。失敗只記進 failedTables
+  // 供觀測，不翻轉 events 的載入判定。
+  try {
+    const ensureFailures = await ensureTables(mod.db);
+    if (ensureFailures !== 0) {
+      failed.push("ensureTables");
+      partyLog({ msg: "db sync ensureTables had failures", failures: ensureFailures });
+    }
+  } catch (err) {
+    failed.push("ensureTables");
+    partyLog({ msg: "db sync ensureTables failed", ...errInfo(err) });
+  }
   const counts: Record<string, number> = {};
   const loaded = new Set<SyncTableKey>();
   for (const { key, load } of tableLoaders) {
@@ -1273,7 +1340,7 @@ async function doSyncFromDb(): Promise<boolean> {
       loaded.add(key);
     } catch (err) {
       failed.push(key);
-      partyLog({ msg: "db sync table failed", table: key, err: String(err) });
+      partyLog({ msg: "db sync table failed", table: key, ...errInfo(err) });
     }
   }
   const eventsOk = loaded.has("events");
@@ -1285,7 +1352,7 @@ async function doSyncFromDb(): Promise<boolean> {
     await ensureVenueSeeds();
     if (loaded.has("scripts")) await ensureScriptEnrichment();
   } catch (err) {
-    partyLog({ msg: "db sync post-load step failed", err: String(err) });
+    partyLog({ msg: "db sync post-load step failed", ...errInfo(err) });
   }
   syncStatus.at = Date.now();
   syncStatus.ok = eventsOk;

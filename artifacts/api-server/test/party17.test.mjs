@@ -8,7 +8,8 @@
 //   1. 邊角表（eventComments/scriptReports）壞掉 → events/joins 照常載入。
 //   2. events 表壞掉 → 舊 memory 不被清空、讀取路徑照常回舊資料。
 //   3. joins 表壞掉 → events 照常換新、sync 判定仍 ok。
-//   4. ensureTables（DDL）壞掉 → sync 失敗但舊 memory 保留、狀態可觀測。
+//   4. ensureTables（DDL）壞掉 → sync 照常載入 events（v33 脫鉤：
+//      建表失敗不擋讀取；failedTables 記 ensureTables、逐句失敗有 log）。
 //   5. 讀取路徑自癒：events 為空時 listPublicEvents 觸發 sync 載入；
 //      失敗後 60 秒節流，不會每個請求都打 DB。
 // DB：假 module 注入，不連真 DB；DATABASE_URL 刻意不設。
@@ -300,7 +301,7 @@ test("3. joins 表壞掉時 events 照常換新", async () => {
   assert.equal(st.counts.events, 1);
 });
 
-test("4. ensureTables 壞掉：sync 失敗但舊資料保留、狀態可觀測", async () => {
+test("4. ensureTables 壞掉：sync 照常載入 events（v33 建表/讀取脫鉤）", async () => {
   const { mod, fake } = makeFakeDb({ rows: baseRows() });
   partyService.__setPartyDbModuleForTest(mod);
   partyService.__resetPartyMemory();
@@ -308,17 +309,29 @@ test("4. ensureTables 壞掉：sync 失敗但舊資料保留、狀態可觀測",
   const first = await partyService.listEvents();
   assert.equal(first.length, 1);
 
-  // 重新注入（重置 ensureTables 旗標）並讓 DDL 開始 throw。
+  // 重新注入（重置 ensureTables 旗標）並讓 DDL 全數 throw；同時把
+  // DB 裡的活動換成 ev2——若 sync 真的有載入，第二讀會看到 ev2，
+  // 不是靠舊 memory 撐著（舊版行為是整批放棄、永遠只剩舊資料）。
   partyService.__setPartyDbModuleForTest(mod);
   fake.failDdl = true;
+  fake.rows.party_events = [eventRow("ev2", "code0002", "第二團")];
 
   const second = await partyService.listEvents();
   assert.equal(second.length, 1);
-  assert.equal(second[0].id, "ev1");
+  assert.equal(second[0].id, "ev2");
 
   const st = partyService.getPartySyncStatus();
-  assert.equal(st.ok, false);
+  assert.equal(st.ok, true);
   assert.deepEqual(st.failedTables, ["ensureTables"]);
+  assert.equal(st.counts.events, 1);
+  assert.ok(
+    warnLines.some((l) => l.includes("ensureTables statement failed")),
+    "逐句 DDL 失敗要有 log",
+  );
+  assert.ok(
+    warnLines.some((l) => l.includes("db probe ok")),
+    "sync 開頭要有 DB 探針 log",
+  );
 });
 
 test("5. 讀取路徑自癒＋失敗節流", async () => {
