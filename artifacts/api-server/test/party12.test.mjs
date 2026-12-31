@@ -52,7 +52,8 @@ await build({
       'export { default as partyAdminRouter } from "./src/routes/party-admin.ts";\n' +
       'export { default as authRouter } from "./src/routes/auth.ts";\n' +
       'export * as partyService from "./src/lib/services/party.ts";\n' +
-      'export * as partyOg from "./src/lib/services/party-og.ts";\n',
+      'export * as partyOg from "./src/lib/services/party-og.ts";\n' +
+      'export * as partyUi from "./src/lib/services/party-ui.ts";\n',
     resolveDir: artifactDir,
     loader: "ts",
   },
@@ -247,6 +248,45 @@ test("6 接受通知 push 不含給成員的話", async () => {
   const toAmin = pushCalls.filter((c) => c.to === AMIN);
   assert.equal(toAmin.length, 1);
   assert.ok(!JSON.stringify(toAmin[0]).includes(SECRET), "接受 push 不得含給成員的話");
+});
+
+// ── 第 3 項：主揪補貼 ────────────────────────────────────────
+test("3 主揪補貼：金額徽章組字、卡片與 /g 頁出黃標、表單改開關＋金額", async () => {
+  assert.equal(partyService.subsidyBadgeText("500"), "↓補貼 500 元");
+  assert.equal(partyService.subsidyBadgeText(""), "");
+  assert.equal(partyService.subsidyBadgeText("每人補貼 500"), "主揪補貼：每人補貼 500");
+
+  const ev = await makeEvent({ subsidy: "500" });
+  const g = await realFetch(`${base}/g/${ev.code}`);
+  const html = await g.text();
+  assert.match(html, /↓補貼 500 元/);
+  assert.match(html, /tk-sub/);
+
+  // 卡片（server 版組字）出黃標；client 版 HOME_JS 含同組字邏輯
+  const card = mod.partyUi.eventCardHtml({
+    code: ev.code, title: ev.title, cover: "", main: "劇本", city: "台北",
+    venue: "宮月城", priv: false, host: "不說", hostTag: "", ts: ev.startsAt,
+    date: "1/16 週六", time: "10:00", m: 1, f: 2, a: 2, spots: 5, total: 8,
+    fee: 750, subsidy: "500", type: "larp", full: false,
+  });
+  assert.match(card, /↓補貼 500 元/);
+  assert.match(mod.partyUi.HOME_JS, /↓補貼/);
+
+  const admin = await realFetch(`${base}/party-admin`, { headers: { cookie } });
+  const adminHtml = await admin.text();
+  assert.match(adminHtml, /fSubsidyOn/);
+  assert.match(adminHtml, /fSubsidyAmt/);
+  assert.match(adminHtml, /pvSubsidy/);
+});
+
+// ── 第 4 項：指定角色（既有功能驗證） ────────────────────────
+test("4 指定角色：開團帶入 → /g「這一團」區顯示", async () => {
+  const ev = await makeEvent({ roleNote: "想玩醫生角" });
+  assert.equal(ev.roleNote, "想玩醫生角");
+  const g = await realFetch(`${base}/g/${ev.code}`);
+  const html = await g.text();
+  assert.match(html, /指定角色/);
+  assert.match(html, /想玩醫生角/);
 });
 
 // ── 第 10 項：取消歸檔 ────────────────────────────────────────

@@ -538,6 +538,7 @@ export const UI_CSS3 = `
 .tkt .tk-spec{color:#cfc9d6;font-size:13px;margin:3px 0 0}
 .tkt .tk-when{font-size:16.5px;font-weight:800;margin:8px 0 0}
 .tkt .tk-pl{color:#cfc9d6;font-size:13.5px;margin:2px 0 0}
+.tkt .tk-sub{display:inline-block;background:#f5b942;color:#231d2b;font-size:12.5px;font-weight:900;padding:2px 9px;border-radius:99px;margin-top:6px}
 .tkt .tk-st{flex:none;width:42px;background:var(--acc);color:#fff;display:flex;align-items:center;justify-content:center}
 .tkt .tk-st span{writing-mode:vertical-rl;font-weight:900;font-size:15.5px;letter-spacing:.28em}
 .shmb .row5{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
@@ -720,7 +721,7 @@ export function eventCardHtml(d: CardData): string {
   return `<li class="tl${d.full ? " off" : ""}" data-t="${esc(d.main)}">
 <a class="tc" href="/g/${esc(d.code)}" aria-label="${esc(d.title)}">${coverHtml(d.cover, d.title)}<em>${esc(d.main)}</em>${d.city ? `<span class="ct">${esc(d.city)}</span>` : ""}</a>
 <div class="ti">
-<p class="ho"><span class="av" aria-hidden="true">${esc(d.host.slice(0, 1) || "揪")}</span><span class="hn">${esc(d.host)}</span>${d.subsidy ? `<span class="subt">補貼 ${esc(d.subsidy)}${/^\d+$/.test(d.subsidy.trim()) ? " 元" : ""}</span>` : ""}${d.hostTag ? `<span class="tag">${esc(d.hostTag)}</span>` : ""}</p>
+<p class="ho"><span class="av" aria-hidden="true">${esc(d.host.slice(0, 1) || "揪")}</span><span class="hn">${esc(d.host)}</span>${d.subsidy ? `<span class="subt">${/^\d+$/.test(d.subsidy.trim()) ? `↓補貼 ${Number(d.subsidy.trim()).toLocaleString("zh-Hant")} 元` : `補貼 ${esc(d.subsidy)}`}</span>` : ""}${d.hostTag ? `<span class="tag">${esc(d.hostTag)}</span>` : ""}</p>
 <a class="${ttCls}" href="/g/${esc(d.code)}">${esc(d.title)}</a>
 <p class="dh"><time datetime="${new Date(d.ts).toISOString()}">${esc(d.date)}</time><span>${esc(d.time)}</span><span class="pl">${esc(place)}</span></p>
 <p class="r"><strong${d.full ? ' class="full"' : ""}>${esc(needText(d))}</strong><i>${d.fee > 0 ? `${d.fee.toLocaleString("zh-Hant")} 元` : "免費"}</i></p>
@@ -788,7 +789,7 @@ function cardHtml(d){
   + '<a class="tc" href="/g/'+esc(d.code)+'">'+coverHtml(d.cover,d.title)+'<em>'+esc(d.main)+'</em>'
   + (d.city? '<span class="ct">'+esc(d.city)+'</span>':'') + '</a>'
   + '<div class="ti"><p class="ho"><span class="av" aria-hidden="true">'+esc((d.host||"揪").slice(0,1))+'</span><span class="hn">'+esc(d.host)+'</span>'
-  + (d.subsidy? '<span class="subt">補貼 '+esc(d.subsidy)+(/^\d+$/.test(String(d.subsidy).trim())?" 元":"")+'</span>':'')
+  + (d.subsidy? '<span class="subt">'+(/^\d+$/.test(String(d.subsidy).trim())? "↓補貼 "+Number(String(d.subsidy).trim()).toLocaleString("zh-Hant")+" 元" : "補貼 "+esc(d.subsidy))+'</span>':'')
   + (d.hostTag? '<span class="tag">'+esc(d.hostTag)+'</span>':'') + '</p>'
   + '<a class="'+tt+'" href="/g/'+esc(d.code)+'">'+esc(d.title)+'</a>'
   + '<p class="dh"><time>'+esc(d.date)+'</time><span>'+esc(d.time)+'</span><span class="pl">'+esc(place)+'</span></p>'

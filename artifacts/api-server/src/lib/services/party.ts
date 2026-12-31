@@ -1770,6 +1770,18 @@ export function formatNeed(ev: {
   return ev.needNote ?? ev.note ?? "";
 }
 
+/**
+ * v26：主揪補貼徽章字（各顯示面共用）——純數字金額 →「↓補貼 N 元」
+ * （對照缺一角的黃色補貼標）；舊資料的自由文字 →「主揪補貼：xxx」；
+ * 空字串 → ""（不顯示）。
+ */
+export function subsidyBadgeText(subsidy: string | undefined): string {
+  const s = (subsidy ?? "").trim();
+  if (!s) return "";
+  if (/^\d+$/.test(s)) return `↓補貼 ${Number(s).toLocaleString("zh-Hant")} 元`;
+  return `主揪補貼：${s}`;
+}
+
 /** v4 徽章字串（顯示面用）：可反串 / 新手可，有哪個列哪個。 */
 export function needBadges(ev: { canCrossdress?: boolean; beginnerOk?: boolean }): string[] {
   const out: string[] = [];
@@ -2843,6 +2855,7 @@ export function ogDescription(ev: PartyEventWithJoins): string {
   const bits = [
     `${PARTY_TYPE_LABELS[ev.type ?? "larp"]}・${formatEventWhen(ev)}・${place}`,
     ev.fee > 0 ? `每人 ${ev.fee} 元` : "免費",
+    subsidyBadgeText(ev.subsidy),
     formatNeed(ev),
     `主揪：${ev.hostName}`,
     `目前 ${head}/${total} 人`,

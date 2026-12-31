@@ -19,6 +19,7 @@ import {
   ogDescription,
   ogTitle,
   removeJoin,
+  subsidyBadgeText,
   toggleScriptMark,
   validateJoinInput,
   validateQuestionInput,
@@ -266,7 +267,7 @@ function renderEventPage(
       <div><span class="needtxt${full ? " full" : ""}">${escapeHtml(need)}</span>${seatsSqHtml(ev.seatsTotal, ev.headcount, ev.spotsLeft)}</div>
       <div class="pr2"><b>${escapeHtml(feeText)}</b><small>每人費用</small></div>
     </div>
-    ${ev.subsidy ? `<p class="subnote"><span class="mo">主揪補貼 ${escapeHtml(ev.subsidy)}</span></p>` : ""}
+    ${ev.subsidy ? `<p class="subnote"><span class="mo">${escapeHtml(subsidyBadgeText(ev.subsidy))}</span></p>` : ""}
     ${ev.roleNote ? `<p class="subnote"><span class="role">指定角色：${escapeHtml(ev.roleNote)}</span></p>` : ""}
     <div class="da" id="applyBox">
       ${closed ? "" : `<div id="applyForm" class="joinbox">
@@ -311,6 +312,7 @@ function renderEventPage(
         <span class="tk-spec" style="display:block">${escapeHtml(specText)}</span>
         <span class="tk-when" style="display:block">${escapeHtml(whenText)}</span>
         <span class="tk-pl" style="display:block">${escapeHtml(placeText)}</span>
+        ${ev.subsidy ? `<span class="tk-sub">${escapeHtml(subsidyBadgeText(ev.subsidy))}</span>` : ""}
       </span>
       <span class="tk-st"><span>${escapeHtml(ticketStatus)}</span></span>
     </div>
@@ -325,7 +327,7 @@ function renderEventPage(
   <div id="toast" hidden>已複製連結</div>
 </article>
 <script>window.__PARTY__ = { code: ${JSON.stringify(ev.code)}, liffId: ${JSON.stringify(liffId)}, joinable: ${joinable}, waitlistMode: ${waitlistMode}, closed: ${closed}, full: ${full}, eventId: ${JSON.stringify(ev.id)}, isAdmin: ${opts.isAdmin} };</script>
-<script>window.__TICKET__ = { title: ${JSON.stringify(ev.title)}, spec: ${JSON.stringify(specText)}, when: ${JSON.stringify(whenText)}, place: ${JSON.stringify(placeText)}, price: ${JSON.stringify(feeText)}, status: ${JSON.stringify(ticketStatus)}, cover: ${JSON.stringify(ev.coverUrl || "")}, full: ${full}, url: ${JSON.stringify(pageUrl)} };</script>
+<script>window.__TICKET__ = { title: ${JSON.stringify(ev.title)}, spec: ${JSON.stringify(specText)}, when: ${JSON.stringify(whenText)}, place: ${JSON.stringify(placeText)}, price: ${JSON.stringify(feeText)}, status: ${JSON.stringify(ticketStatus)}, subsidy: ${JSON.stringify(subsidyBadgeText(ev.subsidy))}, cover: ${JSON.stringify(ev.coverUrl || "")}, full: ${full}, url: ${JSON.stringify(pageUrl)} };</script>
 ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>' : ""}
 <script>
 (function () {
@@ -424,6 +426,20 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     line(TK.spec || "", 232, "34px 'Noto Sans TC','PingFang TC',sans-serif", "#cfc9d6", ph(t, 0.3, 0.5), 0);
     line(TK.when || "", 322, "800 54px 'Noto Sans TC','PingFang TC',sans-serif", "#ffffff", ph(t, 0.45, 0.65), 0);
     line(TK.place || "", 382, "38px 'Noto Sans TC','PingFang TC',sans-serif", "#cfc9d6", ph(t, 0.55, 0.75), 0);
+    // v26：主揪補貼黃標（有補貼才畫，位置在地點列下方）
+    if (TK.subsidy) {
+      var bp = ph(t, 0.6, 0.8);
+      ctx.save(); ctx.globalAlpha = bp;
+      ctx.font = "800 30px 'Noto Sans TC','PingFang TC',sans-serif";
+      var bw = ctx.measureText(TK.subsidy).width + 36;
+      ctx.fillStyle = "#f5b942";
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x, 404, bw, 46, 23); else ctx.rect(x, 404, bw, 46);
+      ctx.fill();
+      ctx.fillStyle = "#231d2b"; ctx.textBaseline = "middle";
+      ctx.fillText(TK.subsidy, x + 18, 428);
+      ctx.restore(); ctx.textBaseline = "alphabetic";
+    }
     // 狀態戳（最後蓋印進場）
     var sp = ph(t, 0.75, 0.95);
     if (sp > 0) {
@@ -2350,6 +2366,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   .pv-sub { color: #9aa7b1; font-size: 13px; margin: 2px 0 8px; }
   .pv-line { font-size: 14px; color: #9aa7b1; display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; }
   .pv-need { color: #f5b942; font-weight: 700; flex: none; }
+  .pv-badge { display: inline-block; background: #f5b942; color: #101418; font-size: 12.5px; font-weight: 800; padding: 2px 9px; border-radius: 999px; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 6px; }
   /* v19：目錄卡片牆（劇本 700+／密室 500+）包進有界捲動容器，搜尋框在
      容器外常駐；表單本體不再被整份目錄攤平撐長。 */
@@ -2417,6 +2434,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           <div class="pv-sub" id="pvSub">人數・類型</div>
           <div class="pv-line"><span id="pvWhen">日期</span></div>
           <div class="pv-line"><span id="pvPlace">地點</span><span class="pv-need" id="pvNeed">缺幾位</span></div>
+          <div class="pv-line"><span id="pvSubsidy" class="pv-badge hidden"></span></div>
         </div>
       </div>
       <label>分類</label>
@@ -2492,7 +2510,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       </div>
       <label>指定角色（可以不填）</label><input id="fRole" placeholder="例：想玩醫生角">
       <label>每人費用（元，0 = 免費）</label><input id="fFee" type="number" min="0" value="0">
-      <label>主揪補貼（可以不填，例：500 或 每人補貼 500）</label><input id="fSubsidy" type="text" maxlength="50" placeholder="例：500">
+      <div class="checks"><label class="chk"><input type="checkbox" id="fSubsidyOn">主揪補貼</label></div>
+      <div id="subsidyBox" class="hidden"><label>每人補貼金額（元）</label><input id="fSubsidyAmt" type="number" min="0" max="100000" placeholder="例：500"></div>
       <label>LINE 群組邀請連結（可以不填；被接受的成員會收到，也會在團頁看到加入按鈕）</label><input id="fGroupUrl" type="url" maxlength="500" placeholder="例：https://line.me/ti/g/xxxxxxxx">
       <details class="mini">
         <summary>說明・給成員的話</summary>
@@ -2907,6 +2926,13 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     }
     $("pvWhen").textContent = whenText;
     $("pvPlace").textContent = currentVenue() || "地點";
+    var subAmt = Math.floor(Number($("fSubsidyAmt").value || 0));
+    if ($("fSubsidyOn").checked && subAmt > 0) {
+      $("pvSubsidy").textContent = "↓補貼 " + subAmt.toLocaleString("zh-Hant") + " 元";
+      $("pvSubsidy").classList.remove("hidden");
+    } else {
+      $("pvSubsidy").classList.add("hidden");
+    }
     var nt = needTextClient(needs.needFemale, needs.needMale, needs.needAny, $("fCross").checked);
     $("pvNeed").textContent = nt || "缺幾位";
     var missing = [];
@@ -2968,6 +2994,11 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       $("fTime").disabled = this.checked;
       refresh();
     });
+    $("fSubsidyOn").addEventListener("change", function () {
+      $("subsidyBox").classList.toggle("hidden", !this.checked);
+      refresh();
+    });
+    $("fSubsidyAmt").addEventListener("input", refresh);
     $("fCross").addEventListener("change", refresh);
     document.querySelectorAll(".stepper").forEach(function (row) {
       var key = row.getAttribute("data-need");
@@ -3018,7 +3049,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     }
     var total = Number($("fCap").value || 0);
     var sum = needSum();
-    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, dateText: dateTbd ? $("fDateText").value.trim() : "", timeText: timeTbd ? $("fTimeText").value.trim() : "", city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: $("fSubsidy").value, groupUrl: $("fGroupUrl").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, memberNote: $("fMemberNote").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : "" };
+    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, dateText: dateTbd ? $("fDateText").value.trim() : "", timeText: timeTbd ? $("fTimeText").value.trim() : "", city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: ($("fSubsidyOn").checked && Math.floor(Number($("fSubsidyAmt").value || 0)) > 0) ? String(Math.floor(Number($("fSubsidyAmt").value))) : "", groupUrl: $("fGroupUrl").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, memberNote: $("fMemberNote").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : "" };
     fetch("/api/party-admin/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
       .then(function (res) {
@@ -3096,7 +3127,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
           "<div class='actions'><button class='sub act-testjoin'>🧪 送測試申請（練審核）</button></div>";
         card.querySelector(".ev-title").textContent = "《" + ev.title + "》";
         var needTxt = needTextClient(ev.needFemale || 0, ev.needMale || 0, ev.needAny || 0, !!ev.canCrossdress) || ev.needNote || ev.note || "";
-        card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (needTxt ? "・" + needTxt : "") + (ev.beginnerOk ? "・新手可" : "") + (ev.roleNote ? "・指定角色：" + ev.roleNote : "") + (ev.contactNote ? "・主揪的話：" + ev.contactNote : "") + (ev.memberNote ? "・給成員的話：" + ev.memberNote : "");
+        var subTxt = ev.subsidy ? (/^\\d+$/.test(String(ev.subsidy).trim()) ? "↓補貼 " + Number(ev.subsidy) + " 元" : "主揪補貼：" + ev.subsidy) : "";
+        card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (needTxt ? "・" + needTxt : "") + (subTxt ? "・" + subTxt : "") + (ev.beginnerOk ? "・新手可" : "") + (ev.roleNote ? "・指定角色：" + ev.roleNote : "") + (ev.contactNote ? "・主揪的話：" + ev.contactNote : "") + (ev.memberNote ? "・給成員的話：" + ev.memberNote : "");
         card.querySelector(".names").textContent = "名單：" + names;
         // v6→v14：每筆申請/報名一列：狀態徽章＋性別段＋聯絡/備註（只有
         // 團主在管理頁看得到）；pending 給「收」「婉拒」，accepted 與
