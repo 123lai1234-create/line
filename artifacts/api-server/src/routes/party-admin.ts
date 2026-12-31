@@ -10,11 +10,13 @@ import {
   createVenue,
   declineJoin,
   deleteEvent,
+  deleteEventComment,
   deleteScript,
   deleteScriptComment,
   deleteVenue,
   getEventById,
   listEvents,
+  listRecentEventComments,
   listRecentScriptComments,
   listScriptReports,
   listScriptsCatalog,
@@ -383,6 +385,22 @@ router.get("/party-admin/script-comments", requireAuth, async (_req, res) => {
 router.delete("/party-admin/script-comments/:id", requireAuth, async (req, res) => {
   const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const ok = await deleteScriptComment(id);
+  if (!ok) {
+    res.status(404).json({ error: "comment not found" });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// v26：團頁留言管理（比照劇本評論；刪父留言連同直接回覆一併刪）
+router.get("/party-admin/event-comments", requireAuth, async (_req, res) => {
+  const comments = await listRecentEventComments(100);
+  res.json({ comments });
+});
+
+router.delete("/party-admin/event-comments/:id", requireAuth, async (req, res) => {
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const ok = await deleteEventComment(id);
   if (!ok) {
     res.status(404).json({ error: "comment not found" });
     return;

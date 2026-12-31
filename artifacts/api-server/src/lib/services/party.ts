@@ -395,6 +395,19 @@ export interface PartyScriptComment {
   createdAt: number;
 }
 
+/** v26：團頁留言（可回覆一層串）——公開顯示，站主可在管理頁刪除
+ * （刪父留言連同其直接回覆一併刪）。parentId 空字串 = 頂層留言。 */
+export interface PartyEventComment {
+  id: string;
+  eventId: string;
+  parentId: string;
+  lineUserId: string;
+  displayName: string;
+  pictureUrl: string;
+  text: string;
+  createdAt: number;
+}
+
 /** v21：資料回報（對照範本頁尾「資料有錯，回報」）——存 DB＋push 站主，
  * 只在 party-admin 看得到，不進公開頁面。 */
 export interface PartyScriptReport {
@@ -416,6 +429,7 @@ interface PartyStore {
   marks: Map<string, PartyScriptMark[]>; // v21 script id -> 標記
   scriptComments: Map<string, PartyScriptComment[]>; // v21 script id -> 評論
   scriptReports: PartyScriptReport[]; // v21 資料回報（照時間）
+  eventComments: Map<string, PartyEventComment[]>; // v26 event id -> 團頁留言
 }
 
 const memory: PartyStore = {
@@ -428,6 +442,7 @@ const memory: PartyStore = {
   marks: new Map(),
   scriptComments: new Map(),
   scriptReports: [],
+  eventComments: new Map(),
 };
 
 type DbModule = typeof import("@workspace/db");
@@ -687,6 +702,18 @@ async function ensureTables(db: Db): Promise<void> {
           script_id text NOT NULL,
           line_user_id text NOT NULL,
           display_name text NOT NULL,
+          text text NOT NULL,
+          created_at bigint NOT NULL
+        )`,
+      );
+      await db.execute(
+        sql`CREATE TABLE IF NOT EXISTS party_event_comments (
+          id text PRIMARY KEY,
+          event_id text NOT NULL,
+          parent_id text NOT NULL DEFAULT '',
+          line_user_id text NOT NULL DEFAULT '',
+          display_name text NOT NULL DEFAULT '',
+          picture_url text NOT NULL DEFAULT '',
           text text NOT NULL,
           created_at bigint NOT NULL
         )`,
@@ -953,6 +980,10 @@ async function syncFromDb(): Promise<boolean> {
       sql`SELECT id, script_id, line_user_id, display_name, text, created_at
           FROM party_script_reports ORDER BY created_at ASC`,
     );
+    const eventCommentRows = await mod.db.execute(
+      sql`SELECT id, event_id, parent_id, line_user_id, display_name, picture_url, text, created_at
+          FROM party_event_comments ORDER BY created_at ASC`,
+    );
     memory.events.clear();
     memory.byCode.clear();
     memory.joins.clear();
@@ -962,6 +993,7 @@ async function syncFromDb(): Promise<boolean> {
     memory.marks.clear();
     memory.scriptComments.clear();
     memory.scriptReports = [];
+    memory.eventComments.clear();
     for (const r of evRows.rows as Record<string, unknown>[]) {
       const ev = rowToEvent(r);
       memory.events.set(ev.id, ev);
@@ -1006,6 +1038,12 @@ async function syncFromDb(): Promise<boolean> {
     }
     for (const r of scriptReportRows.rows as Record<string, unknown>[]) {
       memory.scriptReports.push(rowToScriptReport(r));
+    }
+    for (const r of eventCommentRows.rows as Record<string, unknown>[]) {
+      const c = rowToEventComment(r);
+      const list = memory.eventComments.get(c.eventId) ?? [];
+      list.push(c);
+      memory.eventComments.set(c.eventId, list);
     }
     await ensureScriptSeeds();
     await ensureVenueSeeds();
@@ -1154,6 +1192,19 @@ function rowToScriptComment(r: Record<string, unknown>): PartyScriptComment {
   };
 }
 
+function rowToEventComment(r: Record<string, unknown>): PartyEventComment {
+  return {
+    id: String(r.id),
+    eventId: String(r.event_id),
+    parentId: String(r.parent_id ?? ""),
+    lineUserId: String(r.line_user_id ?? ""),
+    displayName: String(r.display_name ?? ""),
+    pictureUrl: String(r.picture_url ?? ""),
+    text: String(r.text),
+    createdAt: Number(r.created_at),
+  };
+}
+
 function rowToScriptReport(r: Record<string, unknown>): PartyScriptReport {
   return {
     id: String(r.id),
@@ -1216,6 +1267,31 @@ async function dbDeleteScriptComment(id: string): Promise<void> {
     await mod.db.execute(sql`DELETE FROM party_script_comments WHERE id = ${id}`);
   } catch (err) {
     partyLog({ msg: "script comment delete failed, memory only", err: String(err) });
+  }
+}
+
+async function dbInsertEventComment(c: PartyEventComment): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`INSERT INTO party_event_comments (id, event_id, parent_id, line_user_id, display_name, picture_url, text, created_at)
+          VALUES (${c.id}, ${c.eventId}, ${c.parentId}, ${c.lineUserId}, ${c.displayName}, ${c.pictureUrl}, ${c.text}, ${c.createdAt})`,
+    );
+  } catch (err) {
+    partyLog({ msg: "event comment insert failed, memory only", err: String(err) });
+  }
+}
+
+async function dbDeleteEventComment(id: string): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(sql`DELETE FROM party_event_comments WHERE id = ${id}`);
+  } catch (err) {
+    partyLog({ msg: "event comment delete failed, memory only", err: String(err) });
   }
 }
 
@@ -2760,6 +2836,123 @@ export async function deleteScriptComment(id: string): Promise<boolean> {
     }
   }
   return false;
+}
+
+// ── v26：團頁留言回覆串（比照 v21 評論信任模型：LIFF 身分由前端
+// 帶入、管理頁可刪；回覆只串一層，parentId 必須是同團的頂層留言）──
+
+export interface EventCommentInput {
+  lineUserId: string;
+  displayName: string;
+  pictureUrl: string;
+  text: string;
+  parentId: string;
+}
+
+export function validateEventCommentInput(
+  raw: Record<string, unknown>,
+): { ok: true; value: EventCommentInput } | { ok: false; error: string } {
+  const lineUserId = typeof raw.lineUserId === "string" ? raw.lineUserId.trim() : "";
+  const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : "";
+  const pictureUrl = typeof raw.pictureUrl === "string" ? raw.pictureUrl.trim() : "";
+  const text = typeof raw.text === "string" ? raw.text.trim() : "";
+  const parentId = typeof raw.parentId === "string" ? raw.parentId.trim() : "";
+  if (!lineUserId) return { ok: false, error: "缺少 lineUserId" };
+  if (!text) return { ok: false, error: "請先寫下留言內容" };
+  if (text.length > 500) return { ok: false, error: "留言太長了（上限 500 字）" };
+  if (pictureUrl.length > 500) return { ok: false, error: "pictureUrl 太長" };
+  return {
+    ok: true,
+    value: {
+      lineUserId,
+      displayName: displayName || "LINE 好友",
+      pictureUrl,
+      text,
+      parentId,
+    },
+  };
+}
+
+/** 某團的留言列表（照時間舊到新，含回覆，公開顯示）。 */
+export async function listEventComments(eventId: string): Promise<PartyEventComment[]> {
+  await syncFromDb();
+  return [...(memory.eventComments.get(eventId) ?? [])].sort(
+    (a, b) => a.createdAt - b.createdAt,
+  );
+}
+
+/** 新增留言/回覆；團不存在或 parentId 不合法（非同團頂層留言）回 null。 */
+export async function addEventComment(
+  eventId: string,
+  input: EventCommentInput,
+): Promise<PartyEventComment | null> {
+  await syncFromDb();
+  if (!memory.events.has(eventId)) return null;
+  if (input.parentId) {
+    const parent = (memory.eventComments.get(eventId) ?? []).find(
+      (c) => c.id === input.parentId,
+    );
+    if (!parent || parent.parentId) return null;
+  }
+  const c: PartyEventComment = {
+    id: randomUUID(),
+    eventId,
+    parentId: input.parentId,
+    lineUserId: input.lineUserId,
+    displayName: input.displayName,
+    pictureUrl: input.pictureUrl,
+    text: input.text,
+    createdAt: Date.now(),
+  };
+  const list = memory.eventComments.get(eventId) ?? [];
+  list.push(c);
+  memory.eventComments.set(eventId, list);
+  await dbInsertEventComment(c);
+  return c;
+}
+
+/** 站主刪留言（管理頁用）：刪父留言連同其直接回覆一併刪；刪到回 true。 */
+export async function deleteEventComment(id: string): Promise<boolean> {
+  await syncFromDb();
+  for (const [eventId, list] of memory.eventComments) {
+    const target = list.find((c) => c.id === id);
+    if (!target) continue;
+    const doomed = new Set<string>([id]);
+    if (!target.parentId) {
+      for (const c of list) if (c.parentId === id) doomed.add(c.id);
+    }
+    memory.eventComments.set(
+      eventId,
+      list.filter((c) => !doomed.has(c.id)),
+    );
+    for (const d of doomed) await dbDeleteEventComment(d);
+    return true;
+  }
+  return false;
+}
+
+export interface EventCommentWithEvent extends PartyEventComment {
+  eventTitle: string;
+  eventCode: string;
+}
+
+/** 管理頁用：最近的團頁留言（新到舊，附團名與代碼），上限 100 筆。 */
+export async function listRecentEventComments(
+  limit = 100,
+): Promise<EventCommentWithEvent[]> {
+  await syncFromDb();
+  const all: EventCommentWithEvent[] = [];
+  for (const list of memory.eventComments.values()) {
+    for (const c of list) {
+      const ev = memory.events.get(c.eventId);
+      all.push({
+        ...c,
+        eventTitle: ev?.title ?? "（已刪除的團）",
+        eventCode: ev?.code ?? "",
+      });
+    }
+  }
+  return all.sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
 }
 
 export interface ScriptCommentWithScript extends PartyScriptComment {

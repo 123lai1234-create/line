@@ -466,6 +466,63 @@ test("9 管理頁：多選分享列、勾選框、缺額步進、每團選單齊
   assert.match(html, /一次最多選 8 團/);
 });
 
+// ── 第 11 項：留言回覆串 ─────────────────────────────────────
+test("11 留言串：發言→回覆一層、回覆的回覆被擋、管理刪除連同回覆", async () => {
+  const ev = await makeEvent({});
+  const post = (body) =>
+    realFetch(`${base}/g/${ev.code}/comments`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }).then(async (r) => ({ status: r.status, body: await r.json() }));
+
+  const top = await post({ lineUserId: "U-a", displayName: "阿明", text: "請問新手可以嗎？" });
+  assert.equal(top.status, 201, JSON.stringify(top.body));
+  const topId = top.body.comment.id;
+
+  const rep = await post({ lineUserId: "owner", displayName: "不說（主揪）", text: "可以喔，歡迎！", parentId: topId });
+  assert.equal(rep.status, 201);
+  const repId = rep.body.comment.id;
+
+  // 回覆只能串一層
+  const deep = await post({ lineUserId: "U-b", displayName: "小華", text: "再回一層", parentId: repId });
+  assert.equal(deep.status, 400);
+  // 別團的 parentId 不行
+  const ev2 = await makeEvent({});
+  const cross = await realFetch(`${base}/g/${ev2.code}/comments`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ lineUserId: "U-b", displayName: "小華", text: "串錯團", parentId: topId }),
+  });
+  assert.equal(cross.status, 400);
+  // 缺 lineUserId → 400
+  const noId = await post({ displayName: "匿名", text: "hi" });
+  assert.equal(noId.status, 400);
+
+  const list = await realFetch(`${base}/g/${ev.code}/comments`).then((r) => r.json());
+  assert.equal(list.comments.length, 2);
+  assert.equal(list.comments[1].parentId, topId);
+  // 公開列表不外洩 lineUserId
+  assert.ok(!("lineUserId" in list.comments[0]));
+
+  // 管理端看得到、管理刪除父留言連同回覆
+  const adm = await adminJson("/api/party-admin/event-comments");
+  assert.equal(adm.status, 200);
+  assert.ok(adm.body.comments.some((c) => c.id === topId && c.eventTitle === "龍宴"));
+  const del = await adminJson(`/api/party-admin/event-comments/${topId}`, { method: "DELETE" });
+  assert.equal(del.status, 200);
+  const after = await realFetch(`${base}/g/${ev.code}/comments`).then((r) => r.json());
+  assert.equal(after.comments.length, 0);
+  const delAgain = await adminJson(`/api/party-admin/event-comments/${topId}`, { method: "DELETE" });
+  assert.equal(delAgain.status, 404);
+
+  // /g 頁有留言區
+  const g = await realFetch(`${base}/g/${ev.code}`);
+  const html = await g.text();
+  assert.match(html, /id="cmtList"/);
+  assert.match(html, /id="cmtBtn"/);
+});
+
 // ── 第 10 項：取消歸檔 ────────────────────────────────────────
 test("10 取消歸檔：狀態 cancelled、不進公開列表、/g 顯示已取消、管理清單仍在", async () => {
   const ev = await makeEvent();

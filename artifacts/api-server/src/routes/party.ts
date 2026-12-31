@@ -5,6 +5,7 @@ import {
   addQuestion,
   addScriptComment,
   addScriptReport,
+  addEventComment,
   declineJoin,
   formatEventWhen,
   formatWhenParts,
@@ -13,6 +14,7 @@ import {
   getScriptMarkState,
   joinEvent,
   joinSegmentLabel,
+  listEventComments,
   listEvents,
   listQuestions,
   listScripts,
@@ -23,6 +25,7 @@ import {
   removeJoin,
   subsidyBadgeText,
   toggleScriptMark,
+  validateEventCommentInput,
   validateJoinInput,
   validateQuestionInput,
   validateScriptCommentInput,
@@ -311,6 +314,13 @@ function renderEventPage(
       <textarea id="askText" rows="3" maxlength="500" placeholder="想問主揪的事寫在這裡（只有主揪看得到）" aria-label="問主揪"></textarea>
       <button class="bt pink" id="askBtn" type="button">送出</button>
       <p class="joinmsg" id="askHint"></p>
+    </div>
+    <h2>留言</h2>
+    <div id="cmtList"><p class="spec">載入中…</p></div>
+    <div class="askbox">
+      <textarea id="cmtText" rows="2" maxlength="500" placeholder="公開留言（在 LINE 裡開啟並登入後可用）" aria-label="留言"></textarea>
+      <button class="bt pink" id="cmtBtn" type="button">送出留言</button>
+      <p class="joinmsg" id="cmtHint"></p>
     </div>
   </div>
   <div class="bar"><div class="in"><button class="bt pink only" id="barBtn" type="button" data-mode="${barMode}" ${barMode === "none" ? "disabled" : ""}>${barLabel}</button></div></div>
@@ -873,6 +883,96 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
       askHint.textContent = "網路不穩，送出失敗，請再試一次。";
     });
   });
+
+  // ── v26：留言回覆串（公開顯示；身分比照問主揪用 LIFF profile，
+  // 主揪本人以站主身分留言） ──
+  var cmtList = document.getElementById("cmtList");
+  var cmtBtn = document.getElementById("cmtBtn");
+  var cmtHint = document.getElementById("cmtHint");
+  function cmtIdentity() {
+    if (profile) return { lineUserId: profile.userId, displayName: profile.displayName, pictureUrl: profile.pictureUrl || "" };
+    if (cfg.isAdmin) return { lineUserId: "owner", displayName: "不說（主揪）", pictureUrl: "" };
+    return null;
+  }
+  function fmtCmtDate(ts) {
+    var d = new Date(ts);
+    return (d.getMonth() + 1) + "/" + d.getDate() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+  function postComment(text, parentId, done) {
+    var idn = cmtIdentity();
+    if (!idn) {
+      if (cmtHint) { cmtHint.className = "joinmsg err"; cmtHint.textContent = "請先用 LINE 登入（點下方申請按鈕會帶你登入），或改在 LINE 裡開啟此頁。"; }
+      return;
+    }
+    fetch("/g/" + cfg.code + "/comments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lineUserId: idn.lineUserId, displayName: idn.displayName, pictureUrl: idn.pictureUrl, text: text, parentId: parentId || "" })
+    }).then(function (r) {
+      return r.json().then(function (b) { return { s: r.status, b: b }; });
+    }).then(function (res) {
+      if (res.s !== 201) {
+        if (cmtHint) { cmtHint.className = "joinmsg err"; cmtHint.textContent = "留言失敗：" + ((res.b && res.b.error) || "請再試一次"); }
+        return;
+      }
+      if (done) done();
+      loadComments();
+    }).catch(function () {
+      if (cmtHint) { cmtHint.className = "joinmsg err"; cmtHint.textContent = "留言失敗：網路不穩。"; }
+    });
+  }
+  function loadComments() {
+    if (!cmtList) return;
+    fetch("/g/" + cfg.code + "/comments").then(function (r) { return r.json(); }).then(function (d) {
+      var rows = (d && d.comments) || [];
+      if (!rows.length) { cmtList.innerHTML = "<p class='spec'>還沒有留言，來留第一句吧。</p>"; return; }
+      var tops = rows.filter(function (c) { return !c.parentId; });
+      var byParent = {};
+      rows.forEach(function (c) { if (c.parentId) { (byParent[c.parentId] = byParent[c.parentId] || []).push(c); } });
+      cmtList.innerHTML = "";
+      tops.forEach(function (c) {
+        var div = document.createElement("div");
+        div.innerHTML = "";
+        var head = document.createElement("div"); head.className = "cmt";
+        head.innerHTML = "<span class='cn'></span><span class='cd'></span><p class='ct'></p>";
+        head.querySelector(".cn").textContent = c.displayName;
+        head.querySelector(".cd").textContent = fmtCmtDate(c.createdAt);
+        head.querySelector(".ct").textContent = c.text;
+        var rp = document.createElement("button"); rp.type = "button"; rp.className = "rp"; rp.textContent = "回覆";
+        head.appendChild(rp);
+        div.appendChild(head);
+        var rbox = document.createElement("div"); rbox.className = "rbox"; rbox.hidden = true;
+        rbox.innerHTML = "<textarea rows='2' maxlength='500' placeholder='回覆這則留言'></textarea><button class='bt pink' type='button'>送出回覆</button>";
+        rp.addEventListener("click", function () { rbox.hidden = !rbox.hidden; if (!rbox.hidden) rbox.querySelector("textarea").focus(); });
+        rbox.querySelector("button").addEventListener("click", function () {
+          var t = rbox.querySelector("textarea").value.trim();
+          if (!t) return;
+          postComment(t, c.id, function () { rbox.querySelector("textarea").value = ""; rbox.hidden = true; });
+        });
+        div.appendChild(rbox);
+        (byParent[c.id] || []).forEach(function (rc) {
+          var rd = document.createElement("div"); rd.className = "cmt rep";
+          rd.innerHTML = "<span class='cn'></span><span class='cd'></span><p class='ct'></p>";
+          rd.querySelector(".cn").textContent = rc.displayName;
+          rd.querySelector(".cd").textContent = fmtCmtDate(rc.createdAt);
+          rd.querySelector(".ct").textContent = rc.text;
+          div.appendChild(rd);
+        });
+        cmtList.appendChild(div);
+      });
+    }).catch(function () { cmtList.innerHTML = "<p class='spec'>留言載入失敗，請重新整理。</p>"; });
+  }
+  if (cmtBtn) cmtBtn.addEventListener("click", function () {
+    var ta = document.getElementById("cmtText");
+    var text = ta ? ta.value.trim() : "";
+    if (!text) {
+      if (cmtHint) { cmtHint.className = "joinmsg err"; cmtHint.textContent = "請先寫下留言內容。"; }
+      if (ta) ta.focus();
+      return;
+    }
+    postComment(text, "", function () { if (ta) ta.value = ""; if (cmtHint) { cmtHint.className = "joinmsg"; cmtHint.textContent = ""; } });
+  });
+  loadComments();
 
   if (cfg.closed) return;
   if (!cfg.liffId || !btn) {
@@ -2163,6 +2263,47 @@ router.get("/og/:code.png", async (req, res) => {
     .send(png);
 });
 
+// ── v26：團頁留言回覆串（公開讀、LIFF 身分寫入，信任模型比照 v21
+// 劇本評論；管理刪除在 /api/party-admin/event-comments） ──────────
+router.get("/g/:code/comments", async (req, res) => {
+  const ev = await getEventByCode(req.params.code);
+  if (!ev) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  const comments = await listEventComments(ev.id);
+  res.json({
+    comments: comments.map((c) => ({
+      id: c.id,
+      parentId: c.parentId,
+      displayName: c.displayName,
+      pictureUrl: c.pictureUrl,
+      text: c.text,
+      createdAt: c.createdAt,
+    })),
+  });
+});
+
+router.post("/g/:code/comments", async (req, res) => {
+  const ev = await getEventByCode(req.params.code);
+  if (!ev) {
+    res.status(404).json({ error: "event not found" });
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const parsed = validateEventCommentInput(body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  const c = await addEventComment(ev.id, parsed.value);
+  if (!c) {
+    res.status(400).json({ error: "parentId 不合法（只能回覆同團的頂層留言）" });
+    return;
+  }
+  res.status(201).json({ ok: true, comment: c });
+});
+
 router.get("/g/:code/status", async (req, res) => {
   const uid = typeof req.query.uid === "string" ? req.query.uid : "";
   const ev = await getEventByCode(req.params.code);
@@ -2630,6 +2771,11 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       <p class="meta">劇本／密室頁的公開評論（最近 100 筆，新到舊）；不當內容可直接刪除。</p>
       <div id="commentList"><p class="meta">載入中…</p></div>
     </div>
+    <h2>留言管理（團頁）</h2>
+    <div class="card">
+      <p class="meta">各團頁的公開留言與回覆（最近 100 筆，新到舊）；刪除父留言會連同回覆一併刪除。</p>
+      <div id="eventCommentList"><p class="meta">載入中…</p></div>
+    </div>
     ${PLAYED_UNMATCHED_HTML}
     ${SPOT_UNMATCHED_HTML}
   </div>
@@ -2650,7 +2796,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   });
   fetch("/api/auth/me").then(function (r) { return r.json(); }).then(function (me) {
     if (me && me.authenticated) {
-      show("mainBox"); loadList(); loadReports(); loadComments(); initCreate();
+      show("mainBox"); loadList(); loadReports(); loadComments(); loadEventComments(); initCreate();
       // v26：/g 頁「複製成新的一團」帶 ?copy=<eventId> 進來 → 自動帶入
       var copyId = "";
       try { copyId = new URLSearchParams(location.search).get("copy") || ""; } catch (e) {}
@@ -3356,6 +3502,25 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         box.appendChild(row);
       });
     }).catch(function () { $("commentList").innerHTML = "<p class='meta'>載入失敗。</p>"; });
+  }
+  function loadEventComments() {
+    fetch("/api/party-admin/event-comments").then(function (r) { return r.json(); }).then(function (data) {
+      var box = $("eventCommentList"); box.innerHTML = "";
+      var rows = data.comments || [];
+      if (!rows.length) { box.innerHTML = "<p class='meta'>目前沒有留言。</p>"; return; }
+      rows.forEach(function (c) {
+        var row = document.createElement("div"); row.className = "venue-row";
+        var span = document.createElement("span");
+        span.textContent = "《" + c.eventTitle + "》" + c.displayName + (c.parentId ? "（回覆）" : "") + "：" + c.text + "（" + fmtTs(c.createdAt) + "）";
+        var del = document.createElement("button"); del.className = "danger"; del.textContent = "刪除";
+        del.addEventListener("click", function () {
+          if (!confirm("確定刪除這則留言嗎？" + (c.parentId ? "" : "它的回覆會一併刪除。"))) return;
+          fetch("/api/party-admin/event-comments/" + c.id, { method: "DELETE" }).then(function () { loadEventComments(); });
+        });
+        row.appendChild(span); row.appendChild(del);
+        box.appendChild(row);
+      });
+    }).catch(function () { $("eventCommentList").innerHTML = "<p class='meta'>載入失敗。</p>"; });
   }
   // ── v26：多選分享（勾選跨刷新保留、上限 8 團） ──
   var pickedIds = {};

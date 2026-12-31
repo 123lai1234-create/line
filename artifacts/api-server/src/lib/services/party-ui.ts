@@ -521,6 +521,17 @@ export const UI_CSS3 = `
 @media(max-width:560px){.ogrid{gap:10px}}
 .askbox textarea{width:100%;border:1.5px solid var(--line);border-radius:14px;padding:12px 14px;font:inherit;font-size:15.5px;resize:vertical;min-height:84px;background:#fff}
 .askbox .bt{width:100%;margin-top:10px}
+/* v26 團頁留言串 */
+.cmt{padding:10px 2px;border-top:1px solid var(--line)}
+.cmt:first-child{border-top:0}
+.cmt .cn{font-weight:800;font-size:14.5px}
+.cmt .cd{color:var(--sub);font-size:12.5px;margin-left:8px}
+.cmt .ct{margin:3px 0 0;font-size:15px;white-space:pre-wrap;word-break:break-word}
+.cmt.rep{margin-left:26px;background:var(--raise);border-radius:12px;padding:10px 12px;border-top:0;margin-top:6px}
+.cmt .rp{margin-top:4px;background:none;border:0;color:var(--acc);font-weight:800;font-size:13.5px;padding:6px 4px;min-height:36px;cursor:pointer}
+.cmt .rbox{margin:6px 0 2px 26px}
+.cmt .rbox textarea{width:100%;border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;font:inherit;font-size:15px;resize:vertical;background:#fff}
+.cmt .rbox .bt{margin-top:8px}
 .bar .bt.only{flex:1;margin-left:0}
 /* v20 分享 sheet：票券卡改本站設計語言（深紫黑底＋粉紅強調） */
 .shmb .shhd{display:flex;align-items:center;justify-content:center;position:relative}
