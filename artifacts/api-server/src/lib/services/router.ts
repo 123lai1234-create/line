@@ -30,7 +30,7 @@ import { hasGarbageKeyword, garbageReply } from "./garbage";
 import { parseNavIntent, hasNavKeyword, navReply, navLocationReply, NAV_GUIDE_TEXT } from "./nav";
 import { parseDrawIntent, hasDrawKeyword, drawReply, DRAW_GUIDE_TEXT } from "./draw";
 import { parseVideoIntent, hasVideoKeyword, videoReply, VIDEO_GUIDE_TEXT } from "./video";
-import { hasPartyKeyword, partyCarouselReply, partyJoinReply } from "./party-bot";
+import { hasPartyKeyword, hasPartyHostKeyword, partyCarouselReply, partyHostReply, partyJoinReply } from "./party-bot";
 import { brainFallback } from "./brain";
 import {
   parseAgentCommand,
@@ -564,6 +564,7 @@ export const FALLBACK_GUIDE_TEXT = [
   "・蛋白質設計：蛋白質設計",
   "・人偶：人偶",
   "・揪團：揪團",
+  "・開團：我要揪團（主揪專屬）",
   "・惜食特價：惜食特價",
   "・觀光活動：最近有什麼活動",
   "・專案介紹：專案介紹",
@@ -1029,6 +1030,14 @@ export async function routeMessage(
   // 人偶:六隻 3D 角色輪播(跟網站 3D 頁、右下角浮動人偶同一批)。
   if (/人偶|角色|玩偶|doll|character/i.test(text)) {
     return withMenu(charactersCarousel(ctx.websiteUrl));
+  }
+
+  // 揪團・開團(v43):站主說「我要揪團/開團」→ 回開團卡,按鈕直達
+  // LIFF 開團頁(/party/host)。要排在找團列表前面,不然「我要揪團」
+  // 會被 hasPartyKeyword 吃去列表。非站主回說明+找團入口。
+  if (hasPartyHostKeyword(text)) {
+    const ownerId = process.env.OWNER_LINE_USER_ID;
+    return withMenu(partyHostReply(!!ownerId && userId === ownerId));
   }
 
   // 揪團:傳「揪團」列出目前還缺人的團(Flex 卡片),卡片上可直接

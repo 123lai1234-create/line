@@ -60,6 +60,70 @@ export function hasPartyKeyword(text: string): boolean {
 }
 
 /**
+ * 開團意圖關鍵字（v43）：「我要揪團／我想揪團／開團」——站主 2026-12-31
+ * 指定：跟機器人說要揪團就直接進開團 LIFF 畫面。router 要先判這支
+ * 再判 hasPartyKeyword，否則「我要揪團」會被找團列表吃掉。
+ */
+export function hasPartyHostKeyword(text: string): boolean {
+  return text.includes("開團") || /(我要|我想)揪團/.test(text);
+}
+
+/** 開團頁 LIFF 連結（比照 partyReviewUrl：有 LIFF 走深連結，沒有退回公開網址）。 */
+export function partyHostUrl(): string {
+  const liffId = (process.env.PARTY_LIFF_ID || "").trim();
+  if (liffId) return `https://liff.line.me/${liffId}/party/host`;
+  return "https://donttalk.pages.dev/party/host";
+}
+
+/**
+ * 「我要揪團」回覆（v43）：站主本人 → 開團卡，按鈕直達 LIFF 開團頁
+ * （/party/host，點開就在 LINE 裡開團）；非站主 → 照實說明開團限
+ * 主揪本人，附找團入口（開團權限仍由 /party/host 的 LINE 登入驗
+ * 身分把關，這裡只是聊天入口的分流）。
+ */
+export function partyHostReply(isOwner: boolean): LineMessage[] {
+  if (!isOwner) {
+    return [
+      textMessage(
+        `開團目前只有主揪本人能開 🙏 你可以傳「揪團」看目前缺人的團，或到這裡找團：\n${partyPublicBaseUrl()}/party`,
+      ),
+    ];
+  }
+  return [
+    {
+      type: "flex",
+      altText: "開團：點開進 LIFF 開團畫面",
+      contents: {
+        type: "bubble",
+        size: "mega",
+        body: {
+          type: "box",
+          layout: "vertical",
+          paddingAll: "20px",
+          contents: [
+            { type: "text", text: "🛠 開一團新的", size: "xl", weight: "bold", color: "#0F172A", wrap: true },
+            {
+              type: "text",
+              text: "點下方按鈕進開團畫面：選劇本／密室、地區、場地、時間跟缺額，一頁開好。",
+              size: "sm",
+              color: "#334155",
+              margin: "md",
+              wrap: true,
+            },
+          ],
+        },
+        footer: {
+          type: "box",
+          layout: "vertical",
+          paddingAll: "12px",
+          contents: [linkButton("開始開團", partyHostUrl(), "#0F172A")],
+        },
+      },
+    },
+  ];
+}
+
+/**
  * v6：加好友歡迎訊息裡的揪團段（line-webhook 的 follow 分支附加在
  * 既有歡迎訊息後一起 reply）。文案自寫：兩個入口（看缺人團／主揪
  * 開團）＋異動通知說明。開團目前限主揪本人，/party-admin 對非站主
