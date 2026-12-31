@@ -1,4 +1,4 @@
-import { Router, type IRouter, type Request } from "express";
+import { Router, type IRouter, type Request, type Response } from "express";
 import {
   PARTY_TYPE_LABELS,
   acceptJoin,
@@ -33,6 +33,7 @@ import {
   validateScriptCommentInput,
   validateScriptMarkInput,
   validateScriptReportInput,
+  waitForPartyData,
   type PartyEventType,
   type PartyEventWithJoins,
   type PartyScript,
@@ -1281,7 +1282,57 @@ function notFoundPage(title: string, msg: string): string {
   });
 }
 
+// ── v39：冷啟動假空根治 ──────────────────────────────────────
+// v34 起讀取路徑改成「背景 sync、memory 立即回應」，冷啟動（Render
+// 喚醒/剛部署）第一次 sync 還沒跑完時 memory 是空的，/stores 直接
+// 渲出「0 間／尚無店家資料」、/g 與 /s 甚至假 404（2026-12-31 站主
+// 錄影實證）。改法：目錄/詳情頁 handler 先過 gate——在預算內等
+// 資料就緒（waitForPartyData，含一次自動重試）；等不到就出載入
+// 頁（自動重載續等、多次失敗轉「載入失敗，點此重試」），絕不在
+// 資料未到時出空狀態或假 404。預算可用 env 覆寫（測試縮短用）。
+const PARTY_READ_WAIT_MS = (() => {
+  const n = Number(process.env.PARTY_READ_WAIT_MS);
+  return Number.isFinite(n) && n >= 0 ? n : 9000;
+})();
+
+function partyDataLoadingPage(): string {
+  return uiShell({
+    title: "載入中｜不說揪團",
+    active: "",
+    body: `<div class="pan flat"><div class="w"><div class="emp" id="ldBox"><p class="big">資料載入中…</p><p>正在取得最新資料，馬上就好（伺服器剛喚醒時會久一點）。</p></div><div class="emp" id="ldFail" hidden><p class="big">載入失敗</p><p>資料暫時拿不到，請再試一次。</p><div class="row"><button class="bt pink" id="ldRetry" type="button">點此重試</button></div></div></div></div>
+<script>
+(function () {
+  var K = "partyLoadRetry:" + location.pathname;
+  var rec = { n: 0, t: 0 };
+  try { rec = JSON.parse(sessionStorage.getItem(K) || "{}") || rec; } catch (e) {}
+  if (!rec.t || Date.now() - rec.t > 90000) rec = { n: 0, t: Date.now() };
+  var btn = document.getElementById("ldRetry");
+  if (btn) btn.addEventListener("click", function () {
+    try { sessionStorage.removeItem(K); } catch (e) {}
+    location.replace(location.href);
+  });
+  if (rec.n >= 4) {
+    document.getElementById("ldBox").hidden = true;
+    document.getElementById("ldFail").hidden = false;
+    return;
+  }
+  try { sessionStorage.setItem(K, JSON.stringify({ n: rec.n + 1, t: Date.now() })); } catch (e) {}
+  setTimeout(function () { location.replace(location.href); }, 2500);
+})();
+</script>`,
+  });
+}
+
+/** 資料就緒回 true；未就緒時代替 handler 出載入頁並回 false。 */
+async function partyDataGate(res: Response): Promise<boolean> {
+  const state = await waitForPartyData(PARTY_READ_WAIT_MS);
+  if (state === "ready") return true;
+  res.type("html").send(partyDataLoadingPage());
+  return false;
+}
+
 router.get("/g/:code", async (req, res) => {
+  if (!(await partyDataGate(res))) return;
   const ev = await getEventByCode(req.params.code);
   if (!ev) {
     res.status(404).type("html").send(notFoundPage("找不到這團", "連結可能打錯，或這團已被移除。"));
@@ -1506,7 +1557,10 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
     fetch("/s/"+sid+"/state"+q).then(function(r){ return r.json(); }).then(applyState).catch(function(){});
   }
   function needLogin(){
-    if(window.liff && cfg.liffId){ try{ liff.login(); return; }catch(e){} }
+    // v39：比照 /g v37——裸 liff.login() 登入完成預設回 Endpoint URL
+    // （站根首頁）、本頁路徑被丟掉；帶 redirectUri 回本頁，init 會
+    // 接著抓 profile 設定 uid 並 loadState，想玩/玩過/評論再按即可送出。
+    if(window.liff && cfg.liffId){ try{ liff.login({ redirectUri: location.href }); return; }catch(e){} }
     var h=$("mkHint"); if(h) h.hidden=false;
     toast("請在 LINE 裡開啟此頁並登入");
   }
@@ -1605,6 +1659,7 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
 }
 
 router.get("/s/:id", async (req, res) => {
+  if (!(await partyDataGate(res))) return;
   const detail = await getScriptDetail(req.params.id);
   if (!detail) {
     res.status(404).type("html").send(notFoundPage("找不到這本", "連結可能打錯，或這本已被移除。"));
@@ -1856,6 +1911,8 @@ function linkSeg(title: string, links: Array<[string, string]>): string {
  * URL 一律公開站網域，ddd 側 robots.txt 的 Sitemap 行指向這支。
  */
 router.get("/sitemap-party.xml", async (_req, res) => {
+  // v39：爬蟲撞上冷啟動時先等資料就緒再產 sitemap，避免空 sitemap 被收錄。
+  await waitForPartyData(PARTY_READ_WAIT_MS);
   const [events, scripts, venues] = await Promise.all([
     listPublicEvents({}),
     listScripts(),
@@ -1884,6 +1941,7 @@ router.get("/sitemap-party.xml", async (_req, res) => {
 });
 
 router.get("/party", async (req, res) => {
+  if (!(await partyDataGate(res))) return;
   const [events, scripts, venues] = await Promise.all([
     listPublicEvents({}),
     listScripts(),
@@ -1997,6 +2055,7 @@ router.get("/party", async (req, res) => {
 });
 
 router.get("/groups/:city", async (req, res) => {
+  if (!(await partyDataGate(res))) return;
   const city = req.params.city;
   const [events, venues, scripts] = await Promise.all([
     listPublicEvents({ city }),
@@ -2048,6 +2107,7 @@ router.get("/groups/:city", async (req, res) => {
 });
 
 router.get("/scripts", async (req, res) => {
+  if (!(await partyDataGate(res))) return;
   const [scripts, events] = await Promise.all([listScripts(), listPublicEvents({})]);
   const openByTitle = openCountByTitle(events);
   const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
@@ -2131,6 +2191,7 @@ router.get("/scripts", async (req, res) => {
 });
 
 router.get("/scripts/:genre", async (req, res) => {
+  if (!(await partyDataGate(res))) return;
   const genre = req.params.genre;
   const [scripts, events] = await Promise.all([listScripts(), listPublicEvents({})]);
   const openByTitle = openCountByTitle(events);
@@ -2195,6 +2256,7 @@ router.get("/played", async (req, res) => {
 });
 
 router.get("/stores", async (req, res) => {
+  if (!(await partyDataGate(res))) return;
   const [venues, scripts, events] = await Promise.all([listVenues(), listScripts(), listPublicEvents({})]);
   const cities = sortCities([...new Set(venues.map((v) => v.city).filter(Boolean))]);
   const cardFor = (v: PartyVenue) => {
@@ -2224,6 +2286,7 @@ router.get("/stores", async (req, res) => {
 });
 
 router.get("/stores/:city", async (req, res) => {
+  if (!(await partyDataGate(res))) return;
   const city = req.params.city;
   const [venues, scripts, events] = await Promise.all([listVenues(), listScripts(), listPublicEvents({})]);
   const cities = sortCities([...new Set(venues.map((v) => v.city).filter(Boolean))]);
@@ -2264,6 +2327,7 @@ router.get("/stores/:city", async (req, res) => {
 });
 
 router.get("/store/:id", async (req, res) => {
+  if (!(await partyDataGate(res))) return;
   const venues = await listVenues();
   const venue = venues.find((v) => v.id === req.params.id);
   if (!venue) {
@@ -2626,7 +2690,9 @@ router.get("/me", async (req, res) => {
   }
   liff.init({ liffId: ${JSON.stringify(liffId)} }).then(function(){
     if (!liff.isLoggedIn()) {
-      btn.addEventListener("click", function(){ liff.login(); });
+      // v39：比照 /g v37——帶 redirectUri 回 /me 本頁，登入後 init
+      // 會接著拿 idToken 載入 /me/data，不要把人丟回站根首頁。
+      btn.addEventListener("click", function(){ liff.login({ redirectUri: location.href }); });
       return;
     }
     var token = "";
@@ -2672,6 +2738,9 @@ router.get("/me", async (req, res) => {
  * LIFF idToken 驗章 → admin session（站主）→ PARTY_LIFF_ID 未設時
  * （本機/測試）比照其他讀取端點吃 body.uid。 */
 router.post("/me/data", async (req, res) => {
+  // v39：JSON 端點不出載入頁，但組資料前先等就緒（有界），避免
+  // 冷啟動第一拍回空的 hosted/joined 清單。
+  await waitForPartyData(PARTY_READ_WAIT_MS);
   const body = (req.body ?? {}) as Record<string, unknown>;
   const ownerId = (process.env.OWNER_LINE_USER_ID ?? "").trim();
   const idToken = typeof body.idToken === "string" ? body.idToken.trim() : "";
@@ -2773,7 +2842,9 @@ router.get("/party/host", (req, res) => {
     if (!liff.isLoggedIn()) {
       hint.textContent = "點下方按鈕用 LINE 登入，登入完成後會自動確認身分。";
       row.hidden = false;
-      btn.addEventListener("click", function(){ liff.login(); });
+      // v39：比照 /g v37——帶 redirectUri 回 /party/host 本頁，登入後
+      // init 會接著比對站主身分，不要把人丟回站根首頁斷了流程。
+      btn.addEventListener("click", function(){ liff.login({ redirectUri: location.href }); });
       return;
     }
     return liff.getProfile().then(function(p){

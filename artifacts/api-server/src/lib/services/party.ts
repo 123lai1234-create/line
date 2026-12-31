@@ -1234,6 +1234,13 @@ export function getPartySyncStatus(): PartySyncStatus {
 let syncInFlight: Promise<boolean> | null = null;
 let lastSyncAttemptAt = 0;
 
+// v39：讀取就緒判定（冷啟動假空根治）。firstSyncSettled = 至少有
+// 一次 sync 完整跑完（成功失敗不論）；lastSyncDbBacked = 最近一次
+// sync 有沒有真的 DB module（false = 純 memory 模式，種子＋執行期
+// 資料就是全部，沒有「還沒載入」這回事）。
+let firstSyncSettled = false;
+let lastSyncDbBacked = true;
+
 // ── 背景自癒重試：events 載不到時啟動，先指數退避 3 次、之後每 5
 // 分鐘試一次，成功即停。timer unref，不擋 process 結束（測試/關機）。
 const RECOVERY_BACKOFF_MS = [1000, 3000, 9000];
@@ -1558,6 +1565,7 @@ const LOADER_TIMEOUT_MS = 20_000;
 async function doSyncFromDb(): Promise<boolean> {
   lastSyncAttemptAt = Date.now();
   const mod = await loadDbModule();
+  lastSyncDbBacked = !!mod;
   if (!mod) {
     await ensureScriptSeeds();
     await ensureVenueSeeds();
@@ -1669,6 +1677,7 @@ async function syncFromDb(): Promise<boolean> {
     return await p;
   } finally {
     if (syncInFlight === p) syncInFlight = null;
+    firstSyncSettled = true;
   }
 }
 
@@ -1697,6 +1706,65 @@ function ensureSyncedForRead(): void {
     // syncFromDb 設計上不 throw，這裡是保底，避免背景 promise
     // 意外 reject 變 unhandled。
   });
+}
+
+/**
+ * v39：頁面讀取的資料就緒狀態（冷啟動假空根治）。
+ * - "ready"：memory 裡是真資料（DB 模式曾成功載入，或純 memory
+ *   模式已 settle）。之後 sync 再失敗也只算資料較舊，照常出頁。
+ * - "pending"：第一次 sync 還沒跑完（冷啟動／剛部署）——此時
+ *   memory 是空的，出頁只會是假空/假 404，必須先等。
+ * - "failed"：DB 模式、sync 試過但從未成功（DB 掛了）——出頁
+ *   也是假空，要給失敗狀態而不是空目錄。
+ */
+export type PartyDataState = "ready" | "pending" | "failed";
+
+export function getPartyDataState(): PartyDataState {
+  if (lastSyncDbBacked && syncStatus.lastSuccessAt > 0) return "ready";
+  if (!lastSyncDbBacked && firstSyncSettled) return "ready";
+  if (firstSyncSettled) return "failed";
+  return "pending";
+}
+
+const FAILED_RETRY_GAP_MS = 10_000;
+
+function settleWithin(p: Promise<unknown>, deadline: number): Promise<void> {
+  const ms = deadline - Date.now();
+  if (ms <= 0) return Promise.resolve();
+  return Promise.race([
+    p.then(
+      () => undefined,
+      () => undefined,
+    ),
+    new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, ms);
+      t.unref?.();
+    }),
+  ]);
+}
+
+/**
+ * v39：給頁面 handler 用的有界等待——只在「還沒 ready」時才等，
+ * ready 時立即回傳（熱路徑零成本）。等法：直接跑/等一次 sync
+ * （in-flight 去重，不受讀取節流 60 秒限制）；若它 settle 了卻
+ * 沒載到資料，預算內自動再試一次。總等待不超過 timeoutMs；
+ * 時間到還沒好就回當下狀態（pending/failed），由 route 出載入
+ * 頁，絕不讓 handler 無限期掛住（v34 事故的教訓保留）。
+ * failed 狀態且 10 秒內剛試過 → 不重敲 DB，直接回 failed。
+ */
+export async function waitForPartyData(timeoutMs: number): Promise<PartyDataState> {
+  let state = getPartyDataState();
+  if (state === "ready") return state;
+  if (state === "failed" && Date.now() - lastSyncAttemptAt < FAILED_RETRY_GAP_MS) {
+    return state;
+  }
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  await settleWithin(syncFromDb(), deadline);
+  state = getPartyDataState();
+  if (state === "ready" || Date.now() >= deadline) return state;
+  // 第一次 sync 已 settle 但沒載到（DB 剛醒/短暫錯誤）→ 重試一次。
+  await settleWithin(syncFromDb(), deadline);
+  return getPartyDataState();
 }
 
 function cleanCount(v: unknown): number {
@@ -3875,6 +3943,8 @@ export function __resetPartyMemory(): void {
   syncStatus.counts = {};
   syncStatus.failedTables = [];
   lastSyncAttemptAt = 0;
+  firstSyncSettled = false;
+  lastSyncDbBacked = true;
   // v34：清鎖節流與 DDL 鎖訊號一併重置，測試情境互不污染。
   lastLockCleanupAt = 0;
   lastEnsureLockish = false;
