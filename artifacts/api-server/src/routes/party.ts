@@ -59,6 +59,7 @@ import { SESSION_COOKIE_NAME, SESSION_MAX_AGE_MS, createSessionToken, isValidSes
 import { verifyLiffIdToken } from "../lib/services/liff-auth";
 import { loadDefaultPng, renderOgPng } from "../lib/services/party-og";
 import { PARTY_PLAYED_META, PARTY_PLAYED_UNMATCHED } from "../lib/services/party-played-data";
+import { PARTY_SPOT_META, PARTY_SPOT_UNMATCHED } from "../lib/services/party-spot-data";
 
 // ════════════════════════════════════════════════════════════════════════
 // 揪團系統 — 公開路由（掛在 app 根目錄，不走 /api）
@@ -107,6 +108,20 @@ const PLAYED_UNMATCHED_HTML = ((): string => {
   <div class="card">
     <p class="meta">來源：${escapeHtml(PARTY_PLAYED_META.source)} 站主清單（${escapeHtml(PARTY_PLAYED_META.fetchedAt)} 抓取）。這些是玩過、但本站目錄對不到的主題——可能目錄還沒收錄，或兩邊名稱/工作室寫法不同。先列在這裡供日後手動對應，目前沒有對應功能。</p>
     ${groups}
+  </div>`;
+})();
+
+// v25：劇點「玩過劇本」未對應清單（管理頁靜態區塊；資料見
+// party-spot-data.ts）。日期是劇點逐場紀錄、照實列（未給日期不顯示）。
+const SPOT_UNMATCHED_HTML = ((): string => {
+  const items = PARTY_SPOT_UNMATCHED.map((u) => {
+    const tail = [u.studio, u.date].filter(Boolean).join("・ ");
+    return `<div class="venue-row"><span>${escapeHtml(u.title)}${tail ? ` <span style="color:#9aa7b1">・ ${escapeHtml(tail)}</span>` : ""}</span></div>`;
+  }).join("");
+  return `<h2>劇點玩過・未對應（${PARTY_SPOT_UNMATCHED.length} 筆）</h2>
+  <div class="card">
+    <p class="meta">來源：${escapeHtml(PARTY_SPOT_META.source)} 站主玩本紀錄（${escapeHtml(PARTY_SPOT_META.fetchedAt)} 抓取）。這些是玩過、但本站目錄對不到的劇本——可能目錄還沒收錄，或兩邊劇名寫法不同。先列在這裡供日後手動對應，目前沒有對應功能。</p>
+    ${items}
   </div>`;
 })();
 
@@ -1085,7 +1100,7 @@ function renderScriptPage(
     : "";
 
   const relatedHtml = detail.related.length
-    ? `<h2>喜歡這本，也可以看</h2><ul class="sg">${detail.related.map((s) => scriptCardHtml({ id: s.id, name: s.name, cover: s.coverUrl, meta: scriptMeta(s), open: 0, kind: s.kind, played: !!s.played })).join("")}</ul>`
+    ? `<h2>喜歡這本，也可以看</h2><ul class="sg">${detail.related.map((s) => scriptCardHtml({ id: s.id, name: s.name, cover: s.coverUrl, meta: scriptMeta(s), open: 0, kind: s.kind, played: !!s.played, spotPlayed: !!s.spotPlayed })).join("")}</ul>`
     : "";
 
   const guideHtml = detail.comments.length
@@ -1559,8 +1574,8 @@ router.get("/party", async (req, res) => {
   <div class="sh"><h2>現在缺人的團</h2></div>
   <ul class="grid" id="gl">${cards.map(eventCardHtml).join("")}</ul>
   <div class="emp" id="emp" ${cards.length ? "hidden" : ""}>${cards.length ? "" : `<p class="big">目前沒有招募中的團</p><p>還沒有人開團，成為第一個主揪吧！</p><div class="row"><a class="bt pink" href="/party/host">主揪開團</a></div>`}</div>
-  ${picks.length ? `<div class="sh"><h2>翻翻劇本</h2><a href="/scripts">看全部 ${larpScripts.length} 本 ›</a></div><ul class="sg">${picks.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played })).join("")}</ul>` : ""}
-  ${escapePicks.length ? `<div class="sh"><h2>熱門密室</h2><a href="/scripts?k=escape">看全部 ${escapeScripts.length} 款 ›</a></div><ul class="sg">${escapePicks.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played })).join("")}</ul>` : ""}
+  ${picks.length ? `<div class="sh"><h2>翻翻劇本</h2><a href="/scripts">看全部 ${larpScripts.length} 本 ›</a></div><ul class="sg">${picks.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed })).join("")}</ul>` : ""}
+  ${escapePicks.length ? `<div class="sh"><h2>熱門密室</h2><a href="/scripts?k=escape">看全部 ${escapeScripts.length} 款 ›</a></div><ul class="sg">${escapePicks.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed })).join("")}</ul>` : ""}
   ${linkSeg("各縣市揪團", groupCities.map((c) => [`/groups/${encodeURIComponent(c)}`, `${c}揪團`] as [string, string]))}
   ${linkSeg("劇本類型", genres.map((g) => [`/scripts/${encodeURIComponent(g)}`, `${g}劇本殺`] as [string, string]))}
   ${linkSeg("各縣市店家", storeCities.map((c) => [`/stores/${encodeURIComponent(c)}`, `${c}店家`] as [string, string]))}
@@ -1634,23 +1649,25 @@ router.get("/scripts", async (req, res) => {
   const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
   const k = req.query.k === "escape" ? "escape" : req.query.k === "larp" ? "larp" : "";
   // v19：只看玩過（站主逃脫吧清單對上的作品；下拉與搜尋同列，不佔版面）
+  // v25：只看未玩過（排除逃脫吧＋劇點任一來源標記玩過的；同一個下拉）
   const playedOnly = req.query.played === "1";
+  const unplayedOnly = req.query.played === "unplayed";
   const kindChips = `<div class="citychips">
-    <a href="/scripts"${!k && !q && !playedOnly ? ' aria-current="page"' : ""}>全部</a>
+    <a href="/scripts"${!k && !q && !playedOnly && !unplayedOnly ? ' aria-current="page"' : ""}>全部</a>
     <a href="/scripts?k=larp"${k === "larp" ? ' aria-current="page"' : ""}>劇本殺</a>
     <a href="/scripts?k=escape"${k === "escape" ? ' aria-current="page"' : ""}>密室逃脫</a>
   </div>
-  <form class="insrch" action="/scripts" method="get" role="search"><select name="played" aria-label="玩過篩選" onchange="this.form.submit()"><option value=""${playedOnly ? "" : " selected"}>全部作品</option><option value="1"${playedOnly ? " selected" : ""}>只看玩過</option></select><input type="search" name="q" placeholder="搜尋劇本名" aria-label="搜尋劇本名" value="${escapeHtml(q)}">${k ? `<input type="hidden" name="k" value="${k}">` : ""}</form>`;
+  <form class="insrch" action="/scripts" method="get" role="search"><select name="played" aria-label="玩過篩選" onchange="this.form.submit()"><option value=""${!playedOnly && !unplayedOnly ? " selected" : ""}>全部作品</option><option value="1"${playedOnly ? " selected" : ""}>只看玩過</option><option value="unplayed"${unplayedOnly ? " selected" : ""}>只看未玩過</option></select><input type="search" name="q" placeholder="搜尋劇本名" aria-label="搜尋劇本名" value="${escapeHtml(q)}">${k ? `<input type="hidden" name="k" value="${k}">` : ""}</form>`;
   const toSc = (sc: PartyScript) => ({
     id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc),
-    open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played,
+    open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed,
   });
   let sections = "";
-  if (q || k || playedOnly) {
-    let list = scripts.filter((s) => (!k || s.kind === k) && (!q || s.name.includes(q)) && (!playedOnly || s.played));
+  if (q || k || playedOnly || unplayedOnly) {
+    let list = scripts.filter((s) => (!k || s.kind === k) && (!q || s.name.includes(q)) && (!playedOnly || s.played) && (!unplayedOnly || (!s.played && !s.spotPlayed)));
     list = [...list].sort((a, b) => (b.coverUrl ? 1 : 0) - (a.coverUrl ? 1 : 0) || (openByTitle.get(b.name) ?? 0) - (openByTitle.get(a.name) ?? 0));
     const shown = list.slice(0, 120);
-    sections = `<div class="sh"><h2>${q ? `搜尋「${escapeHtml(q)}」` : playedOnly ? "玩過的作品" : k === "escape" ? "密室逃脫" : "劇本殺"}</h2></div>
+    sections = `<div class="sh"><h2>${q ? `搜尋「${escapeHtml(q)}」` : playedOnly ? "玩過的作品" : unplayedOnly ? "未玩過的作品" : k === "escape" ? "密室逃脫" : "劇本殺"}</h2></div>
     <p style="color:var(--mute);margin:0 0 6px">共 ${list.length} 款${list.length > shown.length ? `，先顯示 ${shown.length} 款（用搜尋縮小範圍）` : ""}</p>
     ${shown.length ? `<ul class="sg" style="grid-template-columns:repeat(auto-fill,minmax(120px,1fr))">${shown.map((sc) => scriptCardHtml(toSc(sc))).join("")}</ul>` : `<div class="emp"><p class="big">找不到符合的作品</p><p>換個關鍵字，或看看全部目錄。</p><div class="row"><a class="bt line" href="/scripts">看全部</a></div></div>`}`;
   } else {
@@ -1709,16 +1726,18 @@ router.get("/scripts/:genre", async (req, res) => {
   const openByTitle = openCountByTitle(events);
   const isEscape = genre === "密室" || genre === "密室逃脫";
   // v19：只看玩過（同 /scripts 的 played 篩選；標記目前都在密室主題上）
+  // v25：只看未玩過（同 /scripts）；劇點標記在劇本殺上，故下拉改成兩類都出
   const playedOnly = req.query.played === "1";
-  const matched = scripts.filter((sc) => (isEscape ? sc.kind === "escape" : sc.kind !== "escape" && splitGenres(sc.genres).includes(genre)) && (!playedOnly || sc.played));
+  const unplayedOnly = req.query.played === "unplayed";
+  const matched = scripts.filter((sc) => (isEscape ? sc.kind === "escape" : sc.kind !== "escape" && splitGenres(sc.genres).includes(genre)) && (!playedOnly || sc.played) && (!unplayedOnly || (!sc.played && !sc.spotPlayed)));
   const sorted = [...matched].sort((a, b) => (b.coverUrl ? 1 : 0) - (a.coverUrl ? 1 : 0) || (openByTitle.get(b.name) ?? 0) - (openByTitle.get(a.name) ?? 0));
   const shown = sorted.slice(0, 180);
   const genres = allGenres(scripts);
   const body = `${heroHtml(isEscape ? "密室逃脫" : `${genre}劇本殺`, `<b>${matched.length}</b> 款`)}
 <div class="pan"><div class="w">
   <div class="citychips"><a href="/scripts/密室"${isEscape ? ' aria-current="page"' : ""}>密室逃脫</a>${genres.map((g) => `<a href="/scripts/${encodeURIComponent(g)}"${g === genre ? ' aria-current="page"' : ""}>${escapeHtml(g)}</a>`).join("")}</div>
-  ${isEscape ? `<form class="insrch" action="/scripts/${encodeURIComponent(genre)}" method="get"><select name="played" aria-label="玩過篩選" onchange="this.form.submit()"><option value=""${playedOnly ? "" : " selected"}>全部作品</option><option value="1"${playedOnly ? " selected" : ""}>只看玩過</option></select></form>` : ""}
-  ${shown.length ? `<ul class="sg" style="grid-template-columns:repeat(auto-fill,minmax(120px,1fr))">${shown.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played })).join("")}</ul>${matched.length > shown.length ? `<p style="color:var(--mute)">共 ${matched.length} 款，先顯示 ${shown.length} 款；用上方搜尋找特定的本。</p>` : ""}` : `<div class="emp"><p class="big">尚無此類型的作品</p><div class="row"><a class="bt line" href="/scripts">回目錄</a></div></div>`}
+  <form class="insrch" action="/scripts/${encodeURIComponent(genre)}" method="get"><select name="played" aria-label="玩過篩選" onchange="this.form.submit()"><option value=""${!playedOnly && !unplayedOnly ? " selected" : ""}>全部作品</option><option value="1"${playedOnly ? " selected" : ""}>只看玩過</option><option value="unplayed"${unplayedOnly ? " selected" : ""}>只看未玩過</option></select></form>
+  ${shown.length ? `<ul class="sg" style="grid-template-columns:repeat(auto-fill,minmax(120px,1fr))">${shown.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed })).join("")}</ul>${matched.length > shown.length ? `<p style="color:var(--mute)">共 ${matched.length} 款，先顯示 ${shown.length} 款；用上方搜尋找特定的本。</p>` : ""}` : `<div class="emp"><p class="big">${unplayedOnly ? "此類型都玩過了" : "尚無此類型的作品"}</p><div class="row"><a class="bt line" href="/scripts">回目錄</a></div></div>`}
 </div></div>`;
   res.type("html").send(
     uiShell({
@@ -1811,7 +1830,7 @@ router.get("/store/:id", async (req, res) => {
       const ofKind = storeScripts.filter((sc) => sc.kind === k);
       if (!ofKind.length) return "";
       const label = k === "escape" ? "密室主題" : "劇本殺";
-      return `<div class="sh"><h2>${label} ${ofKind.length} 款作品</h2></div><ul class="sg">${ofKind.slice(0, 60).map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: 0, kind: sc.kind, played: !!sc.played })).join("")}</ul>`;
+      return `<div class="sh"><h2>${label} ${ofKind.length} 款作品</h2></div><ul class="sg">${ofKind.slice(0, 60).map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed })).join("")}</ul>`;
     })
     .join("");
   const sameCity = venues.filter((v) => v.city === venue.city && v.id !== venue.id).slice(0, 6);
@@ -2319,6 +2338,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   .tile-del { position: absolute; top: 4px; right: 4px; width: 32px; min-height: 32px; padding: 0; background: #39434e; color: #e8edf1; border-radius: 8px; font-size: 13px; line-height: 1; }
   /* v19：開團選主題的「玩過」標（逃脫吧清單對名） */
   .tile-played { position: absolute; top: 4px; left: 4px; background: #2e7d4f; color: #fff; font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 999px; z-index: 2; }
+  /* v25：劇點「玩過」標（與逃脫吧標上下錯開、藍色區分來源） */
+  .tile-played.spot { top: 32px; background: #1668a0; }
   .row2 { display: flex; gap: 10px; }
   .row2 > div { flex: 1; }
   .stepper { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; }
@@ -2468,6 +2489,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       <div id="commentList"><p class="meta">載入中…</p></div>
     </div>
     ${PLAYED_UNMATCHED_HTML}
+    ${SPOT_UNMATCHED_HTML}
   </div>
 </div>
 <script>
@@ -2678,6 +2700,12 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         pb.className = "tile-played";
         pb.textContent = s.played.studioMismatch ? "玩過（工作室待確認）" : "玩過";
         tile.appendChild(pb);
+      }
+      if (s.spotPlayed) {
+        var sb = document.createElement("span");
+        sb.className = "tile-played spot";
+        sb.textContent = "玩過（劇點）";
+        tile.appendChild(sb);
       }
       tile.addEventListener("click", function () { selectScript(s); });
       tile.appendChild(cover);
