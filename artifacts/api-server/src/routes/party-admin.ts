@@ -197,7 +197,8 @@ router.post("/party-admin/events/:id/test-join", requireAuth, async (req, res) =
   res.json({ event: result.event, join: result.join });
 });
 
-// v6：取消整團——先取快照通知報名者，再刪除整團（含名單）。
+// v6→v26：取消整團——先取快照通知報名者，再改狀態 cancelled 歸檔
+// （不刪除；/g 顯示已取消、管理頁進「以前的團」）。已取消再取消 → 404。
 router.post("/party-admin/events/:id/cancel", requireAuth, async (req, res) => {
   const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const snapshot = await cancelEvent(id);

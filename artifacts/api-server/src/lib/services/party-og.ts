@@ -119,7 +119,13 @@ export function buildOgSvg(ev: PartyEventWithJoins): string {
   const stateY = titleY + titleLines.length * lineH + (twoLines ? 48 : 56);
 
   const stateText =
-    ev.status !== "open" ? "已截止" : ev.spotsLeft <= 0 ? "已額滿" : `缺 ${ev.spotsLeft} 人`;
+    ev.status === "cancelled"
+      ? "已取消"
+      : ev.status !== "open"
+        ? "已截止"
+        : ev.spotsLeft <= 0
+          ? "已額滿"
+          : `缺 ${ev.spotsLeft} 人`;
   const stateFill = ev.status === "open" && ev.spotsLeft > 0 ? "#f5b942" : "#9aa7b1";
 
   const meta = `${formatWhen(ev.startsAt)}・${ev.city ? `${ev.city} ` : ""}${ev.venue}`;

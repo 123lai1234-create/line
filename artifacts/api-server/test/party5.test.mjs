@@ -8,7 +8,7 @@
 //    （409）。一般人加入、重複加入的既有行為不變。
 //  - 改時間（reschedule）：startsAt 更新；push 只推給有 lineUserId 的
 //    報名者（空 userId 跳過並計 skipped），站主收到完成通知。
-//  - 取消整團（cancel）：先通知後刪除，/g 變 404。
+//  - 取消整團（cancel）：先通知後歸檔（v26 改版），/g 顯示已取消。
 //  - 移除單筆報名（removeJoin）：人數即時重算、404/401。
 // LINE API 用 fetch stub 攔截（profile/push），本機 HTTP 走真 fetch。
 // DB：刻意不設 DATABASE_URL，走 in-memory 退路。
@@ -283,7 +283,7 @@ test("改時間：更新＋只通知有 userId 的報名者＋站主完成通知
   assert.equal(noAuth.status, 401);
 });
 
-test("取消整團：先通知後刪除，/g 變 404", async () => {
+test("取消整團：先通知後歸檔（v26 改版，舊版是刪除），/g 顯示已取消", async () => {
   const ev = await makeEvent();
   const j1 = await partyService.joinEvent(ev.code, { lineUserId: AMIN, displayName: "阿明" });
   await partyService.acceptJoin(ev.id, j1.join.id);
@@ -302,8 +302,14 @@ test("取消整團：先通知後刪除，/g 變 404", async () => {
   assert.equal(toOwner.length, 1);
   assert.match(toOwner[0].messages[0].text, /已取消，已通知 1 位報名者/);
 
+  // v26：取消改歸檔不刪除——/g 仍開得到、顯示「已取消」；名單保留。
   const g = await realFetch(`${base}/g/${ev.code}`);
-  assert.equal(g.status, 404);
+  assert.equal(g.status, 200);
+  const gHtml = await g.text();
+  assert.match(gHtml, /已取消/);
+  const kept = await partyService.getEventByCode(ev.code);
+  assert.equal(kept.status, "cancelled");
+  assert.equal(kept.joins.length, 1);
   const again = await adminJson(`/api/party-admin/events/${ev.id}/cancel`, {
     method: "POST",
     body: JSON.stringify({}),

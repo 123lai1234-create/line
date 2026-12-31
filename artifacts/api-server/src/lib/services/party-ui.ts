@@ -510,6 +510,7 @@ export const UI_CSS3 = `
 .gcard .pr2{text-align:right;flex:none}
 .gcard .pr2 b{font-size:23px;font-weight:900}
 .gcard .pr2 small{display:block;color:var(--mute);font-size:12.5px}
+.gcard .cancelnote{background:#fdecec;color:#8f1d2c;border:1px solid #f3b8c0;border-radius:10px;padding:10px 14px;font-weight:700;font-size:14.5px;margin:0 0 12px}
 .gcard .subnote{margin-top:10px}
 .gcard .subnote .mo{display:inline-block;background:#fff0d6;color:#8a5a00;border:1px solid #f0d48a;font-size:12.5px;font-weight:800;padding:3px 10px;border-radius:99px}
 .gcard .subnote .role{color:var(--sub);font-size:14px}

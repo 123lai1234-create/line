@@ -134,6 +134,7 @@ function baseUrl(req: Request): string {
 }
 
 function statusLabel(ev: PartyEventWithJoins): string {
+  if (ev.status === "cancelled") return "本團已取消";
   if (ev.status !== "open") return "本團已截止報名";
   if (ev.spotsLeft <= 0) return "本團已額滿";
   return `還缺 ${ev.spotsLeft} 人`;
@@ -168,11 +169,14 @@ function renderEventPage(
   const sc = opts.script;
   const main = ev.type === "escape" ? "密室" : (sc ? (splitGenres(sc.genres)[0] ?? "劇本") : "劇本");
   const genres = sc ? splitGenres(sc.genres) : [];
+  const cancelled = ev.status === "cancelled";
   const closed = ev.status !== "open";
   const full = closed || ev.spotsLeft <= 0;
-  const need = closed
-    ? "已截止"
-    : needText({
+  const need = cancelled
+    ? "已取消"
+    : closed
+      ? "已截止"
+      : needText({
         m: ev.needMale,
         f: ev.needFemale,
         a: ev.needAny,
@@ -192,7 +196,7 @@ function renderEventPage(
     "@type": "Event",
     name: ev.title,
     startDate: new Date(ev.startsAt).toISOString(),
-    eventStatus: "https://schema.org/EventScheduled",
+    eventStatus: cancelled ? "https://schema.org/EventCancelled" : "https://schema.org/EventScheduled",
     location: { "@type": "Place", name: ev.venue, address: venue?.address || ev.city || "" },
     organizer: { "@type": "Person", name: ev.hostName },
     offers: { "@type": "Offer", price: ev.fee, priceCurrency: "TWD", availability: full ? "https://schema.org/SoldOut" : "https://schema.org/InStock", url: pageUrl },
@@ -207,7 +211,7 @@ function renderEventPage(
   if (sc && (sc.male > 0 || sc.female > 0)) specSegs.push(`${sc.male} 男 ${sc.female} 女`);
   const specText = specSegs.join("・");
   const whenText = `${fmtD(ev.startsAt)} ${fmtT(ev.startsAt)}`;
-  const ticketStatus = closed ? "已截止" : full ? "已滿" : `缺 ${ev.spotsLeft} 位`;
+  const ticketStatus = cancelled ? "已取消" : closed ? "已截止" : full ? "已滿" : `缺 ${ev.spotsLeft} 位`;
   const feeText = ev.fee > 0 ? `${ev.fee.toLocaleString("zh-Hant")} 元` : "免費";
 
   // 這一團（範本定義清單：時長/新手/反串/地址；有資料才列）
@@ -248,6 +252,7 @@ function renderEventPage(
     <div class="im"><span class="cvwrap${full ? " gry" : ""}">${coverHtml(ev.coverUrl, ev.title)}</span></div>
   </div>
   <div class="gcard">
+    ${cancelled ? `<p class="cancelnote" role="status">這一團已取消，主揪已通知報名者，造成不便請見諒。</p>` : ""}
     <div class="hostrow"><span class="hav" aria-hidden="true">${escapeHtml(ev.hostName.slice(0, 1) || "揪")}</span><span class="hname">${escapeHtml(ev.hostName)}</span><span class="hcnt">開過 ${opts.hostCount} 團</span></div>
     <h1>${escapeHtml(ev.title)}</h1>
     <p class="spec">${escapeHtml(specText)}${sc ? `<a class="intro-link" href="/s/${sc.id}">劇本介紹 ›</a>` : ""}</p>
@@ -2478,6 +2483,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     </div>
     <h2>全部的團</h2>
     <div id="list"></div>
+    <h2>以前的團</h2>
+    <div id="archiveList"><p class="meta">還沒有取消的團。</p></div>
     <h2>資料回報（劇本頁）</h2>
     <div class="card">
       <p class="meta">訪客在劇本／密室頁尾「資料有錯，回報」送出的內容（新到舊）。</p>
@@ -3015,7 +3022,11 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   function loadList() {
     fetch("/api/party-admin/events").then(function (r) { return r.json(); }).then(function (data) {
       var box = $("list"); box.innerHTML = "";
-      (data.events || []).forEach(function (ev) {
+      var abox = $("archiveList"); if (abox) abox.innerHTML = "";
+      var allEvents = data.events || [];
+      var archived = allEvents.filter(function (e) { return e.status === "cancelled"; });
+      var active = allEvents.filter(function (e) { return e.status !== "cancelled"; });
+      active.forEach(function (ev) {
         var card = document.createElement("div"); card.className = "card";
         var accNames = (ev.joins || []).filter(function (j) { return j.status === "accepted" && !j.isTest; }).map(function (j) { return j.displayName; });
         var names = accNames.length ? accNames.join("、") : "（還沒有人）";
@@ -3131,17 +3142,41 @@ const ADMIN_PAGE = `<!DOCTYPE html>
             });
         });
         card.querySelector(".act-cancel").addEventListener("click", function () {
-          if (!confirm("確定要取消《" + ev.title + "》整團嗎？會先用 LINE 通知報名者，再刪除這一團（無法復原）。")) return;
+          if (!confirm("確定要取消《" + ev.title + "》整團嗎？會先用 LINE 通知報名者，再把這一團移到「以前的團」歸檔（之後仍可在歸檔區徹底刪除）。")) return;
           fetch("/api/party-admin/events/" + ev.id + "/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) })
             .then(function (r) { return r.json(); })
             .then(function (b) {
-              if (b && b.notify) alert("已取消整團，通知了 " + b.notify.notified + " 位報名者" + (b.notify.skipped ? "（" + b.notify.skipped + " 位無 LINE 身分未通知）" : "") + "。");
+              if (b && b.notify) alert("已取消整團，通知了 " + b.notify.notified + " 位報名者" + (b.notify.skipped ? "（" + b.notify.skipped + " 位無 LINE 身分未通知）" : "") + "。這一團已移到「以前的團」。");
               loadList();
             });
         });
         box.appendChild(card);
       });
-      if (!data.events || !data.events.length) box.innerHTML = "<p class='meta'>還沒有任何團，先在上面開一團。</p>";
+      if (!active.length) box.innerHTML = "<p class='meta'>還沒有任何團，先在上面開一團。</p>";
+      // v26：以前的團（已取消歸檔）——名單保留查閱，只能徹底刪除。
+      if (abox) {
+        if (!archived.length) abox.innerHTML = "<p class='meta'>還沒有取消的團。</p>";
+        archived.forEach(function (ev) {
+          var card = document.createElement("div"); card.className = "card";
+          var when = new Date(ev.startsAt);
+          var whenStr = (when.getMonth() + 1) + "/" + when.getDate() + " " + String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0");
+          var typeLabel = ev.type === "escape" ? "密室逃脫" : "劇本殺";
+          var place = [ev.city, ev.venue].filter(Boolean).join("・");
+          var accNames = (ev.joins || []).filter(function (j) { return j.status === "accepted" && !j.isTest; }).map(function (j) { return j.displayName; });
+          card.innerHTML = "<div class='ev-head'><span class='ev-title'></span><span class='badge closed'>已取消</span></div>" +
+            "<p class='meta'></p><p class='names'></p>" +
+            "<div class='actions'><a target='_blank'>公開頁</a><button class='danger act-del'>徹底刪除</button></div>";
+          card.querySelector(".ev-title").textContent = "《" + ev.title + "》";
+          card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費");
+          card.querySelector(".names").textContent = "名單：" + (accNames.length ? accNames.join("、") : "（還沒有人）");
+          var link = card.querySelector("a"); link.href = "/g/" + ev.code; link.textContent = "打開公開頁 /g/" + ev.code;
+          card.querySelector(".act-del").addEventListener("click", function () {
+            if (!confirm("確定要徹底刪除《" + ev.title + "》嗎？名單會一起刪除，無法復原。")) return;
+            fetch("/api/party-admin/events/" + ev.id, { method: "DELETE" }).then(function () { loadList(); });
+          });
+          abox.appendChild(card);
+        });
+      }
     });
   }
 })();

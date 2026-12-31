@@ -63,7 +63,9 @@ export function inferVenueOrgType(name: string): "store" | "private" {
 // log 規矩：services 層不 import pino，用 console.warn 打一行 JSON。
 // ════════════════════════════════════════════════════════════════════════
 
-export type PartyEventStatus = "open" | "closed";
+/** v26：新增 cancelled——取消整團改「歸檔」不刪除（對照缺一角錄影：
+ * 取消後移到「以前的團」標已取消），與 closed（截止報名、團還在收尾）分開。 */
+export type PartyEventStatus = "open" | "closed" | "cancelled";
 
 /** v2 分類：larp = 劇本殺、escape = 密室逃脫（仿 que1go 兩大分類）。 */
 export type PartyEventType = "larp" | "escape";
@@ -1033,7 +1035,7 @@ function rowToEvent(r: Record<string, unknown>): PartyEvent {
     subsidy: String(r.subsidy ?? ""),
     groupUrl: String(r.group_url ?? ""),
     hostName: String(r.host_name),
-    status: r.status === "closed" ? "closed" : "open",
+    status: r.status === "closed" ? "closed" : r.status === "cancelled" ? "cancelled" : "open",
     createdAt: Number(r.created_at),
   };
 }
@@ -2188,21 +2190,20 @@ export async function updateEventGroupUrl(
 }
 
 /**
- * v6：取消整團——先取含名單的快照供通知用，再比照 deleteEvent 刪除
- * （含名單）。與「截止報名」（closed，團還在、只是停收）不同：取消是
- * 整團不存在了。找不到回 null。
+ * v6→v26：取消整團——先取含名單的快照供通知用，再把狀態改為
+ * cancelled 歸檔（不再刪除）：/g 頁改顯示「已取消」、管理頁移到
+ * 「以前的團」分區、名單保留供主揪查閱。與「截止報名」（closed，
+ * 團還在、只是停收）不同。已取消或找不到回 null（重複取消 → 404）。
+ * 真的要徹底刪除走 deleteEvent（管理頁歸檔區的「刪除」）。
  */
 export async function cancelEvent(id: string): Promise<PartyEventWithJoins | null> {
   await syncFromDb();
   const ev = memory.events.get(id);
-  if (!ev) return null;
+  if (!ev || ev.status === "cancelled") return null;
   const snapshot = withJoins(ev);
-  memory.events.delete(id);
-  memory.byCode.delete(ev.code);
-  memory.joins.delete(id);
-  memory.questions.delete(id);
-  await dbDeleteEvent(id);
-  return snapshot;
+  ev.status = "cancelled";
+  await dbUpdateStatus(id, "cancelled");
+  return { ...snapshot, status: "cancelled" };
 }
 
 /**
@@ -2744,7 +2745,13 @@ export function formatWhen(startsAt: number): string {
 /** OG 標題：仿 que1go 的組法。例：《無盡夏的謊言》缺 3 人｜1/23 週六 19:00 台北-優雅謀殺｜不說揪團 */
 export function ogTitle(ev: PartyEventWithJoins): string {
   const state =
-    ev.status !== "open" ? "已截止" : ev.spotsLeft <= 0 ? "已額滿" : `缺 ${ev.spotsLeft} 人`;
+    ev.status === "cancelled"
+      ? "已取消"
+      : ev.status !== "open"
+        ? "已截止"
+        : ev.spotsLeft <= 0
+          ? "已額滿"
+          : `缺 ${ev.spotsLeft} 人`;
   return `《${ev.title}》${state}｜${formatWhen(ev.startsAt)} ${ev.venue}｜不說揪團`;
 }
 
