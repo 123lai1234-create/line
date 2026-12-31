@@ -123,6 +123,21 @@ if (loading51AnimDir) {
   );
   logger.info({ loading51AnimDir }, "Loading-card animated character images mounted");
 }
+// loading 卡十種風格圖（data/loading51-styles/，52 隻×10 張 JPEG）：
+// 2026-12-31 起等待卡不只像素版，風格圖也自己托管（同上理由）。
+// manifest.json 也在這包裡，loading-card.ts 從檔案系統讀，不經 HTTP。
+const LOADING51_STYLES_DIR_CANDIDATES = [
+  path.resolve(__dirname, "../data/loading51-styles"),
+  path.resolve(__dirname, "../../data/loading51-styles"),
+];
+const loading51StylesDir = LOADING51_STYLES_DIR_CANDIDATES.find((p) => fs.existsSync(p));
+if (loading51StylesDir) {
+  app.use(
+    "/loading51-styles",
+    express.static(loading51StylesDir, { maxAge: "30d", immutable: true }),
+  );
+  logger.info({ loading51StylesDir }, "Loading-card style character images mounted");
+}
 // 人偶卡六隻角色圖（data/characters/）：同 loading51 理由，給 LINE 伺服器
 // 匿名抓圖，必須由機器人自己托管（主站圖片在登入閘門後面，LINE 抓不到）。
 const CHARACTERS_DIR_CANDIDATES = [

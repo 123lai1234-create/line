@@ -29,6 +29,18 @@
 // 結論:等待卡只送 Flex 一則,不要再補 APNG 圖片訊息。
 // isLoadingAnimApng / pngBufferIsApng 保留,供日後改走其他動畫形式
 // (例如短影片訊息)時判斷素材用。
+//
+// 2026-12-31 十種風格納入:使用者指示「除了點陣圖風格也可以有別的
+// 風格」。51 隻的十種風格整批(原始Q版/3D卡通/手繪水彩/日系動漫/
+// 黏土手作/像素風/手繪線稿/賽璐璐美式/3D擬真/國風水墨)是平面卡圖
+// (592×804 WebP),已用 tools/make-loading-styles.py 轉 JPEG 托管在
+// data/loading51-styles/<id>-sNN.jpg + manifest.json(52 隻×10 全齊)。
+// 選圖邏輯:先抽角色、再從「像素 APNG + 該角色 manifest 有的風格」
+// 裡均勻抽一個變體;manifest 讀不到就自動退回只有像素版(不硬湊)。
+// 風格圖是靜態圖:hero 不設 animated、aspectRatio 用卡圖的 3:4;
+// 像素版維持 1:1 + animated:true + 彈跳/跑馬燈 APNG,原樣不動。
+// 風格圖不做 APNG:AI 繪圖壓 APNG 會遠超 LINE 動畫 300KB 上限,
+// 且 Flex 內 APNG 在使用者手機本來就不播(2026-12-29 實測)。
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,6 +111,58 @@ function loadingImageUrl(baseUrl: string, id: string): string {
   return `${base}/loading51-anim/${id}.png`;
 }
 
+function loadingStyleImageUrl(baseUrl: string, id: string, style: string): string {
+  const base = (baseUrl || "https://line-bot-api-sxhz.onrender.com").replace(/\/$/, "");
+  return `${base}/loading51-styles/${id}-s${style}.jpg`;
+}
+
+// ── 十種風格 manifest ─────────────────────────────────────────────
+// data/loading51-styles/manifest.json 由 tools/make-loading-styles.py
+// 產出:{ "<charId>": ["01", ..., "10"] },只列真的有圖的組合。
+// 目錄解析比照 ANIM_DIR_CANDIDATES;讀不到/壞掉一律當「沒有風格圖」,
+// 等待卡退回像素版,不讓選圖邏輯因為缺檔出事。
+const STYLE_DIR_CANDIDATES = (() => {
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  return [
+    path.resolve(moduleDir, "../../../data/loading51-styles"),
+    path.resolve(moduleDir, "../../data/loading51-styles"),
+    path.resolve(moduleDir, "../data/loading51-styles"),
+    path.resolve(process.cwd(), "data/loading51-styles"),
+  ];
+})();
+
+let styleManifestCache: Record<string, string[]> | undefined;
+export function loadingStyleManifest(): Record<string, string[]> {
+  if (styleManifestCache !== undefined) return styleManifestCache;
+  const manifest: Record<string, string[]> = {};
+  const dir = STYLE_DIR_CANDIDATES.find((p) => fs.existsSync(p));
+  if (dir) {
+    try {
+      const parsed: unknown = JSON.parse(
+        fs.readFileSync(path.join(dir, "manifest.json"), "utf-8"),
+      );
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [id, styles] of Object.entries(parsed)) {
+          if (Array.isArray(styles)) {
+            manifest[id] = styles.filter(
+              (s): s is string => typeof s === "string" && /^[0-9]{2}$/.test(s),
+            );
+          }
+        }
+      }
+    } catch {
+      // manifest 壞掉就當沒有風格圖,不要讓等待卡跟著壞。
+    }
+  }
+  styleManifestCache = manifest;
+  return manifest;
+}
+
+export interface LoadingCardOptions {
+  /** 測試注入:charId → 風格編號清單;預設讀 data 裡的 manifest。 */
+  styles?: Record<string, string[]>;
+}
+
 // ── APNG 實檔檢查 ────────────────────────────────────────────────
 // data/loading51-anim/ 的位置比照 app.ts 的候選路徑:dev 時本檔在
 // src/lib/services/(往上三層到 api-server),打包後在 dist/(往上
@@ -149,16 +213,42 @@ export function isLoadingAnimApng(id: string): boolean {
 // 隨機挑一隻角色,組「處理中」訊息:只送 Flex 卡一則(補送 APNG
 // 圖片訊息會變破圖,見檔頭 2026-12-29 說明)。
 // baseUrl 是機器人自己的公開網址(PUBLIC_URL),圖片由機器人托管。
-// rng 可注入(測試用),預設 Math.random;回傳值 clamp 在名單範圍內,
-// rng() === 1 這種邊界也不會抽出 undefined。
+// rng 可注入(測試用),預設 Math.random;會呼叫兩次(先抽角色、再抽
+// 變體),回傳值都 clamp 在範圍內,rng() === 1 這種邊界也不會抽出
+// undefined。變體第 0 個永遠是像素 APNG,其後接該角色 manifest 有
+// 的十種風格(缺哪種就少哪種),均勻抽選。
 export function randomLoadingCard(
   baseUrl: string,
   rng: () => number = Math.random,
+  opts: LoadingCardOptions = {},
 ): LineMessage[] {
   const idx = Math.min(Math.floor(rng() * CHARACTERS_51.length), CHARACTERS_51.length - 1);
   const c = CHARACTERS_51[Math.max(idx, 0)];
   const title = `${c.name} 正在努力處理中…`;
-  const imageUrl = loadingImageUrl(baseUrl, c.id);
+  const styles = (opts.styles ?? loadingStyleManifest())[c.id] ?? [];
+  const variantCount = 1 + styles.length;
+  const vIdx = Math.min(Math.floor(rng() * variantCount), variantCount - 1);
+  const variant = Math.max(vIdx, 0);
+  const hero: Record<string, unknown> =
+    variant === 0
+      ? {
+          type: "image",
+          url: loadingImageUrl(baseUrl, c.id),
+          size: "full",
+          aspectRatio: "1:1",
+          aspectMode: "cover",
+          // APNG 動畫開關:沒設 true 就算圖是動畫版也只會顯示第一幀。
+          animated: true,
+        }
+      : {
+          type: "image",
+          url: loadingStyleImageUrl(baseUrl, c.id, styles[variant - 1]),
+          size: "full",
+          // 風格卡圖是 592×804(約 3:4),照原比例顯示才不會裁掉
+          // 上方的風格名橫幅;靜態圖不設 animated。
+          aspectRatio: "3:4",
+          aspectMode: "cover",
+        };
   const messages: LineMessage[] = [
     {
       type: "flex",
@@ -166,15 +256,7 @@ export function randomLoadingCard(
       contents: {
         type: "bubble",
         size: "kilo",
-        hero: {
-          type: "image",
-          url: imageUrl,
-          size: "full",
-          aspectRatio: "1:1",
-          aspectMode: "cover",
-          // APNG 動畫開關:沒設 true 就算圖是動畫版也只會顯示第一幀。
-          animated: true,
-        },
+        hero,
         body: {
           type: "box",
           layout: "vertical",
