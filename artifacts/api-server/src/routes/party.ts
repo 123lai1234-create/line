@@ -2284,6 +2284,9 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   .card { background: #1a2129; border: 1px solid #2b3641; border-radius: 14px; padding: 16px; margin-bottom: 14px; }
   label { display: block; font-size: 14px; color: #9aa7b1; margin: 10px 0 4px; }
   input, select, textarea { width: 100%; min-height: 44px; background: #101418; border: 1px solid #2b3641; border-radius: 10px; color: #e8edf1; font-size: 16px; padding: 10px; }
+  /* 日期/時間欄：點整欄跳原生 picker（JS 接 showPicker）；color-scheme 讓原生
+     日曆/時鐘彈窗跟頁面一樣走深色、指示器圖示在深底上看得清。 */
+  input[type="date"], input[type="time"], input[type="datetime-local"] { color-scheme: dark; cursor: pointer; }
   button.danger { background: #6b2737; color: #fff; }
   button { min-height: 44px; border: none; border-radius: 10px; background: #f5b942; color: #101418; font-size: 16px; font-weight: 700; padding: 0 18px; cursor: pointer; }
   button.sub { background: #39434e; color: #e8edf1; }
@@ -2420,7 +2423,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       </details>
       <div class="row2">
         <div><label>日期</label><input id="fDate" type="date"></div>
-        <div><label>時間</label><input id="fTime" type="time"></div>
+        <div><label>時間</label><input id="fTime" type="time" step="900"></div>
       </div>
       <label>地點</label>
       <button type="button" id="fVenueBtn" class="venue-btn">選擇場地</button>
@@ -2472,6 +2475,15 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   var $ = function (id) { return document.getElementById(id); };
   function show(id) { $(id).classList.remove("hidden"); }
   function hide(id) { $(id).classList.add("hidden"); }
+  // 日期/時間欄改點選：點欄位任意位置就跳出原生日曆/時鐘點選（showPicker），
+  // 不用打字；開團的 #fDate/#fTime 與清單卡的改時間 .act-time 都走這條委派。
+  // 不支援 showPicker 的舊瀏覽器自動退回原生行為（點右側圖示開 picker）。
+  document.addEventListener("click", function (e) {
+    var t = e.target;
+    if (!t || t.tagName !== "INPUT") return;
+    if (t.type !== "date" && t.type !== "time" && t.type !== "datetime-local") return;
+    if (typeof t.showPicker === "function") { try { t.showPicker(); } catch (err) {} }
+  });
   fetch("/api/auth/me").then(function (r) { return r.json(); }).then(function (me) {
     if (me && me.authenticated) { show("mainBox"); loadList(); loadReports(); loadComments(); initCreate(); } else { show("loginBox"); }
   }).catch(function () { show("loginBox"); });
@@ -2989,7 +3001,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         card.innerHTML = "<div class='ev-head'><span class='ev-title'></span><span class='badge" + (ev.status === "closed" ? " closed" : "") + "'>" + (ev.status === "closed" ? "已截止" : "招募中") + "</span></div>" +
           "<p class='meta'></p><p class='names'></p><div class='joinrows'></div>" +
           "<div class='actions'><a target='_blank'>公開頁</a><button class='sub act-status'></button><button class='danger act-del'>刪除</button></div>" +
-          "<div class='actions'><input type='datetime-local' class='act-time' style='flex:1;min-height:44px'><button class='sub act-reschedule'>改時間（通知報名者）</button><button class='danger act-cancel'>取消整團（通知報名者）</button></div>" +
+          "<div class='actions'><input type='datetime-local' step='900' class='act-time' style='flex:1;min-height:44px'><button class='sub act-reschedule'>改時間（通知報名者）</button><button class='danger act-cancel'>取消整團（通知報名者）</button></div>" +
           "<div class='actions'><input type='url' class='act-group' style='flex:1;min-height:44px' placeholder='LINE 群組邀請連結（https://line.me/ti/g/…）'><button class='sub act-group-save'>存群組連結</button></div>" +
           "<div class='actions'><button class='sub act-testjoin'>🧪 送測試申請（練審核）</button></div>";
         card.querySelector(".ev-title").textContent = "《" + ev.title + "》";
