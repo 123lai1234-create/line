@@ -5,6 +5,7 @@ import { PARTY_SCRIPT_ENRICH, PARTY_ESCAPE_ENRICH, PARTY_VENUE_ENRICH } from "./
 import { PARTY_PLAYED_META, PARTY_PLAYED_MARKS } from "./party-played-data";
 import { PARTY_SPOT_META, PARTY_SPOT_MARKS } from "./party-spot-data";
 import { PARTY_ESCAPE_TYPE_MARKS } from "./party-escape-types-data";
+import { PARTY_ESCAPE_PRICE_MARKS } from "./party-escape-prices-data";
 
 /** v5 種子形狀（手寫種子與抓取種子共用；抓取種子在 party-seed-data.ts）。 */
 export interface PartyScriptSeed {
@@ -162,6 +163,9 @@ export interface PartyScript {
    * 活動；party-escape-types-data.ts 對名），只有 escape 主題有，
    * listScripts 掛上時同步併入 genres 讓類型篩選吃得到。 */
   escapeType?: string;
+  /** v53：逃脫吧價格參考（party-escape-prices-data.ts 對名），只有
+   * escape 主題有；開團依人數自動帶費與 /s 頁分級表都吃這個欄位。 */
+  priceInfo?: PartyEscapePrice;
   /** v21：角色名清單（範本 /s 有「角色」列）——目錄目前無此資料來源，
    * 有值才顯示、無值不顯示，絕不從簡介文字硬湊。 */
   roles?: string[];
@@ -224,6 +228,40 @@ const ESCAPE_TYPE_BY_KEY = new Map(
 /** v48：查一筆密室主題的逃脫吧類型分類；無資料回 undefined。 */
 export function escapeTypeFor(name: string, studio: string): string | undefined {
   return ESCAPE_TYPE_BY_KEY.get(`${name}|${studio}`);
+}
+
+/** v53：逃脫吧價格參考（party-escape-prices-data.ts 對名）。 */
+export interface PartyEscapePrice {
+  tiers: { min: number; max: number; perPerson: number }[];
+  flatPerPerson: number | null;
+  perSession: { label: string; amount: number; unit: string }[];
+}
+
+const ESCAPE_PRICE_BY_KEY = new Map(
+  PARTY_ESCAPE_PRICE_MARKS.map((m) => [`${m.name}|${m.studio}`, m] as const),
+);
+
+/** v53：查一筆密室主題的逃脫吧價格參考；無資料回 undefined。 */
+export function escapePriceFor(name: string, studio: string): PartyEscapePrice | undefined {
+  const m = ESCAPE_PRICE_BY_KEY.get(`${name}|${studio}`);
+  if (!m) return undefined;
+  return {
+    tiers: m.tiers ?? [],
+    flatPerPerson: m.flat ?? null,
+    perSession: m.sessions ?? [],
+  };
+}
+
+/**
+ * v53：依總人數算每人價——先對 tiers 級距（min–max 含邊界），
+ * 對不到再用 flat 單一價；只有整場價或無資料回 null（不自動帶）。
+ */
+export function priceForPeople(info: PartyEscapePrice, people: number): number | null {
+  if (!Number.isInteger(people) || people <= 0) return null;
+  for (const t of info.tiers) {
+    if (people >= t.min && people <= t.max) return t.perPerson;
+  }
+  return info.flatPerPerson;
 }
 
 /** 查一筆目錄劇本的劇點「玩過」標記；沒玩過回 undefined。 */
@@ -2726,6 +2764,11 @@ export async function listScripts(): Promise<PartyScript[]> {
         const tokens = (s.genres || "").split(/[・、,\/／\s]+/).filter(Boolean);
         if (!tokens.includes(t)) s.genres = [t, ...tokens].join("・");
       }
+    }
+    // v53：密室主題掛逃脫吧價格參考（開團自動帶費＋/s 頁分級表）。
+    if (s.kind === "escape" && !s.priceInfo) {
+      const p = escapePriceFor(s.name, s.studio);
+      if (p) s.priceInfo = p;
     }
   }
   return all;

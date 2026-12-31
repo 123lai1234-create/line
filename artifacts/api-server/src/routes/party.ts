@@ -1532,6 +1532,24 @@ function renderScriptPage(
     ? `<h2>角色</h2><div class="roles">${roles.map((r) => `<span class="role">${escapeHtml(r)}</span>`).join("")}</div>`
     : "";
 
+  // v53：價格參考（逃脫吧主題頁分級，listScripts 已掛 priceInfo）。
+  const pi = sc.priceInfo;
+  const priceRows: string[] = [];
+  if (pi) {
+    for (const t of pi.tiers) {
+      priceRows.push(`<div class="venrow"><span><b>${t.min === t.max ? `${t.min} 人` : `${t.min}–${t.max} 人`}</b></span><span>每人 ${t.perPerson.toLocaleString("zh-Hant")} 元</span></div>`);
+    }
+    if (pi.flatPerPerson !== null) {
+      priceRows.push(`<div class="venrow"><span><b>每人</b></span><span>${pi.flatPerPerson.toLocaleString("zh-Hant")} 元</span></div>`);
+    }
+    for (const s of pi.perSession) {
+      priceRows.push(`<div class="venrow"><span><b>${escapeHtml(s.label)}</b></span><span>${s.amount.toLocaleString("zh-Hant")} 元／${escapeHtml(s.unit)}</span></div>`);
+    }
+  }
+  const priceHtml = priceRows.length
+    ? `<h2>價格參考</h2><div>${priceRows.join("")}</div><p style="color:var(--mute);font-size:12px;margin:6px 0 0">來源：逃脫吧主題頁，實際價格以店家公告為準。</p>`
+    : "";
+
   const relatedHtml = detail.related.length
     ? `<h2>喜歡這本，也可以看</h2><ul class="sg">${detail.related.map((s) => scriptCardHtml({ id: s.id, name: s.name, cover: s.coverUrl, meta: scriptMeta(s), open: 0, kind: s.kind, played: !!s.played, spotPlayed: !!s.spotPlayed })).join("")}</ul>`
     : "";
@@ -1557,6 +1575,7 @@ function renderScriptPage(
   ${guideHtml}
   ${sc.intro ? `<h2>${sc.kind === "escape" ? "主題介紹" : "簡介"}</h2><p class="intro-t">${escapeHtml(sc.intro)}</p>` : ""}
   ${rolesHtml}
+  ${priceHtml}
   <p id="ctaHost" ${isOwner ? "" : "hidden"} style="margin:18px 0 4px"><a class="bt pink" style="width:100%" href="/party/host">用這本開團</a></p>
   <div class="ptabs" role="tablist">
     <button class="ptab on" data-tab="ev" role="tab" type="button">揪團<span class="n">${detail.openEvents.length}</span></button>
@@ -3437,6 +3456,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       </div>
       <label>指定角色（可以不填）</label><input id="fRole" placeholder="例：想玩醫生角">
       <label>每人費用（元，0 = 免費）</label><input id="fFee" type="number" min="0" value="0">
+      <p id="feeHint" class="hint" hidden></p>
       <div class="checks"><label class="chk"><input type="checkbox" id="fSubsidyOn">主揪補貼</label></div>
       <div id="subsidyBox" class="hidden"><label>每人補貼金額（元）</label><input id="fSubsidyAmt" type="number" min="0" max="100000" placeholder="例：500"></div>
       <label>LINE 群組邀請連結（可以不填；被接受的成員會收到，也會在團頁看到加入按鈕）</label><input id="fGroupUrl" type="url" maxlength="500" placeholder="例：https://line.me/ti/g/xxxxxxxx">
@@ -3745,17 +3765,48 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     ct.addEventListener("click", function () {
       selected = { kind: "custom" };
       show("customTitleBox");
+      autoFee();
       renderGrid(); refresh();
     });
     ct.appendChild(cc);
     ct.appendChild(cm);
     grid.appendChild(ct);
   }
+  // v53：依總人數從逃脫吧價格參考自動帶每人費用（級距優先、再單一價；
+  // 只有整場價不自動帶）。選主題與改總名額時觸發，手動改費用後不再
+  // 覆蓋（除非又改人數或重選主題）。
+  function feeForPeople(info, people) {
+    if (!info || !people) return null;
+    var tiers = info.tiers || [];
+    for (var i = 0; i < tiers.length; i++) {
+      if (people >= tiers[i].min && people <= tiers[i].max) return tiers[i].perPerson;
+    }
+    return (info.flatPerPerson === null || info.flatPerPerson === undefined) ? null : info.flatPerPerson;
+  }
+  function priceHintText(info) {
+    if (!info) return "";
+    var parts = [];
+    (info.tiers || []).forEach(function (t) { parts.push((t.min === t.max ? t.min + " 人" : t.min + "–" + t.max + " 人") + " 每人 " + t.perPerson + " 元"); });
+    if (info.flatPerPerson !== null && info.flatPerPerson !== undefined) parts.push("每人 " + info.flatPerPerson + " 元");
+    (info.perSession || []).forEach(function (s) { parts.push(s.label + " " + s.amount + " 元／" + s.unit); });
+    return parts.join("・");
+  }
+  function autoFee() {
+    var hint = $("feeHint");
+    if (!selected || selected.kind !== "script" || !selected.script.priceInfo) { hint.hidden = true; return; }
+    var info = selected.script.priceInfo;
+    var txt = priceHintText(info);
+    var fee = feeForPeople(info, Number($("fCap").value || 0));
+    if (fee !== null) $("fFee").value = fee;
+    hint.textContent = txt ? ("價格參考（逃脫吧）：" + txt + (fee !== null ? "——已依人數自動帶入，可再改" : "——此人數無每人價，請手動填")) : "";
+    hint.hidden = !txt;
+  }
   function selectScript(s) {
     selected = { kind: "script", script: s };
     copyCover = "";
     hide("customTitleBox");
     if (s.players > 0) $("fCap").value = s.players;
+    autoFee();
     // v5：劇本帶城市 → 地區跟著切（目錄與場地重新抓）；帶 studio →
     // 場地清單就緒後自動帶入地點。
     if (s.city && s.city !== selCity) {
@@ -3984,6 +4035,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     });
     $("sSearch").addEventListener("input", renderGrid);
     $("fTitle").addEventListener("input", refresh);
+    $("fCap").addEventListener("input", autoFee);
     ["fDate", "fTime", "fCap", "fVenue", "fDateText", "fTimeText"].forEach(function (id) {
       $(id).addEventListener("input", refresh);
       $(id).addEventListener("change", refresh);
