@@ -235,15 +235,16 @@ test("通知：申請 push 團主（帶聯絡/備註）；收 → 推申請者�
   const ev = await makeEvent();
   const a = await apply(ev.code, AMIN, "阿明", { contact: "line:aming", note: "我只有一個人" });
   assert.equal(a.status, 200);
-  // 申請通知給團主（v15：第一則 Flex 卡、第二則純文字版承載完整資訊）
+  // 申請通知給團主（v28：只推 Flex 卡一則；聯絡/備註在卡片本體內）
   const toOwner = pushCalls.filter((c) => c.to === OWNER);
   assert.equal(toOwner.length, 1);
+  assert.equal(toOwner[0].messages.length, 1);
   assert.equal(toOwner[0].messages[0].type, "flex");
   assert.match(toOwner[0].messages[0].altText, /收到新申請：阿明/);
-  assert.match(JSON.stringify(toOwner[0].messages[0].contents), new RegExp(`/g/${ev.code}`));
-  assert.match(toOwner[0].messages[1].text, /收到新申請：阿明/);
-  assert.match(toOwner[0].messages[1].text, /聯絡：line:aming/);
-  assert.match(toOwner[0].messages[1].text, /備註：我只有一個人/);
+  const ownerBubble = JSON.stringify(toOwner[0].messages[0].contents);
+  assert.match(ownerBubble, new RegExp(`/g/${ev.code}`));
+  assert.match(ownerBubble, /聯絡：line:aming/);
+  assert.match(ownerBubble, /備註：我只有一個人/);
 
   pushCalls.length = 0;
   const acc = await adminJson(`/api/party-admin/events/${ev.id}/joins/${a.body.join.id}/accept`, { method: "POST" });

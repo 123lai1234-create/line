@@ -204,17 +204,16 @@ test("站主送測試申請：假身分欄位正確＋主揪推播照常觸發�
   assert.equal(join.note, "這是系統測試申請");
   assert.equal(join.status, "pending");
   assert.ok(join.pictureUrl.startsWith("https://"), join.pictureUrl);
-  // 主揪推播：push 給 OWNER，Flex 卡＋文字版各一則在同一次 push 裡。
+  // 主揪推播：push 給 OWNER，只推 Flex 卡一則（v28，文字版已拿掉）。
   const ownerPushes = pushesTo(OWNER);
   assert.equal(ownerPushes.length, 1);
   const msgs = ownerPushes[0].messages;
+  assert.equal(msgs.length, 1);
   const flex = msgs.find((m) => m.type === "flex");
   assert.ok(flex, "要有 Flex 卡");
   assert.ok(flex.altText.includes("測試小明"), flex.altText);
   const flexJson = JSON.stringify(flex.contents);
   assert.ok(flexJson.includes(`focus=${join.id}`), "卡片按鈕要帶 focus 深連結");
-  const text = msgs.find((m) => m.type === "text");
-  assert.ok(text && text.text.includes(`focus=${join.id}`), "文字版也要帶 focus 連結");
   // 名單裡查得到、pendingCount 有算到（站主看得到待審核）。
   assert.equal(res.body.event.pendingCount, 1);
 });

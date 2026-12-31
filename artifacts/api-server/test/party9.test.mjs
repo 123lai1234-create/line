@@ -226,10 +226,11 @@ test("身分帶入：token 為準（假自報被覆蓋）＋聯絡必填＋通�
   assert.equal(r.body.join.pictureUrl, PIC_AMIN);
   assert.equal(r.body.join.status, "pending");
 
-  // 主揪收到官方帳號 push：Flex 卡＋文字版，兩則都指向這一筆
+  // 主揪收到官方帳號 push：只推 Flex 卡一則（v28），卡片指向這一筆
   const ownerPushes = pushesTo(OWNER);
   assert.equal(ownerPushes.length, 1);
-  const [flexMsg, textMsg] = ownerPushes[0].messages;
+  assert.equal(ownerPushes[0].messages.length, 1);
+  const [flexMsg] = ownerPushes[0].messages;
   assert.equal(flexMsg.type, "flex");
   const bubbleJson = JSON.stringify(flexMsg.contents);
   assert.match(bubbleJson, /profile\.line-scdn\.net\/amin\.jpg/); // 申請人頭像
@@ -242,7 +243,6 @@ test("身分帶入：token 為準（假自報被覆蓋）＋聯絡必填＋通�
     btn.action.uri,
     `https://liff.line.me/2013488028-YjRzqzN3/g/${ev.code}?focus=${r.body.join.id}`,
   );
-  assert.match(textMsg.text, new RegExp(`審核連結：https://liff\\.line\\.me/2013488028-YjRzqzN3/g/${ev.code}\\?focus=${r.body.join.id}`));
 
   // roster（主揪名單資料源）帶 pictureUrl，前端才畫得出頭像
   const roster = await (await realFetch(`${base}/g/${ev.code}/roster?uid=${OWNER}`)).json();

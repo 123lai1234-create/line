@@ -271,6 +271,10 @@ function ownerApplicationBubble(
  * 文字版承載完整資訊並附審核連結，Flex 的 altText 也含團名＋申請者名。
  * v22：連結改帶 focus 深連結（直達該筆申請）；候補申請（kind=
  * "waitlist"）比照辦理——文案換候補版、一樣附 focus 連結。
+ * v28：站主實測截圖回報申請通知同內容來兩則（Flex 卡＋文字版），
+ * 明令只要出現一次——kind="apply" 改只推 Flex 卡一則，文字版整則
+ * 拿掉（Flex 卡本體已含申請者／聯絡／備註／人數與審核鈕，資訊不缺）。
+ * 候補（waitlist）仍維持 Flex＋文字兩則，不在本單範圍，未動。
  */
 export async function notifyOwnerOfApplication(
   ev: PartyEventWithJoins,
@@ -280,29 +284,27 @@ export async function notifyOwnerOfApplication(
   const owner = process.env.OWNER_LINE_USER_ID;
   if (!owner) return;
   const isWl = kind === "waitlist";
-  const lines = [`《${ev.title}》收到新${isWl ? "候補" : "申請"}：${join.displayName}`];
-  if (join.contact) lines.push(`聯絡：${join.contact}`);
-  if (join.note) lines.push(`備註：${join.note}`);
+  const messages: LineMessage[] = [
+    {
+      type: "flex",
+      altText: `《${ev.title}》收到新${isWl ? "候補" : "申請"}：${join.displayName}（目前 ${ev.headcount}/${ev.seatsTotal} 人，還缺 ${ev.spotsLeft} 人）`,
+      contents: ownerApplicationBubble(ev, join, kind),
+    } as LineMessage,
+  ];
+  // v28：申請只推 Flex 一則（見函式頭註）；候補暫仍附文字版，未動。
   if (isWl) {
+    const lines = [`《${ev.title}》收到新候補：${join.displayName}`];
+    if (join.contact) lines.push(`聯絡：${join.contact}`);
+    if (join.note) lines.push(`備註：${join.note}`);
     lines.push(
       `目前 ${ev.headcount}/${ev.seatsTotal} 人（候補共 ${ev.waitlistCount} 人）——點連結看這筆候補`,
     );
-  } else {
-    lines.push(
-      `目前 ${ev.headcount}/${ev.seatsTotal} 人，還缺 ${ev.spotsLeft} 人（另有 ${ev.pendingCount} 人申請中）——到團頁或管理頁按「收」審核`,
-    );
+    lines.push(`審核連結：${partyReviewUrl(ev.code, join.id)}`);
+    messages.push({ type: "text", text: lines.join("\n") } as LineMessage);
   }
-  lines.push(`審核連結：${partyReviewUrl(ev.code, join.id)}`);
   try {
     const { pushMessages } = await lineApi();
-    await pushMessages(owner, [
-      {
-        type: "flex",
-        altText: `《${ev.title}》收到新${isWl ? "候補" : "申請"}：${join.displayName}（目前 ${ev.headcount}/${ev.seatsTotal} 人，還缺 ${ev.spotsLeft} 人）`,
-        contents: ownerApplicationBubble(ev, join, kind),
-      },
-      { type: "text", text: lines.join("\n") },
-    ]);
+    await pushMessages(owner, messages);
   } catch (err) {
     partyBotLog({ msg: "owner application notify failed", err: String(err) });
   }
