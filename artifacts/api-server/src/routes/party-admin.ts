@@ -74,6 +74,9 @@ function parseCatalogFilter(query: Record<string, unknown>): CatalogFilter {
   if (kind === "larp" || kind === "escape") filter.kind = kind as PartyEventType;
   const city = query.city;
   if (typeof city === "string" && city.trim()) filter.city = city.trim();
+  // v46：玩過篩選（管理頁專用；only=只看玩過、all=全部，爛值視為未給＝預設排除）
+  const played = query.played;
+  if (played === "only" || played === "all") filter.playedMode = played;
   return filter;
 }
 

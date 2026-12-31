@@ -2734,6 +2734,13 @@ export async function deleteScript(id: string): Promise<boolean> {
 export interface CatalogFilter {
   kind?: PartyEventType;
   city?: string;
+  /**
+   * v46：玩過篩選模式（站主 2026-12-31 晚要求把「玩過篩選」加回
+   * 管理頁——v38 移除切換後他找不到玩過的本）。預設 exclude（公開
+   * 目錄與選本器維持 v38 定版：玩過不進頁面）；only/all 只給管理
+   * 頁 API 用，讓站主自己切換查玩過清單。
+   */
+  playedMode?: "exclude" | "only" | "all";
 }
 
 export interface ScriptCatalog {
@@ -2794,7 +2801,15 @@ export async function listScriptsCatalog(filter: CatalogFilter = {}): Promise<Sc
   const playedIds = playedScriptIds(all);
   const kindAll = filter.kind ? all.filter((s) => s.kind === filter.kind) : all;
   const playedHidden = kindAll.filter((s) => playedIds.has(s.id)).length;
-  const byKind = kindAll.filter((s) => !playedIds.has(s.id));
+  // v46：playedMode——exclude（預設）排除玩過；only 只回玩過；
+  // all 全部回。only/all 只由管理頁 API 傳入，公開頁不傳＝exclude。
+  const mode = filter.playedMode ?? "exclude";
+  const byKind =
+    mode === "only"
+      ? kindAll.filter((s) => playedIds.has(s.id))
+      : mode === "all"
+        ? kindAll
+        : kindAll.filter((s) => !playedIds.has(s.id));
   const cities: string[] = [];
   for (const s of byKind) {
     if (s.city && !cities.includes(s.city)) cities.push(s.city);

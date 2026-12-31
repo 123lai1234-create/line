@@ -3361,6 +3361,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       <input id="sSearch" placeholder="打一兩個字找劇本">
       <label>類型</label>
       <select id="genreSel"><option value="">全部類型</option></select>
+      <label>玩過篩選</label>
+      <select id="playedSel"><option value="">未玩過</option><option value="only">只看玩過</option><option value="all">全部（含玩過）</option></select>
       <div class="grid" id="scriptGrid"></div>
       <div id="customTitleBox" class="hidden">
         <label id="customTitleLabel">自訂劇本名／標題</label><input id="fTitle" placeholder="例：無盡夏的謊言">
@@ -3680,7 +3682,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     scripts.forEach(function (s) {
       if (selGenre && (s.genres || "").split(/[・、,\/／\s]+/).indexOf(selGenre) < 0) return;
       if (q && s.name.indexOf(q) < 0 && (s.genres || "").indexOf(q) < 0) return;
-      // v38：玩過的已由 server 端（listScriptsCatalog）排除，不會進到這裡
+      // v38：預設模式下玩過的已由 server 端排除；v46 切到只看玩過／
+      // 全部模式時玩過的會進來，靠下方徽章區分。
       if (shown >= 120) return; // 目錄可達數百筆，先渲染前 120 格，搜尋縮小範圍
       shown++;
       var tile = document.createElement("div");
@@ -3696,6 +3699,18 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         img.loading = "lazy";
         img.addEventListener("error", function () { img.remove(); });
         cover.appendChild(img);
+      }
+      // v46：玩過徽章（.tile-played 樣式 v19 就有，v38 移除產生端、
+      // v46 隨玩過篩選加回；徽章掛在 tile 上、壓在封面左上角）
+      if (s.played) {
+        var pb = document.createElement("span");
+        pb.className = "tile-played"; pb.textContent = "逃脫吧玩過";
+        tile.appendChild(pb);
+      }
+      if (s.spotPlayed) {
+        var sb2 = document.createElement("span");
+        sb2.className = "tile-played spot"; sb2.textContent = "劇點玩過";
+        tile.appendChild(sb2);
       }
       var meta = document.createElement("div");
       meta.className = "tile-meta";
@@ -3801,12 +3816,18 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     else if (kind === "escape") text = cityLabel + " · 密室：" + summary.studioCount + " 家工作室 · " + summary.scriptCount + " 個主題";
     else text = cityLabel + " · 劇本殺：" + summary.studioCount + " 家店 · " + summary.scriptCount + " 本劇本";
     // v38：玩過的已由 server 端排除（不在目錄資料裡），彙總行告知藏了幾本
-    if (summary.playedHidden) text += "（玩過的 " + summary.playedHidden + " 本已隱藏）";
+    // v46：玩過篩選可切換——only/all 時改顯示對應說明。
+    var pm = $("playedSel") ? $("playedSel").value : "";
+    if (pm === "only") text += "（只看玩過）";
+    else if (pm === "all") text += summary.playedHidden ? "（全部顯示，含玩過的 " + summary.playedHidden + " 本）" : "（全部顯示）";
+    else if (summary.playedHidden) text += "（玩過的 " + summary.playedHidden + " 本已隱藏）";
     $("catalogSummary").textContent = text;
   }
   function catalogQuery() {
     var q = "?kind=" + encodeURIComponent($("fType").value);
     if (selCity) q += "&city=" + encodeURIComponent(selCity);
+    var pm = $("playedSel") ? $("playedSel").value : "";
+    if (pm) q += "&played=" + encodeURIComponent(pm);
     return q;
   }
   function loadCatalog() {
@@ -3938,6 +3959,11 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     $("genreSel").addEventListener("change", function () {
       selGenre = this.value;
       renderGrid();
+    });
+    // v46：玩過篩選切換 → 重新跟 server 要目錄（玩過的本不在預設資料裡）
+    $("playedSel").addEventListener("change", function () {
+      selected = null;
+      loadCatalog();
     });
     $("fVenueBtn").addEventListener("click", function () {
       $("venueList").classList.toggle("hidden");
