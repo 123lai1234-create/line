@@ -1255,8 +1255,14 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
       hint.textContent = "LIFF 初始化失敗，請改在 LINE App 裡開啟此連結。";
     });
   }
-  var inLineApp = (navigator.userAgent || "").indexOf("Line/") >= 0;
-  if (inLineApp || shareIntent || focusIntent) {
+  // v56：站主 2027-01-01 錄影再實證——在 LINE 內建瀏覽器開 /g，
+  // 一進頁 liff.init() 就把整頁丟去 access.line.me，回到頁面後
+  // 登入態仍不成立、init 又再丟一次，網址列在 access.line.me
+  // 與本站之間每秒跳、頁面無限重載（v42 只擋了 LINE 外瀏覽器，
+  // LINE 內同樣中招）。改成一律不自動 init：只有帶 ?share／
+  // ?focus 意圖的深連結才一進頁 init，其餘（含 LINE 內）都等
+  // 使用者點申請／候補／提問／留言才 init+login。純看團不跳轉。
+  if (shareIntent || focusIntent) {
     initLiff(false);
   } else {
     if (btn) btn.addEventListener("click", function () { initLiff(true); });

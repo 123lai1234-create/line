@@ -152,9 +152,11 @@ test("/g 頁 v42：liff.init 只在 initLiff 內出現一次，自動啟動有�
   const initCalls = html.match(/liff\.init\(\{ liffId: cfg\.liffId \}\)/g) || [];
   assert.equal(initCalls.length, 1, `liff.init 應只出現一次，實際 ${initCalls.length} 次`);
 
-  // 自動啟動條件：LINE App 內（UA）或帶意圖才 initLiff(false)
-  assert.ok(html.includes('var inLineApp = (navigator.userAgent || "").indexOf("Line/") >= 0;'), "應以 UA 判斷是否在 LINE App 內");
-  assert.ok(html.includes("if (inLineApp || shareIntent || focusIntent)"), "自動啟動應有條件");
+  // v56：自動啟動條件只剩帶意圖的深連結——LINE 內 UA 自動 init
+  // 會觸發 access.line.me 無限跳轉（站主 2027-01-01 錄影實證），
+  // 已移除；其餘一律等使用者點需要身分的動作才延後啟動。
+  assert.ok(!html.includes("inLineApp"), "不得再以 UA 判斷自動 init（v56 移除）");
+  assert.ok(html.includes("if (shareIntent || focusIntent)"), "自動啟動只限帶意圖深連結");
   assert.ok(html.includes("initLiff(false);"), "自動啟動應呼叫 initLiff(false)");
 
   // 延後啟動：點申請才 init 並直接帶去登入
