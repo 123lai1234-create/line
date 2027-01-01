@@ -207,6 +207,8 @@ export const UI_CSS2 = `
 .sgi .pld{display:inline-block;margin-top:3px;margin-left:4px;background:#e7f6ec;color:#1e7a3c;font-size:11.5px;font-weight:800;border-radius:99px;padding:2px 8px}
 .sgi .pld.spot{background:#e6f2fb;color:#1668a0}
 .sgi .op + .pld{margin-left:0}
+.sgi .rt{display:inline-block;margin-top:3px;margin-left:4px;background:#fff6db;color:#8a6100;font-size:11.5px;font-weight:800;border-radius:99px;padding:2px 8px}
+.sgi .op + .rt{margin-left:4px}
 /* ---- 空狀態 ---- */
 .emp{text-align:center;padding:52px 16px 40px;color:var(--sub)}
 .emp .big{font-size:19px;font-weight:800;color:var(--ink);margin:0 0 4px}
@@ -751,13 +753,15 @@ export interface ScriptCardData {
   played?: boolean;
   /** v25：站主玩過（劇點清單對名），true 才出藍色「玩過（劇點）」標，與逃脫吧標分開 */
   spotPlayed?: boolean;
+  /** v61：逃脫吧評分（0–5），有值才出 ⭐ 標（只有密室主題有） */
+  rating?: number;
 }
 
 /** 劇本/密室小卡（翻翻劇本、目錄格共用）；meta 首段一律是類別（劇本/密室），混列時也分得清 */
 export function scriptCardHtml(s: ScriptCardData): string {
   const kindWord = s.kind === "escape" ? "密室" : "劇本";
   const meta = [kindWord, ...s.meta.split("・").filter((g) => g !== kindWord)].join("・");
-  return `<li class="sgi"><a href="/s/${esc(s.id)}">${coverHtml(s.cover, s.name)}<b>${esc(s.name)}</b><small>${esc(meta)}</small>${s.open > 0 ? `<span class="op">${s.open} 團缺人</span>` : ""}${s.played ? `<span class="pld">✓ 玩過</span>` : ""}${s.spotPlayed ? `<span class="pld spot">✓ 玩過（劇點）</span>` : ""}</a></li>`;
+  return `<li class="sgi"><a href="/s/${esc(s.id)}">${coverHtml(s.cover, s.name)}<b>${esc(s.name)}</b><small>${esc(meta)}</small>${s.open > 0 ? `<span class="op">${s.open} 團缺人</span>` : ""}${s.rating ? `<span class="rt">⭐ ${s.rating.toFixed(1)}</span>` : ""}${s.played ? `<span class="pld">✓ 玩過</span>` : ""}${s.spotPlayed ? `<span class="pld spot">✓ 玩過（劇點）</span>` : ""}</a></li>`;
 }
 
 /** 店家卡：圓形 logo＋粉紅漸層環、店名、粉紅「N 團缺人」（照範本） */

@@ -294,6 +294,11 @@ export function escapeRatingFor(name: string, studio: string): PartyScriptRating
 
 const FIRM_BY_NAME = new Map(PARTY_FIRMS.map((f) => [f.name, f] as const));
 
+/** v61：逃脫吧主題補抓資料（party-enrich-data）以主題名對照。 */
+const ESCAPE_ENRICH_BY_NAME = new Map(
+  PARTY_ESCAPE_ENRICH.map((e) => [e.name, e] as const),
+);
+
 /** v60：以工作室名查逃脫吧工作室資料（介紹／場館／謝幕主題）。 */
 export function firmForStudio(studio: string): PartyFirm | undefined {
   if (!studio) return undefined;
@@ -2822,6 +2827,20 @@ export async function listScripts(): Promise<PartyScript[]> {
     if (s.kind === "escape" && !s.rating) {
       const r = escapeRatingFor(s.name, s.studio);
       if (r) s.rating = r;
+    }
+    // v61：密室主題補逃脫吧 genres（複合詞如「恐怖驚悚」）。原本
+    // 靠 sync 時的一次性 enrich 回填，實測正式站多數列沒吃到、
+    // in-memory 模式更不會跑；改在 listScripts 冪等補上（只補
+    // 還沒出現的詞），供目錄合集／類型磚／g 篩選子字串對照。
+    if (s.kind === "escape") {
+      const e = ESCAPE_ENRICH_BY_NAME.get(s.name);
+      if (e && e.genres) {
+        for (const t of e.genres.split(/[、,，]/).map((x) => x.trim()).filter(Boolean)) {
+          if (!(s.genres || "").includes(t)) {
+            s.genres = s.genres ? `${s.genres}、${t}` : t;
+          }
+        }
+      }
     }
   }
   return all;

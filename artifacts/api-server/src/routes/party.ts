@@ -1617,7 +1617,7 @@ function renderScriptPage(
   }
 
   const relatedHtml = detail.related.length
-    ? `<h2>喜歡這本，也可以看</h2><ul class="sg">${detail.related.map((s) => scriptCardHtml({ id: s.id, name: s.name, cover: s.coverUrl, meta: scriptMeta(s), open: 0, kind: s.kind, played: !!s.played, spotPlayed: !!s.spotPlayed })).join("")}</ul>`
+    ? `<h2>喜歡這本，也可以看</h2><ul class="sg">${detail.related.map((s) => scriptCardHtml({ id: s.id, name: s.name, cover: s.coverUrl, meta: scriptMeta(s), open: 0, kind: s.kind, played: !!s.played, spotPlayed: !!s.spotPlayed, rating: s.rating?.score })).join("")}</ul>`
     : "";
 
   const guideHtml = detail.comments.length
@@ -2185,8 +2185,8 @@ router.get("/party", async (req, res) => {
   <div class="sh"><h2>現在缺人的團</h2></div>
   <ul class="grid" id="gl">${cards.map(eventCardHtml).join("")}</ul>
   <div class="emp" id="emp" ${cards.length ? "hidden" : ""}>${cards.length ? "" : `<p class="big">目前沒有招募中的團</p><p>還沒有人開團，成為第一個主揪吧！</p><div class="row"><a class="bt pink" href="/party/host">主揪開團</a></div>`}</div>
-  ${picks.length ? `<div class="sh"><h2>翻翻劇本</h2><a href="/scripts">看全部 ${larpScripts.length} 本 ›</a></div><ul class="sg">${picks.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed })).join("")}</ul>` : ""}
-  ${escapePicks.length ? `<div class="sh"><h2>熱門密室</h2><a href="/scripts?k=escape">看全部 ${escapeScripts.length} 款 ›</a></div><ul class="sg">${escapePicks.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed })).join("")}</ul>` : ""}
+  ${picks.length ? `<div class="sh"><h2>翻翻劇本</h2><a href="/scripts">看全部 ${larpScripts.length} 本 ›</a></div><ul class="sg">${picks.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed, rating: sc.rating?.score })).join("")}</ul>` : ""}
+  ${escapePicks.length ? `<div class="sh"><h2>熱門密室</h2><a href="/scripts?k=escape">看全部 ${escapeScripts.length} 款 ›</a></div><ul class="sg">${escapePicks.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed, rating: sc.rating?.score })).join("")}</ul>` : ""}
   ${linkSeg("各縣市揪團", groupCities.map((c) => [`/groups/${encodeURIComponent(c)}`, `${c}揪團`] as [string, string]))}
   ${linkSeg("劇本類型", genres.map((g) => [`/scripts/${encodeURIComponent(g)}`, `${g}劇本殺`] as [string, string]))}
   ${linkSeg("各縣市店家", storeCities.map((c) => [`/stores/${encodeURIComponent(c)}`, `${c}店家`] as [string, string]))}
@@ -2283,13 +2283,17 @@ router.get("/scripts", async (req, res) => {
   const toSc = (sc: PartyScript) => ({
     id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc),
     open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed,
+    rating: sc.rating?.score,
   });
+  // v61：g = 類型篩選（密室類型磚連入用；只在該 kind 內以 genres
+  // token 對照），與 q/k 可疊加。
+  const g = typeof req.query.g === "string" ? req.query.g.trim() : "";
   let sections = "";
   if (q || k) {
-    let list = visible.filter((s) => (!k || s.kind === k) && (!q || s.name.includes(q)));
+    let list = visible.filter((s) => (!k || s.kind === k) && (!q || s.name.includes(q)) && (!g || s.genres.includes(g)));
     list = [...list].sort((a, b) => (b.coverUrl ? 1 : 0) - (a.coverUrl ? 1 : 0) || (openByTitle.get(b.name) ?? 0) - (openByTitle.get(a.name) ?? 0));
     const shown = list.slice(0, 120);
-    sections = `<div class="sh"><h2>${q ? `搜尋「${escapeHtml(q)}」` : k === "escape" ? "密室逃脫" : "劇本殺"}</h2></div>
+    sections = `<div class="sh"><h2>${q ? `搜尋「${escapeHtml(q)}」` : g ? `${k === "escape" ? "密室" : "劇本"}・${escapeHtml(g)}` : k === "escape" ? "密室逃脫" : "劇本殺"}</h2></div>
     <p style="color:var(--mute);margin:0 0 6px">共 ${list.length} 款${list.length > shown.length ? `，先顯示 ${shown.length} 款（用搜尋縮小範圍）` : ""}</p>
     ${shown.length ? `<ul class="sg" style="grid-template-columns:repeat(auto-fill,minmax(120px,1fr))">${shown.map((sc) => scriptCardHtml(toSc(sc))).join("")}</ul>` : `<div class="emp"><p class="big">找不到符合的作品</p><p>換個關鍵字，或看看全部目錄。</p><div class="row"><a class="bt line" href="/scripts">看全部</a></div></div>`}`;
   } else {
@@ -2313,6 +2317,37 @@ router.get("/scripts", async (req, res) => {
       list.length
         ? `<div class="sh"><h2>${escapeHtml(title)}</h2><a href="${escapeHtml(moreHref)}">看全部 ›</a></div><ul class="sg">${[...list].sort((a, b) => (openByTitle.get(b.name) ?? 0) - (openByTitle.get(a.name) ?? 0)).slice(0, 6).map((sc) => scriptCardHtml(toSc(sc))).join("")}</ul>`
         : "";
+    // v61：密室精選合集＋類型磚（照 que1go 密室目錄頁 2027-01-01
+    // 錄影：合集列＋類型計數磚＋卡片評分）。資料吃逃脫吧
+    // genres／價格／評分；合集列照評分排序（rowForC 不重排）。
+    const rowForC = (title: string, list: PartyScript[], moreHref: string) =>
+      list.length
+        ? `<div class="sh"><h2>${escapeHtml(title)}</h2><a href="${escapeHtml(moreHref)}">看全部 ›</a></div><ul class="sg">${list.slice(0, 6).map((sc) => scriptCardHtml(toSc(sc))).join("")}</ul>`
+        : "";
+    const escWithCover = escapeScripts.filter((s) => s.coverUrl);
+    const byRating = (a: PartyScript, b: PartyScript) => (b.rating?.score ?? 0) - (a.rating?.score ?? 0) || (openByTitle.get(b.name) ?? 0) - (openByTitle.get(a.name) ?? 0);
+    // 逃脫吧 genres 是複合詞（如「恐怖驚悚」），對照一律用子字串。
+    const hasG = (s: PartyScript, ...kws: string[]) => kws.some((kw) => s.genres.includes(kw));
+    const minPrice = (s: PartyScript) => {
+      if (!s.priceInfo) return Infinity;
+      const vals = [...s.priceInfo.tiers.map((t) => t.perPerson), ...(s.priceInfo.flatPerPerson !== null ? [s.priceInfo.flatPerPerson] : [])];
+      return vals.length ? Math.min(...vals) : Infinity;
+    };
+    const collections =
+      rowForC("全台最恐怖", escWithCover.filter((s) => hasG(s, "驚悚", "恐怖", "微恐")).sort(byRating), "/scripts?k=escape&g=" + encodeURIComponent("驚悚"))
+      + rowForC("怕鬼也能玩", escWithCover.filter((s) => hasG(s, "歡樂", "溫馨")).sort(byRating), "/scripts?k=escape&g=" + encodeURIComponent("歡樂"))
+      + rowForC("600 元以下", escWithCover.filter((s) => minPrice(s) <= 600).sort(byRating), "/scripts?k=escape")
+      + rowForC("懸疑推理", escWithCover.filter((s) => hasG(s, "懸疑", "推理")).sort(byRating), "/scripts?k=escape&g=" + encodeURIComponent("懸疑"))
+      + rowForC("兩個人就能玩", escWithCover.filter((s) => s.priceInfo && s.priceInfo.tiers.some((t) => t.min <= 2)).sort(byRating), "/scripts?k=escape");
+    // 類型磚照 que1go 的單字類型（驚悚／懸疑／冒險…）以子字串計數。
+    const escGenreWords = ["驚悚", "恐怖", "懸疑", "推理", "冒險", "奇幻", "歡樂", "溫馨", "民俗", "劇情", "解謎", "新手入門"];
+    const escBricks = escGenreWords
+      .map((w) => ({ w, n: escapeScripts.filter((s) => s.genres.includes(w)).length }))
+      .filter((x) => x.n > 0)
+      .sort((a, b) => b.n - a.n)
+      .slice(0, 8)
+      .map(({ w, n }) => brick(`/scripts?k=escape&g=${encodeURIComponent(w)}`, w, n, escapeScripts.find((s) => s.genres.includes(w) && s.coverUrl)?.coverUrl ?? "", "款")).join("");
+    const escSection = (escBricks ? `<div class="sh"><h2>密室想玩哪一種？</h2></div><ul class="sgb">${escBricks}</ul>` : "") + collections;
     const allLarp = [...larpScripts].sort((a, b) => (openByTitle.get(b.name) ?? 0) - (openByTitle.get(a.name) ?? 0) || a.name.localeCompare(b.name, "zh-Hant"));
     const allGrid = allLarp.map((sc, i) => {
       const card = scriptCardHtml(toSc(sc));
@@ -2321,6 +2356,7 @@ router.get("/scripts", async (req, res) => {
     sections = `<div class="sh"><h2>想玩哪一種？</h2></div><ul class="sgb">${bricks}</ul>`
       + topGenres.map((g) => rowFor(`${g}精選`, larpScripts.filter((s) => splitGenres(s.genres).includes(g) && s.coverUrl), `/scripts/${encodeURIComponent(g)}`)).join("")
       + rowFor("密室逃脫精選", escapeScripts.filter((s) => s.coverUrl), "/scripts?k=escape")
+      + escSection
       + `<div class="sh"><h2>全部劇本</h2><a href="/scripts?k=escape">全部密室 ›</a></div><ul class="sg" id="allGrid">${allGrid}</ul>`
       + (allLarp.length > 60 ? `<p style="text-align:center;margin:16px 0 4px"><button class="bt line" id="moreBtn" type="button">再看 60 本</button></p><script>(function(){var b=document.getElementById("moreBtn");b.addEventListener("click",function(){var hs=document.querySelectorAll("#allGrid .x60[hidden]");for(var i=0;i<Math.min(60,hs.length);i++)hs[i].hidden=false;if(document.querySelectorAll("#allGrid .x60[hidden]").length===0)b.style.display="none";});})();</script>` : "");
   }
@@ -2358,7 +2394,7 @@ router.get("/scripts/:genre", async (req, res) => {
   const body = `${heroHtml(isEscape ? "密室逃脫" : `${genre}劇本殺`, `<b>${matched.length}</b> 款`)}
 <div class="pan"><div class="w">
   <div class="citychips"><a href="/scripts/密室"${isEscape ? ' aria-current="page"' : ""}>密室逃脫</a>${genres.map((g) => `<a href="/scripts/${encodeURIComponent(g)}"${g === genre ? ' aria-current="page"' : ""}>${escapeHtml(g)}</a>`).join("")}</div>
-  ${shown.length ? `<ul class="sg" style="grid-template-columns:repeat(auto-fill,minmax(120px,1fr))">${shown.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed })).join("")}</ul>${matched.length > shown.length ? `<p style="color:var(--mute)">共 ${matched.length} 款，先顯示 ${shown.length} 款；用上方搜尋找特定的本。</p>` : ""}` : `<div class="emp"><p class="big">尚無此類型的作品</p><div class="row"><a class="bt line" href="/scripts">回目錄</a></div></div>`}
+  ${shown.length ? `<ul class="sg" style="grid-template-columns:repeat(auto-fill,minmax(120px,1fr))">${shown.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed, rating: sc.rating?.score })).join("")}</ul>${matched.length > shown.length ? `<p style="color:var(--mute)">共 ${matched.length} 款，先顯示 ${shown.length} 款；用上方搜尋找特定的本。</p>` : ""}` : `<div class="emp"><p class="big">尚無此類型的作品</p><div class="row"><a class="bt line" href="/scripts">回目錄</a></div></div>`}
   <p style="color:var(--mute);margin:22px 0 4px">玩過的作品已自動隱藏，<a href="/played" style="color:var(--acc);font-weight:700">看玩過清單 ›</a></p>
 </div></div>`;
   res.type("html").send(
@@ -2389,7 +2425,7 @@ router.get("/played", async (req, res) => {
   const list = scripts.filter((s) => playedIds.has(s.id));
   const group = (title: string, items: PartyScript[]) =>
     items.length
-      ? `<div class="sh"><h2>${escapeHtml(title)}</h2></div><ul class="sg" style="grid-template-columns:repeat(auto-fill,minmax(120px,1fr))">${items.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed })).join("")}</ul>`
+      ? `<div class="sh"><h2>${escapeHtml(title)}</h2></div><ul class="sg" style="grid-template-columns:repeat(auto-fill,minmax(120px,1fr))">${items.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed, rating: sc.rating?.score })).join("")}</ul>`
       : "";
   const body = `${heroHtml("玩過的作品", `<b>${list.length}</b> 本`)}
 <div class="pan"><div class="w">
@@ -2505,7 +2541,7 @@ router.get("/store/:id", async (req, res) => {
       const ofKind = visibleStoreScripts.filter((sc) => sc.kind === k);
       if (!ofKind.length) return "";
       const label = k === "escape" ? "密室主題" : "劇本殺";
-      return `<div class="sh"><h2>${label} ${ofKind.length} 款作品</h2></div><ul class="sg">${ofKind.slice(0, 60).map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed })).join("")}</ul>`;
+      return `<div class="sh"><h2>${label} ${ofKind.length} 款作品</h2></div><ul class="sg">${ofKind.slice(0, 60).map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed, rating: sc.rating?.score })).join("")}</ul>`;
     })
     .join("");
   const sameCity = venues.filter((v) => v.city === venue.city && v.id !== venue.id).slice(0, 6);
