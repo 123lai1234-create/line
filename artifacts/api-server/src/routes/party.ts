@@ -1221,6 +1221,10 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
       }
       return;
     }
+    // v57：登入成功 → 清除自動 init 一次性標記，之後的深連結
+    // 可再自動 init（已登入不會被丟去 access.line.me）。
+    try { sessionStorage.removeItem("partyLiffAuto:" + cfg.code); } catch (e) {}
+    try { localStorage.removeItem("partyLiffAuto:" + cfg.code); } catch (e) {}
     return liff.getProfile().then(function (p) {
       profile = p;
       myUid = p.userId;
@@ -1263,7 +1267,31 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
   // ?focus 意圖的深連結才一進頁 init，其餘（含 LINE 內）都等
   // 使用者點申請／候補／提問／留言才 init+login。純看團不跳轉。
   if (shareIntent || focusIntent) {
-    initLiff(false);
+    // v57：一次性防護（站主 2027-01-01 19:17 錄影實證 v56 仍跳）：
+    // 帶意圖深連結自動 init 後，LIFF 登入流程把整頁丟去
+    // access.line.me、再經站根 shim 帶回同一條 ?focus 連結，
+    // 第二次進頁又自動 init → 網址列每秒來回跳、无限重載。
+    // 改成：同一分頁 60 秒內只自動試一次（sessionStorage＋
+    // localStorage 時間戳雙保險）；跳過時不自動 init，改由
+    // 使用者點申請／管理按鈕才啟動。登入成功後清除標記
+    // （見 initLiff 內），之後的深連結仍可自動 init——已登入
+    // 的 init 不會再被丟去登入頁，不會重演迴圈。
+    var autoKey = "partyLiffAuto:" + cfg.code;
+    var autoTried = false;
+    try { autoTried = !!sessionStorage.getItem(autoKey); } catch (e) {}
+    if (!autoTried) {
+      try { autoTried = (Date.now() - (+(localStorage.getItem(autoKey) || 0))) < 60000; } catch (e) {}
+    }
+    if (!autoTried) {
+      try { sessionStorage.setItem(autoKey, "1"); } catch (e) {}
+      try { localStorage.setItem(autoKey, String(Date.now())); } catch (e) {}
+      initLiff(false);
+    } else {
+      if (btn) btn.addEventListener("click", function () { initLiff(true); });
+      if (barBtn && barBtn.getAttribute("data-mode") === "apply") {
+        barBtn.addEventListener("click", function () { initLiff(true); });
+      }
+    }
   } else {
     if (btn) btn.addEventListener("click", function () { initLiff(true); });
     if (barBtn && barBtn.getAttribute("data-mode") === "apply") {
