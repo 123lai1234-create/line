@@ -6,6 +6,12 @@ import { PARTY_PLAYED_META, PARTY_PLAYED_MARKS } from "./party-played-data";
 import { PARTY_SPOT_META, PARTY_SPOT_MARKS } from "./party-spot-data";
 import { PARTY_ESCAPE_TYPE_MARKS } from "./party-escape-types-data";
 import { PARTY_ESCAPE_PRICE_MARKS } from "./party-escape-prices-data";
+import {
+  PARTY_FIRM_META,
+  PARTY_FIRMS,
+  PARTY_FIRM_RATING_MARKS,
+  type PartyFirm,
+} from "./party-firms-data";
 
 /** v5 種子形狀（手寫種子與抓取種子共用；抓取種子在 party-seed-data.ts）。 */
 export interface PartyScriptSeed {
@@ -166,6 +172,9 @@ export interface PartyScript {
   /** v53：逃脫吧價格參考（party-escape-prices-data.ts 對名），只有
    * escape 主題有；開團依人數自動帶費與 /s 頁分級表都吃這個欄位。 */
   priceInfo?: PartyEscapePrice;
+  /** v60：逃脫吧主題評分（party-firms-data.ts 工作室頁評分對名），
+   * 只有 escape 主題有；目錄卡與 /s 頁顯示 ⭐ 用。 */
+  rating?: PartyScriptRating;
   /** v21：角色名清單（範本 /s 有「角色」列）——目錄目前無此資料來源，
    * 有值才顯示、無值不顯示，絕不從簡介文字硬湊。 */
   roles?: string[];
@@ -250,6 +259,45 @@ export function escapePriceFor(name: string, studio: string): PartyEscapePrice |
     flatPerPerson: m.flat ?? null,
     perSession: m.sessions ?? [],
   };
+}
+
+/** v60：逃脫吧主題評分（工作室頁的逐主題評分）。 */
+export interface PartyScriptRating {
+  score: number;
+  reviews: number;
+  source: string;
+}
+
+const FIRM_RATING_BY_KEY = new Map(
+  PARTY_FIRM_RATING_MARKS.map((m) => [`${m.name}|${m.studio}`, m] as const),
+);
+const FIRM_RATING_BY_NAME = new Map<string, typeof PARTY_FIRM_RATING_MARKS>();
+for (const m of PARTY_FIRM_RATING_MARKS) {
+  const arr = FIRM_RATING_BY_NAME.get(m.name) ?? [];
+  arr.push(m);
+  FIRM_RATING_BY_NAME.set(m.name, arr);
+}
+
+/** v60：查一筆密室主題的逃脫吧評分——先以「主題名|工作室」對名，
+ * 對不到再以主題名唯一對應退回（同名多家有評分時不猜、回
+ * undefined）。rating 為 null 或 reviews=0 視為無評分。 */
+export function escapeRatingFor(name: string, studio: string): PartyScriptRating | undefined {
+  let m = FIRM_RATING_BY_KEY.get(`${name}|${studio}`);
+  if (!m) {
+    const byName = FIRM_RATING_BY_NAME.get(name) ?? [];
+    const scored = byName.filter((x) => x.rating !== null && x.reviews > 0);
+    if (scored.length === 1) m = scored[0];
+  }
+  if (!m || m.rating === null || m.reviews <= 0) return undefined;
+  return { score: m.rating, reviews: m.reviews, source: PARTY_FIRM_META.source };
+}
+
+const FIRM_BY_NAME = new Map(PARTY_FIRMS.map((f) => [f.name, f] as const));
+
+/** v60：以工作室名查逃脫吧工作室資料（介紹／場館／謝幕主題）。 */
+export function firmForStudio(studio: string): PartyFirm | undefined {
+  if (!studio) return undefined;
+  return FIRM_BY_NAME.get(studio);
 }
 
 /**
@@ -2770,6 +2818,11 @@ export async function listScripts(): Promise<PartyScript[]> {
       const p = escapePriceFor(s.name, s.studio);
       if (p) s.priceInfo = p;
     }
+    // v60：密室主題掛逃脫吧評分（目錄卡與 /s 頁 ⭐）。
+    if (s.kind === "escape" && !s.rating) {
+      const r = escapeRatingFor(s.name, s.studio);
+      if (r) s.rating = r;
+    }
   }
   return all;
 }
@@ -2913,6 +2966,8 @@ export interface ScriptDetail {
   markCounts: { want: number; played: number };
   /** v21：「喜歡這本，也可以看」——同 kind、類型重疊優先，最多 10 本（同名去重） */
   related: PartyScript[];
+  /** v60：逃脫吧工作室資料（只有 escape 且 studio 對得到工作室時有） */
+  firm: PartyFirm | null;
 }
 
 /**
@@ -2976,7 +3031,10 @@ export async function getScriptDetail(id: string): Promise<ScriptDetail | null> 
     .sort((a, b) => b.score - a.score || a.sc.createdAt - b.sc.createdAt)
     .slice(0, 10)
     .map((c) => c.sc);
-  return { script, venues, openEvents, comments, markCounts, related };
+  // v60：escape 主題帶工作室資料（介紹／場館／謝幕），/s 頁顯示。
+  const firm =
+    script.kind === "escape" ? (firmForStudio(script.studio) ?? null) : null;
+  return { script, venues, openEvents, comments, markCounts, related, firm };
 }
 
 // ── v5 場地目錄 CRUD ────────────────────────────────────────────

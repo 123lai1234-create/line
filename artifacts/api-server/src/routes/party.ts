@@ -1582,6 +1582,40 @@ function renderScriptPage(
     ? `<h2>價格參考</h2><div>${priceRows.join("")}</div><p style="color:var(--mute);font-size:12px;margin:6px 0 0">來源：逃脫吧主題頁，實際價格以店家公告為準。</p>`
     : "";
 
+  // v60：逃脫吧評分（工作室頁評分對名，listScripts 已掛 rating）。
+  const ratingHtml = sc.rating
+    ? `<p class="spec">⭐ ${sc.rating.score.toFixed(1)}<span style="color:var(--mute)">（${sc.rating.reviews.toLocaleString("zh-Hant")} 則評價・逃脫吧）</span></p>`
+    : "";
+
+  // v60：工作室區塊（逃脫吧工作室頁：介紹／場館／謝幕主題）。
+  const firm = detail.firm;
+  let firmHtml = "";
+  if (firm) {
+    const parts: string[] = [`<h2>工作室｜${escapeHtml(firm.name)}</h2>`];
+    if (firm.intro) {
+      parts.push(`<p class="intro-t">${escapeHtml(firm.intro)}</p>`);
+    }
+    if (firm.branches.length) {
+      parts.push(
+        firm.branches
+          .map(
+            (b) =>
+              `<div class="venrow"><span><b>${escapeHtml(b.name || firm.name)}</b>${b.address ? `<small>${escapeHtml(b.address)}</small>` : ""}${b.phone ? `<small>☎ ${escapeHtml(b.phone)}</small>` : ""}</span></div>`,
+          )
+          .join(""),
+      );
+    }
+    if (firm.retired.length) {
+      parts.push(
+        `<p style="color:var(--mute);font-size:13px;margin:8px 0 0">已謝幕：${firm.retired.map((t) => escapeHtml(t)).join("、")}</p>`,
+      );
+    }
+    parts.push(
+      `<p style="color:var(--mute);font-size:12px;margin:6px 0 0">工作室資料來源：逃脫吧。</p>`,
+    );
+    firmHtml = parts.join("");
+  }
+
   const relatedHtml = detail.related.length
     ? `<h2>喜歡這本，也可以看</h2><ul class="sg">${detail.related.map((s) => scriptCardHtml({ id: s.id, name: s.name, cover: s.coverUrl, meta: scriptMeta(s), open: 0, kind: s.kind, played: !!s.played, spotPlayed: !!s.spotPlayed })).join("")}</ul>`
     : "";
@@ -1599,6 +1633,7 @@ function renderScriptPage(
   <h1 class="sp2h1">${escapeHtml(sc.name)}</h1>
   <div class="ty2"><span>${escapeHtml(kindLabel)}</span>${genres.map((g) => `<a href="${sc.kind === "escape" ? "/scripts/密室" : `/scripts/${encodeURIComponent(g)}`}">${escapeHtml(g)}</a>`).join("")}</div>
   ${specText ? `<p class="spec">${escapeHtml(specText)}</p>` : ""}
+  ${ratingHtml}
   <div class="marks">
     <button class="mk" id="mkWant" type="button">+ 想玩<span class="n" id="mkWantN">${detail.markCounts.want > 0 ? detail.markCounts.want : ""}</span></button>
     <button class="mk" id="mkPlayed" type="button">✓ 玩過<span class="n" id="mkPlayedN">${detail.markCounts.played > 0 ? detail.markCounts.played : ""}</span></button>
@@ -1608,6 +1643,7 @@ function renderScriptPage(
   ${sc.intro ? `<h2>${sc.kind === "escape" ? "主題介紹" : "簡介"}</h2><p class="intro-t">${escapeHtml(sc.intro)}</p>` : ""}
   ${rolesHtml}
   ${priceHtml}
+  ${firmHtml}
   <p id="ctaHost" ${isOwner ? "" : "hidden"} style="margin:18px 0 4px"><a class="bt pink" style="width:100%" href="/party/host">用這本開團</a></p>
   <div class="ptabs" role="tablist">
     <button class="ptab on" data-tab="ev" role="tab" type="button">揪團<span class="n">${detail.openEvents.length}</span></button>
