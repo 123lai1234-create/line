@@ -126,7 +126,8 @@ export interface AgentTask {
 const MAX_TASK_TEXT = 2_000; // 交辦內容上限(字元),超過截斷
 const MAX_RESULT_TEXT = 10_000; // 回報結果保存上限(字元),超過截斷
 const TASK_TTL_MS = 2 * 60 * 60_000; // pending 超過 2 小時沒被領走 → 不再發放(expired)
-const CLAIM_STALE_MS = 45 * 60_000; // claimed 超過 45 分鐘沒回報 → 視為 client 死了,可被重新領取(記事本考試實測約 21 分鐘,留足餘裕)
+const CLAIM_STALE_MS = 45 * 60_000; // claimed 後「最後活動」(進度回報優先,否則領取時間)超過 45 分鐘 → 視為 client 死了,可被重新領取(記事本考試實測約 21 分鐘,留足餘裕)
+const STALL_WARN_MS = 15 * 60_000; // claimed 後 15 分鐘没有任何進度回報 → 看門狗警告版主(2027-01-01:長任務中途停滯逾 50 分鐘無人知道、版主問「為啥不聽話」才發現,點名要修)
 const MAX_TASKS = 200; // in-memory 備援佇列的總量上限(DB 模式改用保留期清理,見 FINISHED_RETENTION_MS)
 const FINISHED_RETENTION_MS = 7 * 24 * 60 * 60_000; // DB 模式:done/failed 超過 7 天的列在 enqueue 時順手刪掉
 const WAITER_RECHECK_MS = 3_000; // 長輪詢等待期間重查佇列的間隔(涵蓋跨 process 入列與重啟後遺留任務)
@@ -288,7 +289,7 @@ async function claimTaskDb(): Promise<AgentTask | null | undefined> {
         SELECT id, status AS prev_status
         FROM agent_bridge_tasks
         WHERE (status = 'pending' AND created_at > ${new Date(now - TASK_TTL_MS).toISOString()})
-           OR (status = 'claimed' AND claimed_at < ${new Date(now - CLAIM_STALE_MS).toISOString()})
+           OR (status = 'claimed' AND COALESCE(progress_at, claimed_at) < ${new Date(now - CLAIM_STALE_MS).toISOString()})
         ORDER BY created_at ASC
         LIMIT 1
         FOR UPDATE SKIP LOCKED
@@ -443,10 +444,15 @@ function cleanup(now: number): void {
   }
 }
 
-/** 把 claimed 超過 CLAIM_STALE_MS 的任務放回 pending(client 中途死掉時用)。 */
+/** 任務最後活動時間:有進度回報用 progressAt,否則用 claimedAt(都沒有回 0)。 */
+export function lastActivityAt(t: AgentTask): number {
+  return t.progressAt ?? t.claimedAt ?? 0;
+}
+
+/** 把 claimed 且最後活動超過 CLAIM_STALE_MS 的任務放回 pending(client 中途死掉時用)。 */
 function requeueStaleClaims(now: number): void {
   for (const t of tasks.values()) {
-    if (t.status === "claimed" && t.claimedAt && now - t.claimedAt > CLAIM_STALE_MS) {
+    if (t.status === "claimed" && t.claimedAt && now - lastActivityAt(t) > CLAIM_STALE_MS) {
       t.status = "pending";
       t.claimedAt = undefined;
       bridgeLog({ event: "task_requeued", taskId: t.id });
@@ -702,6 +708,65 @@ export function claimProgressPush(
   const n = (note ?? "").slice(0, MAX_PROGRESS_NOTE);
   if (!decideProgressPush(progressPushMarks.get(taskId), s, n, now)) return false;
   progressPushMarks.set(taskId, { steps: s, note: n, at: now });
+  return true;
+}
+
+// ────────────────────────────────────────────────────────────────────
+// 停滯看門狗(2027-01-01):claimed 後無聲太久的任務要有人發現。
+// 背景:長清單任務中途停滯逾 50 分鐘、沒完成也沒回報,版主問了
+// 才知道;舊的 stale 重領只看 claimed_at,而且靜默發生、沒人收到
+// 通知。改法:①停滯判定與重領一律以「最後活動」(progressAt 優先)
+// 計(見 claimTaskDb / requeueStaleClaims);②route 層每 5 分鐘
+// sweep 一次,無聲超過 STALL_WARN_MS(15 分鐘)的 claimed 任務
+// push 警告給交辦者本人。警告去重比照 claimProgressPush:同一
+// 最後活動時間戳只警告一次;進度恢復(progressAt 變新)後若再
+// 次停滯,可再警告。標記只存 in-memory(重啟最多多警告一則)。
+// ────────────────────────────────────────────────────────────────────
+
+/** 純函數:claimed 且最後活動距今超過 stallMs = 停滯。 */
+export function isTaskStalled(t: AgentTask, now: number, stallMs: number = STALL_WARN_MS): boolean {
+  if (t.status !== "claimed") return false;
+  const last = lastActivityAt(t);
+  return last > 0 && now - last > stallMs;
+}
+
+async function listStalledDb(now: number, stallMs: number): Promise<AgentTask[] | undefined> {
+  return withDb("list_stalled", async (db) => {
+    const res = await db.execute(sql`
+      SELECT ${TASK_COLUMNS} FROM agent_bridge_tasks
+      WHERE status = 'claimed'
+        AND COALESCE(progress_at, claimed_at) < ${new Date(now - stallMs).toISOString()}
+      ORDER BY created_at ASC
+    `);
+    return rowsOf(res).map(rowToTask);
+  });
+}
+
+function listStalledMemory(now: number, stallMs: number): AgentTask[] {
+  return [...tasks.values()].filter((t) => isTaskStalled(t, now, stallMs));
+}
+
+/** 目前停滯中的 claimed 任務(看門狗 sweep 用)。 */
+export async function listStalledAgentTasks(
+  now: number = Date.now(),
+  stallMs: number = STALL_WARN_MS,
+): Promise<AgentTask[]> {
+  const fromDb = await listStalledDb(now, stallMs);
+  if (fromDb !== undefined) return fromDb;
+  return listStalledMemory(now, stallMs);
+}
+
+/** 純函數:這個最後活動時間戳還沒警告過 → 應該警告。 */
+export function decideStallPush(markedStamp: number | undefined, activityStamp: number): boolean {
+  return markedStamp !== activityStamp;
+}
+
+const stallPushMarks = new Map<string, number>();
+
+/** 檢查並佔下這次停滯警告:回 true = route 層應該 push。 */
+export function claimStallPush(taskId: string, activityStamp: number): boolean {
+  if (!decideStallPush(stallPushMarks.get(taskId), activityStamp)) return false;
+  stallPushMarks.set(taskId, activityStamp);
   return true;
 }
 
@@ -1049,6 +1114,7 @@ export async function agentBridgeQueueStats(): Promise<{ pending: number; claime
 export function resetAgentBridgeState(): void {
   tasks.clear();
   progressPushMarks.clear();
+  stallPushMarks.clear();
   for (const w of [...waiters]) w.finish(null);
   waiters.clear();
   // DB 若可用順手清表(測試環境通常沒 DB,失敗無所謂)。

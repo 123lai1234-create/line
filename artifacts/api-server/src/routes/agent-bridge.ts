@@ -10,6 +10,9 @@ import {
   submitAgentTaskResult,
   submitAgentTaskProgress,
   claimProgressPush,
+  listStalledAgentTasks,
+  claimStallPush,
+  lastActivityAt,
   getAgentTask,
   formatAgentTaskStatus,
   filterAgentResultText,
@@ -75,8 +78,58 @@ function formatResultMessage(task: AgentTask): string {
 
 const router: IRouter = Router();
 
+// ────────────────────────────────────────────────────────────────────
+// 停滯看門狗(2027-01-01):每 5 分鐘掃一次 claimed 後無聲超過
+// 15 分鐘的任務,push 警告給交辦者本人(判定/去重在 service 層,
+// 這裡只負責 push,比照 progress 推播的分工)。interval 懶啟動:
+// 第一支通過驗證的橋請求(poll)進來才掛上,測試 import 路由時
+// 不會殘留計時器。sweep 本身 export 出來供測試直接呼叫。
+// ────────────────────────────────────────────────────────────────────
+
+const STALL_SWEEP_MS = 5 * 60_000;
+
+function formatStallMessage(task: AgentTask, now: number): string {
+  const silentMin = Math.max(1, Math.round((now - lastActivityAt(task)) / 60_000));
+  const cmd = task.text.length > 80 ? `${task.text.slice(0, 80)}…` : task.text;
+  const last = task.progressNote ? `最後進度：${task.progressNote}` : "尚未回報任何進度";
+  return (
+    `⚠️ 桌機智能體可能卡住了\n任務：${cmd}\n` +
+    `已 ${silentMin} 分鐘沒有新進度（${last}）。\n` +
+    "若一直沒動靜，系統會在無聲滿 45 分鐘後把任務放回佇列，讓它重新領取執行。"
+  );
+}
+
+export async function sweepStalledTasks(now: number = Date.now()): Promise<number> {
+  let pushed = 0;
+  try {
+    const stalled = await listStalledAgentTasks(now);
+    for (const task of stalled) {
+      if (!claimStallPush(task.id, lastActivityAt(task))) continue;
+      try {
+        if (await pushMessages(task.userId, [textMessage(formatStallMessage(task, now))])) pushed++;
+      } catch (err) {
+        console.warn(JSON.stringify({ scope: "agent-bridge", event: "stall_push_failed", taskId: task.id, err: String(err) }));
+      }
+    }
+  } catch (err) {
+    console.warn(JSON.stringify({ scope: "agent-bridge", event: "stall_sweep_failed", err: String(err) }));
+  }
+  return pushed;
+}
+
+let stallWatchdogStarted = false;
+function ensureStallWatchdog(): void {
+  if (stallWatchdogStarted) return;
+  stallWatchdogStarted = true;
+  const timer = setInterval(() => {
+    void sweepStalledTasks();
+  }, STALL_SWEEP_MS);
+  timer.unref?.();
+}
+
 router.post("/agent-bridge/poll", async (req, res) => {
   if (!requireBridge(req, res)) return;
+  ensureStallWatchdog();
   const rawWait = (req.body as { waitMs?: unknown } | undefined)?.waitMs ?? req.query.waitMs;
   const waitNum = typeof rawWait === "string" ? Number(rawWait) : rawWait;
   const waitMs =
