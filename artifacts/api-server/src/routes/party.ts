@@ -297,6 +297,7 @@ function renderEventPage(
   if (sc?.durationText) facts.push(["時長", sc.durationText]);
   facts.push(["新手", ev.beginnerOk ? "可以，第一次玩也歡迎" : "建議有經驗"]);
   facts.push(["反串", ev.canCrossdress ? "可以" : "不可以"]);
+  if (ev.booked) facts.push(["場次", "已經訂好"]);
   if (ev.roleNote) facts.push(["指定角色", ev.roleNote]);
   if (venue?.address) facts.push(["地址", venue.address, mapsUrl]);
   const factsHtml = facts
@@ -3557,6 +3558,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       <div class="checks">
         <label class="chk"><input type="checkbox" id="fCross">可以反串</label>
         <label class="chk"><input type="checkbox" id="fBeginner">新手可</label>
+        <label class="chk"><input type="checkbox" id="fBooked">場次已經訂好</label>
       </div>
       <label>指定角色（可以不填）</label><input id="fRole" placeholder="例：想玩醫生角">
       <label>每人費用（元，0 = 免費）</label><input id="fFee" type="number" min="0" value="0">
@@ -4229,7 +4231,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     }
     var total = Number($("fCap").value || 0);
     var sum = needSum();
-    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, dateText: dateTbd ? $("fDateText").value.trim() : "", timeText: timeTbd ? $("fTimeText").value.trim() : "", city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: ($("fSubsidyOn").checked && Math.floor(Number($("fSubsidyAmt").value || 0)) > 0) ? String(Math.floor(Number($("fSubsidyAmt").value))) : copySubsidy, groupUrl: $("fGroupUrl").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, memberNote: $("fMemberNote").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : (copyCover || "") };
+    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, dateText: dateTbd ? $("fDateText").value.trim() : "", timeText: timeTbd ? $("fTimeText").value.trim() : "", city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: ($("fSubsidyOn").checked && Math.floor(Number($("fSubsidyAmt").value || 0)) > 0) ? String(Math.floor(Number($("fSubsidyAmt").value))) : copySubsidy, groupUrl: $("fGroupUrl").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, booked: $("fBooked").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, memberNote: $("fMemberNote").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : (copyCover || "") };
     $("createBtn").disabled = true;
     $("createBtn").textContent = "建立中…";
     fetch("/api/party-admin/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
@@ -4365,6 +4367,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     document.querySelectorAll(".stepper").forEach(function (r) { if (r._syncLabel) r._syncLabel(); });
     $("fCross").checked = !!ev.canCrossdress;
     $("fBeginner").checked = !!ev.beginnerOk;
+    var fb = $("fBooked"); if (fb) fb.checked = !!ev.booked;
     $("fRole").value = ev.roleNote || "";
     $("fFee").value = ev.fee || 0;
     if (ev.subsidy && /^\\d+$/.test(String(ev.subsidy).trim())) {
@@ -4572,7 +4575,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         var subTxt = ev.subsidy ? (/^\\d+$/.test(String(ev.subsidy).trim()) ? "↓補貼 " + Number(ev.subsidy) + " 元" : "主揪補貼：" + ev.subsidy) : "";
         function paintMeta() {
           var needTxt = needTextClient(ev.needFemale || 0, ev.needMale || 0, ev.needAny || 0, !!ev.canCrossdress) || ev.needNote || ev.note || "";
-          card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (needTxt ? "・" + needTxt : "") + (subTxt ? "・" + subTxt : "") + (ev.beginnerOk ? "・新手可" : "") + (ev.roleNote ? "・指定角色：" + ev.roleNote : "") + (ev.contactNote ? "・主揪的話：" + ev.contactNote : "") + (ev.memberNote ? "・給成員的話：" + ev.memberNote : "");
+          card.querySelector(".meta").textContent = typeLabel + "・" + whenStr + "・" + place + "・" + (ev.fee > 0 ? "每人 " + ev.fee + " 元" : "免費") + "・" + headcount + "/" + total + " 人" + (needTxt ? "・" + needTxt : "") + (subTxt ? "・" + subTxt : "") + (ev.beginnerOk ? "・新手可" : "") + (ev.booked ? "・場次已訂" : "") + (ev.roleNote ? "・指定角色：" + ev.roleNote : "") + (ev.contactNote ? "・主揪的話：" + ev.contactNote : "") + (ev.memberNote ? "・給成員的話：" + ev.memberNote : "");
         }
         paintMeta();
         // v26：多選分享勾選（跨 loadList 保留、上限 8 團）

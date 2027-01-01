@@ -387,6 +387,9 @@ export interface PartyEvent {
   canCrossdress: boolean;
   /** v4：新手可。 */
   beginnerOk: boolean;
+  /** v63：場次已經訂好（照 que1go 開團表單開關），true 時團頁與
+   * 管理頁顯示「場次已訂」標。 */
+  booked: boolean;
   /** v4：指定角色（選填），例「想玩醫生角」。 */
   roleNote: string;
   /** v2：主揪聯絡備註，例如「加我 LINE：xxx」，可空。v4 開團 UI 的「說明・給成員的話」也存這裡。 */
@@ -746,6 +749,7 @@ async function ensureTables(db: Db): Promise<number> {
           need_any integer NOT NULL DEFAULT 0,
           can_crossdress integer NOT NULL DEFAULT 0,
           beginner_ok integer NOT NULL DEFAULT 0,
+          booked integer NOT NULL DEFAULT 0,
           role_note text NOT NULL DEFAULT ''
         )`,
       );
@@ -780,6 +784,9 @@ async function ensureTables(db: Db): Promise<number> {
       );
       await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS beginner_ok integer NOT NULL DEFAULT 0`,
+      );
+      await runStmt(
+        sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS booked integer NOT NULL DEFAULT 0`,
       );
       await runStmt(
         sql`ALTER TABLE party_events ADD COLUMN IF NOT EXISTS role_note text NOT NULL DEFAULT ''`,
@@ -1899,6 +1906,7 @@ function rowToEvent(r: Record<string, unknown>): PartyEvent {
     needAny: cleanCount(r.need_any),
     canCrossdress: cleanCount(r.can_crossdress) > 0,
     beginnerOk: cleanCount(r.beginner_ok) > 0,
+    booked: cleanCount(r.booked) > 0,
     roleNote: String(r.role_note ?? ""),
     contactNote: String(r.contact_note ?? ""),
     coverUrl: String(r.cover_url ?? ""),
@@ -2141,8 +2149,8 @@ async function dbInsertEvent(ev: PartyEvent): Promise<void> {
   try {
     await ensureTables(mod.db);
     await mod.db.execute(
-      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy, group_url, member_note, date_text, time_text)
-          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote}, ${ev.needMale}, ${ev.needFemale}, ${ev.needAny}, ${ev.canCrossdress ? 1 : 0}, ${ev.beginnerOk ? 1 : 0}, ${ev.roleNote}, ${ev.coverUrl}, ${ev.subsidy}, ${ev.groupUrl}, ${ev.memberNote}, ${ev.dateText}, ${ev.timeText})`,
+      sql`INSERT INTO party_events (id, code, title, starts_at, venue, fee, capacity, note, host_name, status, created_at, type, city, seats_taken, contact_note, need_male, need_female, need_any, can_crossdress, beginner_ok, role_note, cover_url, subsidy, group_url, member_note, date_text, time_text, booked)
+          VALUES (${ev.id}, ${ev.code}, ${ev.title}, ${ev.startsAt}, ${ev.venue}, ${ev.fee}, ${ev.seatsTotal}, ${ev.needNote}, ${ev.hostName}, ${ev.status}, ${ev.createdAt}, ${ev.type}, ${ev.city}, ${ev.seatsTaken}, ${ev.contactNote}, ${ev.needMale}, ${ev.needFemale}, ${ev.needAny}, ${ev.canCrossdress ? 1 : 0}, ${ev.beginnerOk ? 1 : 0}, ${ev.roleNote}, ${ev.coverUrl}, ${ev.subsidy}, ${ev.groupUrl}, ${ev.memberNote}, ${ev.dateText}, ${ev.timeText}, ${ev.booked ? 1 : 0})`,
     );
   } catch (err) {
     partyLog({ msg: "event insert failed, memory only", err: String(err) });
@@ -2339,6 +2347,8 @@ export interface CreateEventInput {
   canCrossdress: boolean;
   /** v4 新手可 */
   beginnerOk: boolean;
+  /** v63 場次已經訂好 */
+  booked: boolean;
   /** v4 指定角色（選填） */
   roleNote: string;
   contactNote: string;
@@ -2533,6 +2543,7 @@ export function validateCreateEvent(
       needAny,
       canCrossdress: parseBool(raw.canCrossdress),
       beginnerOk: parseBool(raw.beginnerOk),
+      booked: parseBool(raw.booked),
       roleNote,
       contactNote,
       startsAt: Math.floor(startsAt),
@@ -2652,6 +2663,7 @@ export async function createEvent(input: CreateEventInput): Promise<PartyEvent> 
     needAny: input.needAny,
     canCrossdress: input.canCrossdress,
     beginnerOk: input.beginnerOk,
+    booked: input.booked,
     roleNote: input.roleNote,
     contactNote: input.contactNote,
     coverUrl: input.coverUrl,
@@ -2713,11 +2725,13 @@ export function subsidyBadgeText(subsidy: string | undefined): string {
   return `主揪補貼：${s}`;
 }
 
-/** v4 徽章字串（顯示面用）：可反串 / 新手可，有哪個列哪個。 */
-export function needBadges(ev: { canCrossdress?: boolean; beginnerOk?: boolean }): string[] {
+/** v4 徽章字串（顯示面用）：可反串 / 新手可，有哪個列哪個。
+ * v63：加「場次已訂」。 */
+export function needBadges(ev: { canCrossdress?: boolean; beginnerOk?: boolean; booked?: boolean }): string[] {
   const out: string[] = [];
   if (ev.canCrossdress) out.push("可反串");
   if (ev.beginnerOk) out.push("新手可");
+  if (ev.booked) out.push("場次已訂");
   return out;
 }
 
