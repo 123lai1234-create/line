@@ -357,8 +357,11 @@ export const UI_CSS3 = `
 .sp2top{display:flex;align-items:center;justify-content:space-between;padding:12px 0 10px}
 .sp2top .bk{font-size:15.5px;font-weight:700;color:var(--ink)}
 .sp2top .shb2{font-size:14.5px;font-weight:800;color:var(--acc);border:1px solid rgba(204,40,96,.45);border-radius:99px;padding:7px 16px;background:#fff;min-height:40px}
-.sp2cov .cv{display:block;width:100%;aspect-ratio:16/10;border-radius:14px;box-shadow:0 0 0 1px rgba(35,29,43,.06)}
-.sp2cov .cv i{font-size:52px}
+/* v62：詳情頁封面改全幅（照 que1go 詳情頁：圖貼齊頁面兩側、
+ * 4:3 較不裁本站的直式海報），取代舊的 16/10 圓角盒。 */
+.sp2cov{margin:2px -20px 0}
+.sp2cov .cv{display:block;width:100%;aspect-ratio:4/3;border-radius:0;box-shadow:none}
+.sp2cov .cv i{font-size:64px}
 .sp2h1{font-size:25px;margin:16px 0 0;line-height:1.35;font-weight:900}
 .ty2{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
 .ty2 a,.ty2 span{background:var(--raise);color:var(--ink);font-size:12.5px;font-weight:800;padding:4px 11px;border-radius:12px}
