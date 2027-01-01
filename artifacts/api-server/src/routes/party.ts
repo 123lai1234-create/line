@@ -4490,7 +4490,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         card.innerHTML = "<div class='ev-head'><label class='pick'><input type='checkbox' class='pick-box' aria-label='選取這團來分享'></label><span class='ev-title'></span><span class='badge" + (ev.status === "closed" ? " closed" : "") + "'>" + (ev.status === "closed" ? "已截止" : "招募中") + "</span></div>" +
           "<p class='meta'></p><p class='names'></p><div class='joinrows'></div>" +
           "<div class='needs-adj'><span>缺女</span><button type='button' data-adj='needFemale:-1' aria-label='缺女減一'>−</button><b class='nv-f'>0</b><button type='button' data-adj='needFemale:1' aria-label='缺女加一'>＋</button><span>缺男</span><button type='button' data-adj='needMale:-1' aria-label='缺男減一'>−</button><b class='nv-m'>0</b><button type='button' data-adj='needMale:1' aria-label='缺男加一'>＋</button><span>不限</span><button type='button' data-adj='needAny:-1' aria-label='不限減一'>−</button><b class='nv-a'>0</b><button type='button' data-adj='needAny:1' aria-label='不限加一'>＋</button></div>" +
-          "<div class='actions'><a target='_blank'>公開頁</a><button class='sub act-status'></button><button class='sub act-copy'>複製開團</button><button class='danger act-del'>刪除</button></div>" +
+          "<div class='actions'><a target='_blank'>公開頁</a><button class='act-share' style='background:#06C755;color:#fff;border-color:#06C755'>分享到群組</button><button class='sub act-status'></button><button class='sub act-copy'>複製開團</button><button class='danger act-del'>刪除</button></div>" +
           "<details class='ev-more'><summary>更多操作（改時間／取消整團）</summary><div class='actions'><input type='datetime-local' step='900' class='act-time' style='flex:1;min-height:44px'><button class='sub act-reschedule'>改時間（通知報名者）</button><button class='danger act-cancel'>取消整團（通知報名者）</button></div></details>" +
           "<div class='actions'><input type='url' class='act-group' style='flex:1;min-height:44px' placeholder='LINE 群組邀請連結（https://line.me/ti/g/…）'><button class='sub act-group-save'>存群組連結</button></div>" +
           "<div class='actions'><button class='sub act-testjoin'>🧪 送測試申請（練審核）</button></div>";
@@ -4583,6 +4583,29 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         });
         var link = card.querySelector("a"); link.href = "/g/" + ev.code; link.textContent = "打開公開頁 /g/" + ev.code;
         card.querySelector(".act-copy").addEventListener("click", function () { prefillFromEvent(ev); });
+        // v59：每團卡片直接有「分享到群組」鈕（站主 2027-01-01
+        // 22:11 回報找不到——原本只有勾選多團後才出現的分享列
+        // 有這顆鈕，沒勾選就看不到）。在 LINE 內開管理頁：按了
+        // 才 ensureAdminLiff 並送這團的票根卡；不在 LINE 內或
+        // 失敗：退回複製這團的分享文字（用 alert 顯示結果，不
+        // 寫進隱藏中的分享列）。
+        card.querySelector(".act-share").addEventListener("click", function () {
+          var text = shareLineFor(ev);
+          function shareOneFallback() {
+            if (navigator.clipboard) {
+              navigator.clipboard.writeText(text).then(function () {
+                alert("已複製這團的分享文字，請貼到 LINE 群組。（在 LINE 裡開管理頁，按這顆鈕可以直接選群組。）");
+              }).catch(function () { alert("複製失敗，請再試一次。"); });
+            } else alert(text);
+          }
+          ensureAdminLiff().then(function (ok) {
+            if (!ok) { shareOneFallback(); return; }
+            var msgs = ev.ticketFlex ? [ev.ticketFlex] : [{ type: "text", text: text }];
+            liff.shareTargetPicker(msgs).then(function () {
+              alert("已分享出去了。");
+            }).catch(function () { shareOneFallback(); });
+          });
+        });
         var btn = card.querySelector(".act-status");
         btn.textContent = ev.status === "closed" ? "重新開放" : "截止報名";
         btn.addEventListener("click", function () {
