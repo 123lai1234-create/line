@@ -1,8 +1,8 @@
 // 揪團 v52（2027-01-01）的測試：
 //   node --test test/party33.test.mjs
 // 覆蓋：
-//  1. 密室類型改站主定版四分類（沉浸式劇場／密室逃脫／實境遊戲／角色扮演），
-//     舊標籤（實境解謎／沉浸劇場／活動）不再出現於目錄 escapeType。
+//  1. 密室類型標籤（v52 定名沉浸式劇場；v54 改照逃脫吧分類：實境解謎
+//     獨立成類、密室逃脫與實境解謎分開，標籤集合見該測試）。
 //  2. 分享修復：/g 頁用 isApiAvailable 判斷 picker、管理頁接 LIFF
 //     （SDK + adminLiffReady），管理頁 LINE 群組鈕走 shareTargetPicker。
 //  3. 管理頁文字精簡：🧪 測試說明段移除、評論/留言說明縮短。
@@ -135,11 +135,13 @@ after(async () => {
   await fs.rm(bundleDir, { recursive: true, force: true });
 });
 
-test("v52：密室類型只剩站主四分類", () => {
-  const allowed = new Set(["密室逃脫", "沉浸式劇場", "實境遊戲", "角色扮演"]);
+test("v52/v54：密室類型照逃脫吧分類——密室逃脫與實境解謎分開", () => {
+  const allowed = new Set(["密室逃脫", "實境解謎", "沉浸式劇場", "角色扮演", "活動"]);
   assert.ok(escapeTypes.size > 0, "目錄應有 escapeType");
   for (const t of escapeTypes) assert.ok(allowed.has(t), `不應出現的類型標籤：${t}`);
-  assert.ok(!escapeTypes.has("實境解謎") && !escapeTypes.has("沉浸劇場") && !escapeTypes.has("活動"));
+  // v54：實境解謎獨立成類（不再併入實境遊戲）、沉浸劇場維持站主定名。
+  assert.ok(escapeTypes.has("實境解謎"));
+  assert.ok(!escapeTypes.has("實境遊戲") && !escapeTypes.has("沉浸劇場"));
   assert.equal(typeByName.get("484懸案"), "密室逃脫");
   assert.equal(typeByName.get("獄門神社"), "沉浸式劇場");
 });

@@ -105,10 +105,10 @@ after(async () => {
 const byName = (name) => escapeAll.find((s) => s.name === name);
 
 test("v48：已知樣本的類型正確掛上（theater/scenario/site_specific）", () => {
-  // v52 起標籤改站主定版四分類：沉浸劇場→沉浸式劇場、實境解謎→實境遊戲。
+  // v52 定名沉浸式劇場；v54 改照逃脫吧分類：實境解謎獨立成類。
   assert.equal(byName("INSANE")?.escapeType, "沉浸式劇場");
   assert.equal(byName("總督諜影")?.escapeType, "角色扮演");
-  assert.equal(byName("眷村小孩的試膽大會")?.escapeType, "實境遊戲");
+  assert.equal(byName("眷村小孩的試膽大會")?.escapeType, "實境解謎");
 });
 
 test("v48：類型有併入 genres（類型篩選吃得到）", () => {
@@ -120,11 +120,12 @@ test("v48：類型有併入 genres（類型篩選吃得到）", () => {
   }
 });
 
-test("v48：有類型的密室主題佔多數，且類型值只出自站主四分類（v52 改名）", () => {
+test("v48：有類型的密室主題佔多數，且類型值只出自逃脫吧分類（v54）", () => {
   const typed = escapeAll.filter((s) => s.escapeType);
   assert.ok(typed.length > 150, `有類型的應超過 150 筆，實際 ${typed.length}`);
-  const allowed = new Set(["密室逃脫", "實境遊戲", "角色扮演", "沉浸式劇場"]);
-  assert.ok(typed.every((s) => allowed.has(s.escapeType)), "類型值應只出自四分類");
+  const allowed = new Set(["密室逃脫", "實境解謎", "角色扮演", "沉浸式劇場", "活動"]);
+  assert.ok(typed.every((s) => allowed.has(s.escapeType)), "類型值應只出自逃脫吧分類");
   const kinds = new Set(typed.map((s) => s.escapeType));
-  assert.ok(kinds.has("沉浸式劇場") && kinds.has("角色扮演"), "四分類中的沉浸式劇場/角色扮演應存在（meta 備援只有兩類，不夠）");
+  assert.ok(kinds.has("沉浸式劇場") && kinds.has("角色扮演"), "沉浸式劇場/角色扮演應存在（meta 備援只有兩類，不夠）");
+  assert.ok(kinds.has("實境解謎") && !kinds.has("實境遊戲"), "實境解謎應獨立成類、實境遊戲不再出現");
 });
