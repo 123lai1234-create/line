@@ -620,6 +620,16 @@ export interface PartyScriptReport {
   createdAt: number;
 }
 
+/** v64：許願（照 que1go 篩選無團時的「許個願」）——訪客留下想玩
+ * 的主題，只在 party-admin 看得到，供站主日後開團參考。 */
+export interface PartyWish {
+  id: string;
+  themeName: string;
+  lineUserId: string;
+  displayName: string;
+  createdAt: number;
+}
+
 interface PartyStore {
   events: Map<string, PartyEvent>; // by id
   byCode: Map<string, string>; // code -> event id
@@ -630,6 +640,7 @@ interface PartyStore {
   marks: Map<string, PartyScriptMark[]>; // v21 script id -> 標記
   scriptComments: Map<string, PartyScriptComment[]>; // v21 script id -> 評論
   scriptReports: PartyScriptReport[]; // v21 資料回報（照時間）
+  wishes: PartyWish[]; // v64 許願（照時間）
   eventComments: Map<string, PartyEventComment[]>; // v26 event id -> 團頁留言
 }
 
@@ -643,6 +654,7 @@ const memory: PartyStore = {
   marks: new Map(),
   scriptComments: new Map(),
   scriptReports: [],
+  wishes: [],
   eventComments: new Map(),
 };
 
@@ -999,6 +1011,15 @@ async function ensureTables(db: Db): Promise<number> {
           created_at bigint NOT NULL
         )`,
       );
+      await runStmt(
+        sql`CREATE TABLE IF NOT EXISTS party_wishes (
+          id text PRIMARY KEY,
+          theme_name text NOT NULL,
+          line_user_id text NOT NULL DEFAULT '',
+          display_name text NOT NULL DEFAULT '',
+          created_at bigint NOT NULL
+        )`,
+      );
       return runDdlBatch(db, stmts);
     })().catch((err: unknown) => {
       // 保底：逐句容錯之外若還有未預期錯誤，記真因但不 throw——
@@ -1325,6 +1346,7 @@ type SyncTableKey =
   | "marks"
   | "scriptComments"
   | "scriptReports"
+  | "wishes"
   | "eventComments";
 
 const syncStatus: PartySyncStatus = {
@@ -1576,6 +1598,21 @@ const tableLoaders: { key: SyncTableKey; load: TableLoader }[] = [
         next.push(rowToScriptReport(r));
       }
       memory.scriptReports = next;
+      return next.length;
+    },
+  },
+  {
+    key: "wishes",
+    load: async (db) => {
+      const res = await db.execute(
+        sql`SELECT id, theme_name, line_user_id, display_name, created_at
+            FROM party_wishes ORDER BY created_at ASC`,
+      );
+      const next: PartyWish[] = [];
+      for (const r of res.rows as Record<string, unknown>[]) {
+        next.push(rowToWish(r));
+      }
+      memory.wishes = next;
       return next.length;
     },
   },
@@ -2036,6 +2073,16 @@ function rowToScriptReport(r: Record<string, unknown>): PartyScriptReport {
   };
 }
 
+function rowToWish(r: Record<string, unknown>): PartyWish {
+  return {
+    id: String(r.id),
+    themeName: String(r.theme_name),
+    lineUserId: String(r.line_user_id ?? ""),
+    displayName: String(r.display_name ?? ""),
+    createdAt: Number(r.created_at),
+  };
+}
+
 async function dbUpsertScriptMark(mk: PartyScriptMark): Promise<void> {
   const mod = await loadDbModule();
   if (!mod) return;
@@ -2126,6 +2173,20 @@ async function dbInsertScriptReport(rp: PartyScriptReport): Promise<void> {
     );
   } catch (err) {
     partyLog({ msg: "script report insert failed, memory only", err: String(err) });
+  }
+}
+
+async function dbInsertWish(w: PartyWish): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`INSERT INTO party_wishes (id, theme_name, line_user_id, display_name, created_at)
+          VALUES (${w.id}, ${w.themeName}, ${w.lineUserId}, ${w.displayName}, ${w.createdAt})`,
+    );
+  } catch (err) {
+    partyLog({ msg: "wish insert failed, memory only", err: String(err) });
   }
 }
 
@@ -4021,6 +4082,31 @@ export async function listScriptReports(): Promise<ScriptReportWithScript[]> {
       return { ...rp, scriptName: sc?.name ?? "（已刪除）", scriptKind: sc?.kind ?? ("larp" as PartyEventType) };
     })
     .sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** v64：新增許願（主題名 1–60 字；身分可空，訪客也能許）。 */
+export async function addWish(input: {
+  themeName: string;
+  lineUserId?: string;
+  displayName?: string;
+}): Promise<PartyWish> {
+  await syncFromDb();
+  const w: PartyWish = {
+    id: randomUUID(),
+    themeName: input.themeName.trim().slice(0, 60),
+    lineUserId: input.lineUserId ?? "",
+    displayName: (input.displayName ?? "").slice(0, 40),
+    createdAt: Date.now(),
+  };
+  memory.wishes.push(w);
+  await dbInsertWish(w);
+  return w;
+}
+
+/** v64：管理頁用：全部許願（新到舊）。 */
+export async function listWishes(): Promise<PartyWish[]> {
+  ensureSyncedForRead();
+  return [...memory.wishes].sort((a, b) => b.createdAt - a.createdAt);
 }
 
 // ── 日期格式（Asia/Taipei）與 OG 文案 ───────────────────────────

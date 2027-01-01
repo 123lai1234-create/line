@@ -20,6 +20,7 @@ import {
   listScripts,
   listRecentScriptComments,
   listScriptReports,
+  listWishes,
   listScriptsCatalog,
   listVenuesCatalog,
   pastEventDateError,
@@ -408,6 +409,12 @@ router.delete("/party-admin/events/:id", requireAuth, async (req, res) => {
 router.get("/party-admin/script-reports", requireAuth, async (_req, res) => {
   const reports = await listScriptReports();
   res.json({ reports });
+});
+
+// v64：許願清單（訪客在 /party 許的願，新到舊）。
+router.get("/party-admin/wishes", requireAuth, async (_req, res) => {
+  const wishes = await listWishes();
+  res.json({ wishes });
 });
 
 // v21：劇本評論管理——最近 100 筆（附劇本名），可刪除。

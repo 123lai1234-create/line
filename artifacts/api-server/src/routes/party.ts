@@ -5,6 +5,7 @@ import {
   addQuestion,
   addScriptComment,
   addScriptReport,
+  addWish,
   addEventComment,
   declineJoin,
   formatEventWhen,
@@ -402,6 +403,7 @@ function renderEventPage(
     </div>
     <div class="row5">
       <button id="shLine" type="button">LINE群組</button>
+      <button id="shComm" type="button">LINE社群</button>
       <button id="shOther" type="button">其他地方</button>
       <button id="shCopy" type="button">複製文字</button>
       <button id="shImg" type="button">存圖片</button>
@@ -561,10 +563,28 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
       else openLineShare();
     } catch (e) { fallback(); }
   });
+  var shComm = document.getElementById("shComm");
+  if (shComm) shComm.addEventListener("click", function () {
+    // v65：LINE 社群——開 LINE 官方分享（line.me/R/msg/text），
+    // 在 LINE 的分享畫面選社群送出（社群不吃 Flex 票卡，走文字版）。
+    var shareUrl = "https://line.me/R/msg/text/?" + encodeURIComponent(shareText + "\\n" + TK.url);
+    toast("開啟 LINE 分享，選社群送出…");
+    try {
+      var w = window.open(shareUrl, "_blank");
+      if (!w) location.href = shareUrl;
+    } catch (e) {
+      try { location.href = shareUrl; } catch (e2) { copyText(TK.url, "已複製連結，去貼到社群吧"); }
+    }
+  });
   var shOther = document.getElementById("shOther");
   if (shOther) shOther.addEventListener("click", function () {
-    // v26：其他地方——複製網址＋toast（照錄影，不再走系統分享面板）
-    copyText(TK.url, "連結已複製，去貼到其他地方吧");
+    // v65：其他地方——優先系統分享面板（navigator.share），
+    // 不支援才退回複製網址（v26 行為）。
+    if (navigator.share) {
+      navigator.share({ title: TK.title, text: shareText, url: TK.url }).catch(function () {});
+    } else {
+      copyText(TK.url, "連結已複製，去貼到其他地方吧");
+    }
   });
   var shCopy = document.getElementById("shCopy");
   if (shCopy) shCopy.addEventListener("click", function () {
@@ -1903,6 +1923,21 @@ router.post("/s/:id/reports", async (req, res) => {
   res.json({ ok: true, report: rp });
 });
 
+// v64：許願（/party 篩選無團時的「許個願」，照 que1go）——訪客留下
+// 想玩的主題，站主在管理頁看清單決定開什麼團。免登入可送，身分
+// 欄位可空（有 LIFF 身分時前端會帶 displayName）。
+router.post("/party/wishes", async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const themeName = typeof body.themeName === "string" ? body.themeName.trim() : "";
+  if (!themeName || themeName.length > 60) {
+    res.status(400).json({ error: "請填想玩的主題（60 字內）" });
+    return;
+  }
+  const displayName = typeof body.displayName === "string" ? body.displayName.trim().slice(0, 40) : "";
+  const w = await addWish({ themeName, displayName });
+  res.json({ ok: true, wish: w });
+});
+
 // ── v26：分享票券圖（1080×405 靜態 PNG；/g 分享彈窗「存圖片」下載
 // 與 LIFF shareTargetPicker 圖片訊息共用；公開欄位、免登入） ──────
 router.get("/ticket/:code.png", async (req, res) => {
@@ -2188,6 +2223,7 @@ router.get("/party", async (req, res) => {
   <div class="emp" id="emp" ${cards.length ? "hidden" : ""}>${cards.length ? "" : `<p class="big">目前沒有招募中的團</p><p>還沒有人開團，成為第一個主揪吧！</p><div class="row"><a class="bt pink" href="/party/host">主揪開團</a></div>`}</div>
   ${picks.length ? `<div class="sh"><h2>翻翻劇本</h2><a href="/scripts">看全部 ${larpScripts.length} 本 ›</a></div><ul class="sg">${picks.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed, rating: sc.rating?.score })).join("")}</ul>` : ""}
   ${escapePicks.length ? `<div class="sh"><h2>熱門密室</h2><a href="/scripts?k=escape">看全部 ${escapeScripts.length} 款 ›</a></div><ul class="sg">${escapePicks.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: openByTitle.get(sc.name) ?? 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed, rating: sc.rating?.score })).join("")}</ul>` : ""}
+  ${(() => { const wt = escapeScripts.filter((s) => s.coverUrl && s.rating && !(openByTitle.get(s.name) ?? 0)).sort((a, b) => (b.rating?.score ?? 0) - (a.rating?.score ?? 0)).slice(0, 6); return wt.length ? `<div class="sh"><h2>想找人一起玩的主題</h2><a href="/scripts?k=escape">看全部 ›</a></div><ul class="sg">${wt.map((sc) => scriptCardHtml({ id: sc.id, name: sc.name, cover: sc.coverUrl, meta: scriptMeta(sc), open: 0, kind: sc.kind, played: !!sc.played, spotPlayed: !!sc.spotPlayed, rating: sc.rating?.score })).join("")}</ul>` : ""; })()}
   ${linkSeg("各縣市揪團", groupCities.map((c) => [`/groups/${encodeURIComponent(c)}`, `${c}揪團`] as [string, string]))}
   ${linkSeg("劇本類型", genres.map((g) => [`/scripts/${encodeURIComponent(g)}`, `${g}劇本殺`] as [string, string]))}
   ${linkSeg("各縣市店家", storeCities.map((c) => [`/stores/${encodeURIComponent(c)}`, `${c}店家`] as [string, string]))}
@@ -3603,6 +3639,11 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     </div>
     <h2>以前的團</h2>
     <div id="archiveList"><p class="meta">還沒有取消的團。</p></div>
+    <h2>許願清單</h2>
+    <div class="card">
+      <p class="meta">訪客在揪團頁「許個願」留下的想玩主題（新到舊），開團時可參考。</p>
+      <div id="wishList"><p class="meta">載入中…</p></div>
+    </div>
     <h2>資料回報（劇本頁）</h2>
     <div class="card">
       <p class="meta">訪客在劇本／密室頁尾「資料有錯，回報」送出的內容（新到舊）。</p>
@@ -3647,7 +3688,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   });
   fetch("/api/auth/me").then(function (r) { return r.json(); }).then(function (me) {
     if (me && me.authenticated) {
-      show("mainBox"); loadList(); loadReports(); loadComments(); loadEventComments(); initCreate();
+      show("mainBox"); loadList(); loadReports(); loadWishes(); loadComments(); loadEventComments(); initCreate();
       // v26：/g 頁「複製成新的一團」帶 ?copy=<eventId> 進來 → 自動帶入
       var copyId = "";
       try { copyId = new URLSearchParams(location.search).get("copy") || ""; } catch (e) {}
@@ -4393,6 +4434,20 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   function fmtTs(ts) {
     var d = new Date(ts);
     return d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+  function loadWishes() {
+    fetch("/api/party-admin/wishes").then(function (r) { return r.json(); }).then(function (data) {
+      var box = $("wishList"); if (!box) return; box.innerHTML = "";
+      var rows = data.wishes || [];
+      if (!rows.length) { box.innerHTML = "<p class='meta'>目前沒有許願。</p>"; return; }
+      rows.forEach(function (w) {
+        var row = document.createElement("div"); row.className = "venue-mrow";
+        var span = document.createElement("span");
+        span.textContent = "《" + w.themeName + "》" + (w.displayName ? "（" + w.displayName + "）" : "") + "（" + fmtTs(w.createdAt) + "）";
+        row.appendChild(span);
+        box.appendChild(row);
+      });
+    }).catch(function () { var b = $("wishList"); if (b) b.innerHTML = "<p class='meta'>載入失敗。</p>"; });
   }
   function loadReports() {
     fetch("/api/party-admin/script-reports").then(function (r) { return r.json(); }).then(function (data) {

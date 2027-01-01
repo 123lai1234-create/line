@@ -557,10 +557,11 @@ export const UI_CSS3 = `
 .tkt .tk-sub{display:inline-block;background:#f5b942;color:#231d2b;font-size:12.5px;font-weight:900;padding:2px 9px;border-radius:99px;margin-top:6px}
 .tkt .tk-st{flex:none;width:42px;background:var(--acc);color:#fff;display:flex;align-items:center;justify-content:center}
 .tkt .tk-st span{writing-mode:vertical-rl;font-weight:900;font-size:15.5px;letter-spacing:.28em}
-.shmb .row5{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.shmb .row5{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .shmb .row5 button{border:1px solid var(--line);border-radius:12px;padding:10px 1px;font-weight:700;font-size:13px;text-align:center;background:#fff}
 .shmb .row5 button:disabled{opacity:.55}
 .shmb .row5 #shLine{background:#06C755;border-color:#06C755;color:#fff}
+.shmb .row5 #shComm{background:#06C755;border-color:#06C755;color:#fff}
 .who .st.wl{background:#ece7f5;color:#5b4a8a}
 `;
 export const UI_CSS_ALL = UI_CSS + UI_CSS2 + UI_CSS3;
@@ -847,8 +848,19 @@ function apply(){
     emp.hidden=false;
     emp.innerHTML = (EV.length && hasFilter())
       ? '<p class="big">這個條件現在沒有團</p><p>換個條件看看，或自己開一團。</p><div class="row"><button class="bt line" id="empClear">清除條件</button><a class="bt pink" href="/party/host">我要開團</a></div>'
+        + '<div style="margin-top:26px;border-top:1px dashed var(--line,#e5e0ea);padding-top:20px"><p class="big">想玩的沒開？許個願</p><p>留下想玩的主題，主揪看到就會考慮開團。</p><div class="row"><input id="wishName" type="text" maxlength="60" placeholder="想玩的主題名" style="flex:1;min-width:180px;min-height:44px;padding:8px 12px;border:1px solid var(--line,#ddd);border-radius:10px;font-size:15px"><button class="bt pink" id="wishBtn" type="button">許願</button></div><p id="wishMsg" style="margin-top:8px"></p></div>'
       : '<p class="big">目前沒有招募中的團</p><p>還沒有人開團，成為第一個主揪吧！</p><div class="row"><a class="bt pink" href="/party/host">主揪開團</a></div>';
     var c=$("empClear"); if(c) c.addEventListener("click", function(){ F={place:DC? "c:"+DC : "",date:"",d1:"",d2:"",scripts:[],type:"",sex:"",sub:false}; syncPills(); apply(); });
+    var wb=$("wishBtn"); if(wb) wb.addEventListener("click", function(){
+      var name=($("wishName").value||"").trim(); var msg=$("wishMsg");
+      if(!name){ msg.textContent="先填想玩的主題名。"; return; }
+      wb.disabled=true; msg.textContent="送出中…";
+      fetch("/party/wishes", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ themeName: name }) })
+        .then(function(r){ return r.json(); })
+        .then(function(d){ if(d && d.ok){ msg.textContent="許願成功！主揪會看到你的願望。"; $("wishName").value=""; } else { msg.textContent=(d && d.error) || "送出失敗，請再試一次。"; } })
+        .catch(function(){ msg.textContent="送出失敗：網路不穩。"; })
+        .then(function(){ wb.disabled=false; });
+    });
   }
   syncPills();
 }
