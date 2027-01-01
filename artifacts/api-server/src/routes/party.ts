@@ -4385,17 +4385,27 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     if (msg !== undefined && $("shareBarMsg")) $("shareBarMsg").textContent = msg || "";
   }
   // v52：管理頁 LIFF 只 init 不 login——在 LINE App 內開管理頁時讓
-  // shareTargetPicker 可用；一般瀏覽器 init 不會跳轉，失敗就退回
-  // 複製文字（adminLiffReady=false）。
-  var adminLiffReady = new Promise(function (resolve) {
-    try {
-      var aid = (window.__PARTY_ADMIN__ || {}).liffId;
-      if (!window.liff || !aid) { resolve(false); return; }
-      liff.init({ liffId: aid }).then(function () {
-        resolve(!!(liff.isInClient() && liff.isApiAvailable && liff.isApiAvailable("shareTargetPicker")));
-      }).catch(function () { resolve(false); });
-    } catch (e) { resolve(false); }
-  });
+  // shareTargetPicker 可用；失敗就退回複製文字。
+  // v58：改懶啟動（站主 2027-01-01 20:01 錄影實證：v52 一進頁
+  // 就 init，在 LINE 內開管理頁、網址列仍在 access.line.me 與
+  // 本站之間閃，與 /g v56 同病）。改成點了 LINE 分享鈕才 init，
+  // 沒點永遠不啟動；adminLiffReady 保持 null 到第一次呼叫
+  // ensureAdminLiff() 才建立。
+  var adminLiffReady = null;
+  function ensureAdminLiff() {
+    if (!adminLiffReady) {
+      adminLiffReady = new Promise(function (resolve) {
+        try {
+          var aid = (window.__PARTY_ADMIN__ || {}).liffId;
+          if (!window.liff || !aid) { resolve(false); return; }
+          liff.init({ liffId: aid }).then(function () {
+            resolve(!!(liff.isInClient() && liff.isApiAvailable && liff.isApiAvailable("shareTargetPicker")));
+          }).catch(function () { resolve(false); });
+        } catch (e) { resolve(false); }
+      });
+    }
+    return adminLiffReady;
+  }
   function shareLineFor(ev) {
     var when = new Date(ev.startsAt);
     var wd = "日一二三四五六"[when.getDay()];
@@ -4428,7 +4438,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       // v55：照缺一角——多選分享送的是票根卡（每團一張 Flex，
       // 後端附在 events 的 ticketFlex），純文字只當退路。
       var flexes = evs.map(function (e) { return e.ticketFlex; }).filter(Boolean);
-      adminLiffReady.then(function (ok) {
+      ensureAdminLiff().then(function (ok) {
         if (ok && flexes.length) {
           liff.shareTargetPicker(flexes).then(function () {
             showShareBar("已分享出去了。");
