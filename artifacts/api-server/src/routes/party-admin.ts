@@ -17,6 +17,7 @@ import {
   getEventById,
   listEvents,
   listRecentEventComments,
+  listScripts,
   listRecentScriptComments,
   listScriptReports,
   listScriptsCatalog,
@@ -40,7 +41,9 @@ import {
   notifyJoinDeclined,
   notifyOwnerOfApplication,
   notifyWaitlistSpotAvailable,
+  partyReviewUrl,
 } from "../lib/services/party-bot";
+import { buildTicketFlexMessage, ticketFlexDataFromEvent } from "../lib/services/party-ticket-flex";
 import { parsePartyPaste } from "../lib/services/party-paste";
 
 // ════════════════════════════════════════════════════════════════════════
@@ -140,9 +143,30 @@ router.delete("/party-admin/scripts/:id", requireAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
-router.get("/party-admin/events", requireAuth, async (_req, res) => {
+router.get("/party-admin/events", requireAuth, async (req, res) => {
   const events = await listEvents();
-  res.json({ events });
+  // v55：每團附票根 Flex——管理頁多選分享（照缺一角）改送票根卡
+  // 本體，不再只送純文字；組法與 /g 頁分享同一支（party-ticket-flex），
+  // 連結優先 LIFF 深連結（partyReviewUrl），組不起來就省略欄位、
+  // 前端自動退回文字分享。已取消的團不附（不會被選來分享）。
+  const scripts = await listScripts().catch(() => []);
+  const scriptByName = new Map(scripts.map((s) => [s.name, s]));
+  const origin = `${req.protocol}://${req.get("host")}`;
+  const withFlex = events.map((ev) => {
+    if (ev.status === "cancelled") return ev;
+    try {
+      const url = (process.env.PARTY_LIFF_ID || "").trim()
+        ? partyReviewUrl(ev.code)
+        : `${origin}/g/${ev.code}`;
+      const ticketFlex = buildTicketFlexMessage(
+        ticketFlexDataFromEvent(ev, { url, script: scriptByName.get(ev.title) ?? null }),
+      );
+      return { ...ev, ticketFlex };
+    } catch {
+      return ev;
+    }
+  });
+  res.json({ events: withFlex });
 });
 
 router.post("/party-admin/events", requireAuth, async (req, res) => {

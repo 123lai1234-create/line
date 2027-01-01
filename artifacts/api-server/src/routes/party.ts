@@ -311,8 +311,11 @@ function renderEventPage(
     ? `<div class="gsec"><h2>其他缺人的團</h2><ul class="ogrid">${opts.others.map((o) => eventCardHtml(toCard(o, opts.scriptByName, opts.venuesByName))).join("")}</ul></div>`
     : "";
 
+  // v55：照缺一角——主揪在團頁的大按鈕恆為「分享到群組」（額滿與
+  // 未額滿都一樣）；管理入口在本頁 ownerCard 的管理頁連結。
+  // 已截止/已取消的團維持「管理這團」。
   const barLabel = opts.isAdmin
-    ? full && !closed
+    ? !closed && !cancelled
       ? "分享到群組"
       : "管理這團"
     : joinable
@@ -320,7 +323,7 @@ function renderEventPage(
       : waitlistMode
         ? "我要候補"
         : escapeHtml(statusLabel(ev));
-  const barMode = opts.isAdmin ? (full && !closed ? "share" : "admin") : joinable || waitlistMode ? "apply" : "none";
+  const barMode = opts.isAdmin ? (!closed && !cancelled ? "share" : "admin") : joinable || waitlistMode ? "apply" : "none";
 
   const body = `<article class="gp" data-t="${escapeHtml(main)}">
   <div class="gc1">
@@ -1229,15 +1232,10 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
           if (s.isOwner) {
             var ab = document.getElementById("applyBox"); if (ab) ab.style.display = "none";
             var ask = document.querySelector(".askbox"); if (ask) ask.style.display = "none";
-            if (cfg.full) barToShare();
-            else if (barBtn) {
-              barBtn.textContent = "報名的人";
-              barBtn.disabled = false;
-              barBtn.onclick = function () {
-                var oc = document.getElementById("ownerCard");
-                if (oc) oc.scrollIntoView({ behavior: "smooth", block: "start" });
-              };
-            }
+            // v55：照缺一角——主揪的大按鈕恆為「分享到群組」
+            // （未額滿也一樣，不再是「報名的人」捲動鈕）；名單在
+            // 同頁 ownerCard、內含管理頁連結。
+            barToShare();
             loadOwnerLiff();
           } else if (s.myStatus === "accepted" || s.joined) {
             setJoined(s.groupUrl, s.memberNote);
@@ -4393,10 +4391,23 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       // v52：在 LINE App 內開管理頁時直接叫 shareTargetPicker 跳選
       // 群組畫面（站主 2027-01-01 回報原本只複製文字、選不到群組）；
       // 不在 LINE 內才退回複製文字。
+      // v55：照缺一角——多選分享送的是票根卡（每團一張 Flex，
+      // 後端附在 events 的 ticketFlex），純文字只當退路。
+      var flexes = evs.map(function (e) { return e.ticketFlex; }).filter(Boolean);
       adminLiffReady.then(function (ok) {
-        if (ok) {
+        if (ok && flexes.length) {
+          liff.shareTargetPicker(flexes).then(function () {
+            showShareBar("已分享出去了。");
+          }).catch(function () {
+            liff.shareTargetPicker([{ type: "text", text: text }]).then(function () {
+              showShareBar("已分享出去了。");
+            }).catch(function () {
+              copyTextShared(text, "已複製文字——請貼到 LINE 群組。");
+            });
+          });
+        } else if (ok) {
           liff.shareTargetPicker([{ type: "text", text: text }]).then(function () {
-            showShareBar("已送出分享。");
+            showShareBar("已分享出去了。");
           }).catch(function () {
             copyTextShared(text, "已複製文字——請貼到 LINE 群組。");
           });
