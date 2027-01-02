@@ -18,7 +18,7 @@ export interface PartyScriptSeed {
   name: string;
   players: number;
   genres: string;
-  kind: PartyEventType;
+  kind: "larp" | "escape";
   city: string;
   studio: string;
   source?: string;
@@ -75,12 +75,15 @@ export function inferVenueOrgType(name: string): "store" | "private" {
  * 取消後移到「以前的團」標已取消），與 closed（截止報名、團還在收尾）分開。 */
 export type PartyEventStatus = "open" | "closed" | "cancelled";
 
-/** v2 分類：larp = 劇本殺、escape = 密室逃脫（仿 que1go 兩大分類）。 */
-export type PartyEventType = "larp" | "escape";
+/** v2 分類：larp = 劇本殺、escape = 密室逃脫（仿 que1go 兩大分類）。
+ * v66：新增 other = 其他局（站主 2027-01-01 晚要求：揪團不只劇本/密室，
+ * 他想自己開各種局）——不綁店家/劇本目錄，標題與地點自由填。 */
+export type PartyEventType = "larp" | "escape" | "other";
 
 export const PARTY_TYPE_LABELS: Record<PartyEventType, string> = {
   larp: "劇本殺",
   escape: "密室逃脫",
+  other: "其他局",
 };
 
 /** 開團表單給的常用城市（city 本身是自由文字，這只是建議清單）。 */
@@ -112,7 +115,7 @@ export const PARTY_VENUES: { name: string; city: string }[] = [
 ];
 
 /** v5：場地適用類型（both = 劇本殺/密室都接）。 */
-export type PartyVenueKind = PartyEventType | "both";
+export type PartyVenueKind = "larp" | "escape" | "both";
 
 export interface PartyVenue {
   id: string;
@@ -141,8 +144,9 @@ export interface PartyScript {
   players: number;
   /** 類型字串，例「推理」「情感・歡樂・現代」 */
   genres: string;
-  /** v5：分類（larp 劇本／escape 密室主題），舊資料一律 larp */
-  kind: PartyEventType;
+  /** v5：分類（larp 劇本／escape 密室主題），舊資料一律 larp。
+   * v66：目錄只有這兩類（其他局不進目錄），不用 PartyEventType。 */
+  kind: "larp" | "escape";
   /** v5：城市，"" = 不限地區（任何地區都列出） */
   city: string;
   /** v5：店家/工作室名，"" = 未指定；選到帶 studio 的劇本會自動帶入地點 */
@@ -609,6 +613,17 @@ export interface PartyEventComment {
   createdAt: number;
 }
 
+/** v66：團後評分（通知頁「待處理」的「玩得怎麼樣？評分」待辦卡用）——
+ * 被接受的成員在團結束後給 1–5 星，一人一團一筆（重評覆蓋）。 */
+export interface PartyEventRating {
+  id: string;
+  eventId: string;
+  lineUserId: string;
+  displayName: string;
+  stars: number;
+  createdAt: number;
+}
+
 /** v21：資料回報（對照範本頁尾「資料有錯，回報」）——存 DB＋push 站主，
  * 只在 party-admin 看得到，不進公開頁面。 */
 export interface PartyScriptReport {
@@ -642,6 +657,7 @@ interface PartyStore {
   scriptReports: PartyScriptReport[]; // v21 資料回報（照時間）
   wishes: PartyWish[]; // v64 許願（照時間）
   eventComments: Map<string, PartyEventComment[]>; // v26 event id -> 團頁留言
+  eventRatings: Map<string, PartyEventRating[]>; // v66 event id -> 團後評分
 }
 
 const memory: PartyStore = {
@@ -656,6 +672,7 @@ const memory: PartyStore = {
   scriptReports: [],
   wishes: [],
   eventComments: new Map(),
+  eventRatings: new Map(),
 };
 
 type DbModule = typeof import("@workspace/db");
@@ -998,6 +1015,16 @@ async function ensureTables(db: Db): Promise<number> {
           display_name text NOT NULL DEFAULT '',
           picture_url text NOT NULL DEFAULT '',
           text text NOT NULL,
+          created_at bigint NOT NULL
+        )`,
+      );
+      await runStmt(
+        sql`CREATE TABLE IF NOT EXISTS party_event_ratings (
+          id text PRIMARY KEY,
+          event_id text NOT NULL,
+          line_user_id text NOT NULL DEFAULT '',
+          display_name text NOT NULL DEFAULT '',
+          stars integer NOT NULL DEFAULT 0,
           created_at bigint NOT NULL
         )`,
       );
@@ -1347,7 +1374,8 @@ type SyncTableKey =
   | "scriptComments"
   | "scriptReports"
   | "wishes"
-  | "eventComments";
+  | "eventComments"
+  | "eventRatings";
 
 const syncStatus: PartySyncStatus = {
   ok: false,
@@ -1634,6 +1662,27 @@ const tableLoaders: { key: SyncTableKey; load: TableLoader }[] = [
       }
       memory.eventComments.clear();
       for (const [k, v] of next) memory.eventComments.set(k, v);
+      return n;
+    },
+  },
+  {
+    key: "eventRatings",
+    load: async (db) => {
+      const res = await db.execute(
+        sql`SELECT id, event_id, line_user_id, display_name, stars, created_at
+            FROM party_event_ratings ORDER BY created_at ASC`,
+      );
+      const next = new Map<string, PartyEventRating[]>();
+      let n = 0;
+      for (const r of res.rows as Record<string, unknown>[]) {
+        const rt = rowToEventRating(r);
+        const list = next.get(rt.eventId) ?? [];
+        list.push(rt);
+        next.set(rt.eventId, list);
+        n += 1;
+      }
+      memory.eventRatings.clear();
+      for (const [k, v] of next) memory.eventRatings.set(k, v);
       return n;
     },
   },
@@ -1927,7 +1976,7 @@ function rowToEvent(r: Record<string, unknown>): PartyEvent {
   return {
     id: String(r.id),
     code: String(r.code),
-    type: r.type === "escape" ? "escape" : "larp",
+    type: r.type === "escape" ? "escape" : r.type === "other" ? "other" : "larp",
     title: String(r.title),
     startsAt: Number(r.starts_at),
     city: String(r.city ?? ""),
@@ -2062,6 +2111,17 @@ function rowToEventComment(r: Record<string, unknown>): PartyEventComment {
   };
 }
 
+function rowToEventRating(r: Record<string, unknown>): PartyEventRating {
+  return {
+    id: String(r.id),
+    eventId: String(r.event_id),
+    lineUserId: String(r.line_user_id ?? ""),
+    displayName: String(r.display_name ?? ""),
+    stars: Number(r.stars ?? 0),
+    createdAt: Number(r.created_at),
+  };
+}
+
 function rowToScriptReport(r: Record<string, unknown>): PartyScriptReport {
   return {
     id: String(r.id),
@@ -2148,6 +2208,24 @@ async function dbInsertEventComment(c: PartyEventComment): Promise<void> {
     );
   } catch (err) {
     partyLog({ msg: "event comment insert failed, memory only", err: String(err) });
+  }
+}
+
+/** v66：一人一團一筆評分——先刪同人同團舊筆再寫入（重評即覆蓋）。 */
+async function dbUpsertEventRating(rt: PartyEventRating): Promise<void> {
+  const mod = await loadDbModule();
+  if (!mod) return;
+  try {
+    await ensureTables(mod.db);
+    await mod.db.execute(
+      sql`DELETE FROM party_event_ratings WHERE event_id = ${rt.eventId} AND line_user_id = ${rt.lineUserId}`,
+    );
+    await mod.db.execute(
+      sql`INSERT INTO party_event_ratings (id, event_id, line_user_id, display_name, stars, created_at)
+          VALUES (${rt.id}, ${rt.eventId}, ${rt.lineUserId}, ${rt.displayName}, ${rt.stars}, ${rt.createdAt})`,
+    );
+  } catch (err) {
+    partyLog({ msg: "event rating upsert failed, memory only", err: String(err) });
   }
 }
 
@@ -2510,15 +2588,19 @@ export function validateCreateEvent(
   if (city === null) return { ok: false, error: "city 最多 20 字" };
   let type: PartyEventType = "larp";
   if (raw.type !== undefined && raw.type !== null && raw.type !== "") {
-    if (raw.type !== "larp" && raw.type !== "escape") {
-      return { ok: false, error: "type 必須是 larp（劇本殺）或 escape（密室）" };
+    if (raw.type !== "larp" && raw.type !== "escape" && raw.type !== "other") {
+      return { ok: false, error: "type 必須是 larp（劇本殺）、escape（密室）或 other（其他局）" };
     }
     type = raw.type;
   }
   // v26：日期待定（dateText 非空）時 startsAt 可缺/為 0，createEvent
   // 會以建立日 +90 天當排序與到期錨點；沒有待定文字時維持必填。
-  const dateText = cleanOptionalText(raw.dateText, 30);
+  let dateText = cleanOptionalText(raw.dateText, 30);
   if (dateText === null) return { ok: false, error: "dateText 最多 30 字" };
+  // v66：只勾「日期待定」沒填文字 → 存固定文字「日期待定」（對照
+  // que1go：待定是一個選項，不必自己想一段文字才能開團）。團頁與
+  // 列表本來就照 dateText 顯示，所以存了就到處顯示「日期待定」。
+  if (!dateText && raw.dateTbd === true) dateText = "日期待定";
   const timeText = cleanOptionalText(raw.timeText, 30);
   if (timeText === null) return { ok: false, error: "timeText 最多 30 字" };
   const startsAt = Number(raw.startsAt ?? 0);
@@ -2802,8 +2884,8 @@ export interface CreateScriptInput {
   name: string;
   players: number;
   genres: string;
-  /** v5 分類（預設 larp） */
-  kind: PartyEventType;
+  /** v5 分類（預設 larp）；目錄只有 larp/escape 兩類 */
+  kind: "larp" | "escape";
   /** v5 城市（"" = 不限地區） */
   city: string;
   /** v5 店家/工作室（"" = 未指定） */
@@ -3986,6 +4068,234 @@ export async function deleteEventComment(id: string): Promise<boolean> {
     return true;
   }
   return false;
+}
+
+// ── v66：團後評分＋通知頁資料 ──────────────────────────────────
+// 通知頁（/notifications）五分頁：全部／待處理／報名／新團／公告。
+// 不另建通知事件表：分類全部由現有資料（joins、events、ratings）
+// 即時映射推導；公告是下方靜態清單。待處理的數字徽章 = todo 數。
+
+/** 團是否已結束（含已取消）：日期待定團的 startsAt 是錨點（建立+90 天），
+ * 錨點過了也視為結束。/g「再開一次」與評分待辦共用這個判斷。 */
+export function isEventEnded(
+  ev: Pick<PartyEvent, "status" | "startsAt">,
+  now: number,
+): boolean {
+  return ev.status === "cancelled" || ev.startsAt <= now;
+}
+
+export async function listEventRatingsByUser(
+  lineUserId: string,
+): Promise<PartyEventRating[]> {
+  ensureSyncedForRead();
+  if (!lineUserId) return [];
+  const out: PartyEventRating[] = [];
+  for (const list of memory.eventRatings.values()) {
+    for (const rt of list) if (rt.lineUserId === lineUserId) out.push(rt);
+  }
+  return out.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export type RateEventResult =
+  | { ok: true; rating: PartyEventRating }
+  | { ok: false; error: string };
+
+/** 團後評分：只有被團主接受（accepted）的成員、團已結束且未取消、
+ * 才能評；stars 1–5 整數。重評覆蓋舊分。 */
+export async function rateEvent(
+  eventId: string,
+  input: { lineUserId: string; displayName: string; stars: number },
+): Promise<RateEventResult> {
+  await syncFromDb();
+  const ev = memory.events.get(eventId);
+  if (!ev) return { ok: false, error: "找不到這一團" };
+  if (!input.lineUserId) return { ok: false, error: "缺少身分" };
+  if (!Number.isInteger(input.stars) || input.stars < 1 || input.stars > 5) {
+    return { ok: false, error: "評分要是 1–5 星" };
+  }
+  if (ev.status === "cancelled") return { ok: false, error: "這一團已取消，不用評分" };
+  if (ev.startsAt > Date.now()) return { ok: false, error: "這一團還沒結束，結束後再評分" };
+  const joins = memory.joins.get(eventId) ?? [];
+  const mine = joins.find(
+    (j) => j.lineUserId === input.lineUserId && j.status === "accepted",
+  );
+  if (!mine) return { ok: false, error: "只有有參加這一團的人可以評分" };
+  const list = memory.eventRatings.get(eventId) ?? [];
+  const existing = list.find((r) => r.lineUserId === input.lineUserId);
+  const rating: PartyEventRating = {
+    id: existing?.id ?? randomUUID(),
+    eventId,
+    lineUserId: input.lineUserId,
+    displayName: cleanText(input.displayName, 50) || mine.displayName,
+    stars: input.stars,
+    createdAt: Date.now(),
+  };
+  const next = list.filter((r) => r.lineUserId !== input.lineUserId);
+  next.push(rating);
+  memory.eventRatings.set(eventId, next);
+  await dbUpsertEventRating(rating);
+  return { ok: true, rating };
+}
+
+export type PartyNotificationCategory = "todo" | "application" | "new" | "announcement";
+
+export interface PartyNotification {
+  id: string;
+  category: PartyNotificationCategory;
+  title: string;
+  body: string;
+  href: string;
+  /** epoch ms，排序用（新到舊） */
+  at: number;
+  /** category=todo 且是評分待辦時帶團 code，通知頁直接在卡上評分 */
+  rateEventCode?: string;
+}
+
+/** 公告（靜態）：新功能上線時往上加一筆，at 用上線日 00:00（Asia/Taipei 約略即可）。 */
+export const PARTY_ANNOUNCEMENTS: Array<{
+  at: number;
+  title: string;
+  body: string;
+  href: string;
+}> = [
+  {
+    at: Date.UTC(2027, 0, 2, 0, 0),
+    title: "通知頁上線",
+    body: "通知改成五分頁：全部、待處理、報名、新團、公告。參加過的團結束後，可以在「待處理」幫那一團評分。",
+    href: "/notifications",
+  },
+  {
+    at: Date.UTC(2027, 0, 2, 0, 0),
+    title: "開團多了「其他局」",
+    body: "揪團不只劇本殺和密室了——桌遊、運動、聚餐等其他局也能開，標題和地點自己填。",
+    href: "/party",
+  },
+  {
+    at: Date.UTC(2026, 11, 29, 0, 0),
+    title: "揪團系統上線",
+    body: "找團、申請加入、主揪審核都在這裡；申請結果會用 LINE 通知你。",
+    href: "/party",
+  },
+];
+
+const NEW_EVENT_WINDOW_MS = 14 * 24 * 3600 * 1000;
+
+/** 通知推導（純函數，可單測）：分類映射——
+ * 待處理：站主的待審核申請＋我參加過、已結束、還沒評分的團；
+ * 報名：我的申請狀態＋（站主）收到的申請；
+ * 新團：14 天內新開、還在招募、不是我開的團；
+ * 公告：PARTY_ANNOUNCEMENTS。 */
+export function deriveNotifications(
+  events: PartyEventWithJoins[],
+  myRatings: PartyEventRating[],
+  uid: string,
+  isOwner: boolean,
+  now: number,
+): { items: PartyNotification[]; todoCount: number } {
+  const items: PartyNotification[] = [];
+  const ratedEventIds = new Set(myRatings.map((r) => r.eventId));
+  for (const ev of events) {
+    const href = `/g/${ev.code}`;
+    const mine = uid ? ev.joins.find((j) => j.lineUserId === uid) : undefined;
+    // 待處理（站主）：待審核申請
+    if (isOwner && ev.pendingCount > 0) {
+      const pendings = ev.joins.filter((j) => j.status === "pending");
+      items.push({
+        id: `todo-pending-${ev.id}`,
+        category: "todo",
+        title: `《${ev.title}》有 ${ev.pendingCount} 筆申請待審核`,
+        body: "點進去看名單，按「收」或「婉拒」。",
+        href,
+        at: pendings.length ? Math.max(...pendings.map((j) => j.createdAt)) : ev.createdAt,
+      });
+    }
+    // 待處理（成員）：參加過、已結束、未評分 → 評分卡
+    if (
+      mine &&
+      mine.status === "accepted" &&
+      ev.status !== "cancelled" &&
+      ev.startsAt <= now &&
+      !ratedEventIds.has(ev.id)
+    ) {
+      items.push({
+        id: `todo-rate-${ev.id}`,
+        category: "todo",
+        title: `《${ev.title}》玩得怎麼樣？`,
+        body: "幫這一團評個分，給主揪和其他人參考。",
+        href,
+        at: ev.startsAt,
+        rateEventCode: ev.code,
+      });
+    }
+    // 報名：我的申請動態
+    if (mine) {
+      const label =
+        mine.status === "accepted"
+          ? "你的申請被接受了"
+          : mine.status === "declined"
+            ? "你的申請被婉拒了"
+            : mine.status === "waitlist"
+              ? "你已加入候補名單"
+              : "申請已送出，等主揪確認";
+      items.push({
+        id: `app-mine-${mine.id}`,
+        category: "application",
+        title: `《${ev.title}》${label}`,
+        body: ev.dateText || "",
+        href,
+        at: mine.createdAt,
+      });
+    }
+    // 報名（站主）：收到的申請（待審核的已在待處理，這裡列其餘狀態）
+    if (isOwner) {
+      for (const j of ev.joins) {
+        if (j.status === "pending") continue;
+        const label =
+          j.status === "accepted"
+            ? "已加入"
+            : j.status === "declined"
+              ? "已被婉拒"
+              : "在候補名單";
+        items.push({
+          id: `app-host-${j.id}`,
+          category: "application",
+          title: `${j.displayName || "有人"}申請《${ev.title}》${label}`,
+          body: "",
+          href,
+          at: j.createdAt,
+        });
+      }
+    }
+    // 新團：14 天內開的、招募中、不是我開的（站主開的團不列給站主自己）
+    if (
+      !isOwner &&
+      ev.status === "open" &&
+      ev.startsAt > now &&
+      ev.createdAt >= now - NEW_EVENT_WINDOW_MS &&
+      (!mine || mine.status === "declined")
+    ) {
+      items.push({
+        id: `new-${ev.id}`,
+        category: "new",
+        title: `新團：《${ev.title}》`,
+        body: [ev.dateText || "", ev.city, ev.venue].filter(Boolean).join("・"),
+        href,
+        at: ev.createdAt,
+      });
+    }
+  }
+  for (const a of PARTY_ANNOUNCEMENTS) {
+    items.push({
+      id: `ann-${a.at}-${a.title}`,
+      category: "announcement",
+      title: a.title,
+      body: a.body,
+      href: a.href,
+      at: a.at,
+    });
+  }
+  items.sort((a, b) => b.at - a.at);
+  return { items, todoCount: items.filter((i) => i.category === "todo").length };
 }
 
 export interface EventCommentWithEvent extends PartyEventComment {

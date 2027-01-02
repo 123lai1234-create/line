@@ -104,7 +104,7 @@ export function ticketFlexDataFromEvent(
   if (opts.specText === undefined) {
     const segs: string[] = [];
     const players = sc?.players || ev.seatsTotal;
-    if (players > 0) segs.push(ev.type === "escape" ? `${players} 人` : `${players} 人本`);
+    if (players > 0) segs.push(ev.type === "larp" ? `${players} 人本` : `${players} 人`);
     if (sc) segs.push(...splitGenres(sc.genres));
     if (sc?.durationText) segs.push(sc.durationText);
     spec = segs.join("・");

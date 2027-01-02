@@ -633,7 +633,7 @@ ${o.extraHead ?? ""}
   <nav>${navA("/party", "找團", "home")}${navA("/scripts", "劇本", "scripts")}${navA("/stores", "店家", "stores")}</nav>
   <form class="srch" action="/scripts" method="get" role="search">${ICON.search}<input name="q" type="search" placeholder="搜尋劇本" aria-label="搜尋劇本或密室"></form>
   ${o.loggedIn
-    ? `<div class="icns"><a class="icb" href="/me" aria-label="通知">${ICON.bell}</a><a class="icb av" href="/me" aria-label="我的">${ICON.user}</a></div>`
+    ? `<div class="icns"><a class="icb" href="/notifications" aria-label="通知">${ICON.bell}</a><a class="icb av" href="/me" aria-label="我的">${ICON.user}</a></div>`
     : `<div class="icns"><button class="lgin" id="loginBtn" type="button">登入</button></div>`}
   <div class="who"><a class="cta" href="/party/host">我要開團</a></div>
 </div></header>

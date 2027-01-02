@@ -8,6 +8,9 @@ import {
   addWish,
   addEventComment,
   declineJoin,
+  deriveNotifications,
+  listEventRatingsByUser,
+  rateEvent,
   formatEventWhen,
   formatWhenParts,
   getEventByCode,
@@ -37,6 +40,7 @@ import {
   waitForPartyData,
   type PartyEventType,
   type PartyEventWithJoins,
+  type PartyNotification,
   type PartyScript,
   type PartyVenue,
   type UserScriptMark,
@@ -222,7 +226,7 @@ function renderEventPage(
   const ogImage = `${assetBaseUrl(req)}/og/${ev.code}.png?v=${ev.headcount}`;
   const liffId = process.env.PARTY_LIFF_ID ?? "";
   const sc = opts.script;
-  const main = ev.type === "escape" ? "密室" : (sc ? (splitGenres(sc.genres)[0] ?? "劇本") : "劇本");
+  const main = ev.type === "escape" ? "密室" : ev.type === "other" ? "其他" : (sc ? (splitGenres(sc.genres)[0] ?? "劇本") : "劇本");
   const genres = sc ? splitGenres(sc.genres) : [];
   const cancelled = ev.status === "cancelled";
   const closed = ev.status !== "open";
@@ -260,7 +264,7 @@ function renderEventPage(
   // 規格列（範本序：人本・類型・時長・男女比；本站有的欄位才列）
   const specSegs: string[] = [];
   const players = sc?.players || ev.seatsTotal;
-  if (players > 0) specSegs.push(ev.type === "escape" ? `${players} 人` : `${players} 人本`);
+  if (players > 0) specSegs.push(ev.type === "larp" ? `${players} 人本` : `${players} 人`);
   for (const g of genres) specSegs.push(g);
   if (sc?.durationText) specSegs.push(sc.durationText);
   if (sc && (sc.male > 0 || sc.female > 0)) specSegs.push(`${sc.male} 男 ${sc.female} 女`);
@@ -364,7 +368,7 @@ function renderEventPage(
   <div class="gsec" id="ownerCard" hidden>
     <h2>報名的人</h2>
     <div id="ownerRoster"></div>
-    ${opts.isAdmin ? `<div class="ops" style="margin-top:14px"><a class="bt line" href="/party-admin">到管理頁修改／取消這一團</a><a class="bt line" href="/party-admin?copy=${escapeHtml(ev.id)}">複製成新的一團</a></div>` : ""}
+    ${opts.isAdmin ? `<div class="ops" style="margin-top:14px"><a class="bt line" href="/party-admin">到管理頁修改／取消這一團</a><a class="bt line" href="/party-admin?copy=${escapeHtml(ev.id)}">${cancelled || ev.startsAt <= Date.now() ? "再開一次（複製成新團）" : "複製成新的一團"}</a></div>` : ""}
   </div>
   ${othersHtml}
   <div class="gsec">
@@ -919,6 +923,21 @@ ${liffId ? '<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></scri
         ul3.appendChild(li);
       });
       box.appendChild(ul3);
+    }
+    // v66：再開一次——已取消或已結束的團，團主一鍵複製成新團
+    // （帶原設定、日期清空重選）。admin session 的版本由伺服器
+    // 渲染在 ownerCard 裡，這裡只補 LIFF 團主（經 host/enter 換
+    // session 再帶 copy 參數進管理頁）。
+    if (ownerMode !== "admin" && (ev.status === "cancelled" || (ev.startsAt && ev.startsAt <= Date.now()))) {
+      var ops = document.createElement("div");
+      ops.className = "ops";
+      ops.style.marginTop = "14px";
+      var ra = document.createElement("a");
+      ra.className = "bt line";
+      ra.textContent = "再開一次（複製成新團）";
+      ra.href = "/party/host/enter?uid=" + encodeURIComponent(myUid) + "&copy=" + encodeURIComponent(ev.id);
+      ops.appendChild(ra);
+      box.appendChild(ops);
     }
     applyFocus();
   }
@@ -1958,7 +1977,7 @@ router.get("/ticket/:code.png", async (req, res) => {
   const status = ev.status === "cancelled" ? "已取消" : ev.status === "closed" ? "已截止" : spotsLeft <= 0 ? "已額滿" : "招募中";
   const specSegs: string[] = [];
   const players = script?.players || ev.seatsTotal;
-  if (players > 0) specSegs.push(ev.type === "escape" ? `${players} 人` : `${players} 人本`);
+  if (players > 0) specSegs.push(ev.type === "larp" ? `${players} 人本` : `${players} 人`);
   if (script) specSegs.push(...splitGenres(script.genres));
   if (script?.durationText) specSegs.push(script.durationText);
   try {
@@ -2038,7 +2057,7 @@ function toCard(
 ): CardData {
   const sc = scriptByName.get(ev.title);
   const main =
-    ev.type === "escape" ? "密室" : sc ? (splitGenres(sc.genres)[0] ?? "劇本") : "劇本";
+    ev.type === "escape" ? "密室" : ev.type === "other" ? "其他" : sc ? (splitGenres(sc.genres)[0] ?? "劇本") : "劇本";
   const vn = venuesByName.get(ev.venue);
   return {
     code: ev.code,
@@ -2804,6 +2823,7 @@ router.get("/me", async (req, res) => {
   <div class="row">
     <a class="bt pink" href="/party-admin">前往開團管理</a>
     <a class="bt line" href="/party/host">我要開團</a>
+    <a class="bt line" href="/notifications">通知</a>
   </div>
   <div class="sh"><h2>我開的團</h2><a href="/party-admin">開團管理 ›</a></div>
   ${pendingTotal ? `<p class="menote">有 <b>${pendingTotal}</b> 筆申請待審核，<a href="/party-admin">去管理頁審核 ›</a></p>` : ""}
@@ -2845,6 +2865,7 @@ router.get("/me", async (req, res) => {
   </div>
   <div id="meMain" hidden>
     <p class="mehello" id="meHello">你好</p>
+    <div class="row"><a class="bt line" href="/notifications">通知</a></div>
     <div class="row" id="meAdminRow" hidden><a class="bt pink" href="/party-admin">前往開團管理</a></div>
     <div class="sh"><h2>我開的團</h2></div>
     <div id="meHosted"></div>
@@ -3002,6 +3023,290 @@ router.post("/me/data", async (req, res) => {
   res.json({ ok: true, displayName, pictureUrl, ...data });
 });
 
+// ── v66：通知頁（照 que1go 五分頁：全部／待處理／報名／新團／公告）。
+// 資料由 service 的 deriveNotifications 從 joins/events/ratings 即時
+// 推導，不另存通知事件。待處理分頁帶未處理數徽章；評分待辦卡直接
+// 在卡上點星星（POST /notifications/rate）。身分認法比照 /me/data。
+async function buildNotificationsData(uid: string, sessionOwner: boolean) {
+  const ownerId = (process.env.OWNER_LINE_USER_ID ?? "").trim();
+  const isOwner = sessionOwner || Boolean(uid && ownerId && uid === ownerId);
+  const [events, ratings] = await Promise.all([
+    listEvents(),
+    listEventRatingsByUser(uid),
+  ]);
+  return { isOwner, ...deriveNotifications(events, ratings, uid, isOwner, Date.now()) };
+}
+
+/** /me/data 同款身分解析（idToken 驗章 → admin session → 未設 LIFF 時 body.uid）。 */
+async function resolveDataIdentity(
+  req: Request,
+): Promise<
+  | { ok: true; uid: string; displayName: string; pictureUrl: string }
+  | { ok: false; status: number; error: string }
+> {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const ownerId = (process.env.OWNER_LINE_USER_ID ?? "").trim();
+  const idToken = typeof body.idToken === "string" ? body.idToken.trim() : "";
+  if (idToken) {
+    const identity = await verifyLiffIdToken(idToken);
+    if (!identity) {
+      return { ok: false, status: 401, error: "LINE 登入驗證失敗，請在 LINE 裡重新開啟此頁再試一次" };
+    }
+    return { ok: true, uid: identity.lineUserId, displayName: identity.displayName, pictureUrl: identity.pictureUrl };
+  }
+  if (isOwnerRequest(req)) {
+    return { ok: true, uid: ownerId, displayName: "站主", pictureUrl: "" };
+  }
+  if ((process.env.PARTY_LIFF_ID ?? "").trim()) {
+    return { ok: false, status: 401, error: "請先用 LINE 登入" };
+  }
+  const uid = typeof body.uid === "string" ? body.uid.trim() : "";
+  if (!uid) return { ok: false, status: 400, error: "缺少身分" };
+  return {
+    ok: true,
+    uid,
+    displayName: typeof body.displayName === "string" ? body.displayName.trim() : "",
+    pictureUrl: "",
+  };
+}
+
+const NOTIF_STYLE = `<style>
+.ntabs{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 14px}
+.ntabs button{font:inherit;font-size:14px;font-weight:800;padding:8px 14px;border-radius:99px;border:1px solid #dfe5ea;background:#fff;color:inherit;cursor:pointer}
+.ntabs button.on{background:var(--dark);color:#fff;border-color:var(--dark)}
+.nbadge{display:inline-block;min-width:20px;text-align:center;background:#e0245e;color:#fff;border-radius:99px;font-size:12px;padding:1px 6px;margin-left:6px}
+.nrow{display:block;padding:13px 4px;border-bottom:1px solid #e8edf1;text-decoration:none;color:inherit}
+.nrow b{font-size:15.5px;display:block}
+.nrow small{color:var(--sub);font-size:13px;display:block;margin-top:2px;line-height:1.5}
+.nrow .ntime{color:var(--sub);font-size:12px}
+.ncard{padding:13px 4px;border-bottom:1px solid #e8edf1}
+.ncard b{font-size:15.5px;display:block}
+.ncard small{color:var(--sub);font-size:13px;display:block;margin-top:2px;line-height:1.5}
+.stars{display:flex;gap:6px;margin-top:8px}
+.stars button{font-size:26px;line-height:1;background:none;border:none;cursor:pointer;color:#f5a623;padding:2px}
+.stars button.off{color:#cfd6dc}
+.nrated{color:#1a9e54;font-weight:800;font-size:14px;margin-top:8px}
+</style>`;
+
+const NOTIF_TABS_HTML = `<div class="ntabs" role="tablist" aria-label="通知分類">
+  <button type="button" data-tab="all" class="on">全部</button>
+  <button type="button" data-tab="todo">待處理<span class="nbadge" id="nTodoBadge" hidden></span></button>
+  <button type="button" data-tab="application">報名</button>
+  <button type="button" data-tab="new">新團</button>
+  <button type="button" data-tab="announcement">公告</button>
+</div>
+<div id="nList"></div>
+<p class="meempty" id="nEmpty" hidden>這個分類目前沒有通知。</p>`;
+
+// 通知頁共用前端：window.__NOTIF__ = { mode: "session"|"liff", liffId }
+// session 模式資料由伺服器內嵌（window.__NOTIF_DATA__）；liff 模式
+// 登入後 POST /notifications/data 取。評分一律 POST /notifications/rate。
+const NOTIF_JS = `<script>
+(function(){
+  var cfg = window.__NOTIF__ || { mode: "session" };
+  var tab = "all";
+  var data = null;
+  var idToken = "";
+  function el(tag, cls, text){
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function fmtTime(ts){
+    var d = new Date(ts);
+    return (d.getMonth() + 1) + "/" + d.getDate() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+  function render(){
+    if (!data) return;
+    var badge = document.getElementById("nTodoBadge");
+    if (data.todoCount > 0) { badge.hidden = false; badge.textContent = String(data.todoCount); }
+    else badge.hidden = true;
+    document.querySelectorAll(".ntabs button").forEach(function(b){
+      b.classList.toggle("on", b.getAttribute("data-tab") === tab);
+    });
+    var box = document.getElementById("nList");
+    box.innerHTML = "";
+    var rows = (data.items || []).filter(function(n){ return tab === "all" || n.category === tab; });
+    document.getElementById("nEmpty").hidden = rows.length > 0;
+    rows.forEach(function(n){
+      if (n.rateEventCode) {
+        var card = el("div", "ncard");
+        card.appendChild(el("b", "", n.title));
+        if (n.body) card.appendChild(el("small", "", n.body));
+        var stars = el("div", "stars");
+        for (var s = 1; s <= 5; s++) {
+          (function(star){
+            var b = el("button", "off", "★");
+            b.type = "button";
+            b.setAttribute("aria-label", star + " 星");
+            b.addEventListener("click", function(){ rate(n.rateEventCode, star, card); });
+            stars.appendChild(b);
+          })(s);
+        }
+        card.appendChild(stars);
+        box.appendChild(card);
+        return;
+      }
+      var a = el("a", "nrow");
+      a.href = n.href || "#";
+      a.appendChild(el("b", "", n.title));
+      if (n.body) a.appendChild(el("small", "", n.body));
+      a.appendChild(el("span", "ntime", fmtTime(n.at)));
+      box.appendChild(a);
+    });
+  }
+  function rate(code, star, card){
+    var body = { code: code, stars: star };
+    if (idToken) body.idToken = idToken;
+    fetch("/notifications/rate", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(function(r){
+      return r.json().then(function(j){
+        if (!r.ok) throw new Error(j && j.error ? j.error : "評分失敗");
+        return j;
+      });
+    }).then(function(j){
+      if (j.notifications) { data = j.notifications; render(); }
+      else {
+        card.querySelector(".stars").remove();
+        card.appendChild(el("p", "nrated", "已評 " + star + " 星，謝謝！"));
+      }
+    }).catch(function(err){
+      alert((err && err.message) || "評分失敗，請再試一次");
+    });
+  }
+  document.querySelectorAll(".ntabs button").forEach(function(b){
+    b.addEventListener("click", function(){ tab = b.getAttribute("data-tab"); render(); });
+  });
+  if (cfg.mode === "session") {
+    data = window.__NOTIF_DATA__ || null;
+    render();
+    return;
+  }
+  var hint = document.getElementById("nHint");
+  var btn = document.getElementById("nLogin");
+  liff.init({ liffId: cfg.liffId }).then(function(){
+    if (!liff.isLoggedIn()) {
+      btn.addEventListener("click", function(){ liff.login({ redirectUri: location.href }); });
+      return;
+    }
+    try { idToken = liff.getIDToken() || ""; } catch (e) { idToken = ""; }
+    if (!idToken) { hint.textContent = "拿不到登入憑證，請在 LINE App 裡開啟此頁再試一次。"; return; }
+    document.getElementById("nWall").hidden = true;
+    document.getElementById("nMain").hidden = false;
+    hint = null;
+    return fetch("/notifications/data", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ idToken: idToken })
+    }).then(function(r){
+      return r.json().then(function(j){
+        if (!r.ok) throw new Error(j && j.error ? j.error : "載入失敗");
+        return j;
+      });
+    }).then(function(j){ data = j; render(); });
+  }).catch(function(err){
+    if (hint) hint.textContent = (err && err.message) ? err.message : "LIFF 初始化失敗，請改在 LINE App 裡開啟此頁。";
+  });
+})();
+</script>`;
+
+router.get("/notifications", async (req, res) => {
+  const liffId = (process.env.PARTY_LIFF_ID ?? "").trim();
+  if (isOwnerRequest(req)) {
+    const ownerId = (process.env.OWNER_LINE_USER_ID ?? "").trim();
+    const data = await buildNotificationsData(ownerId, true);
+    const body = `${heroHtml("通知", "")}
+<div class="pan"><div class="w">
+  <p class="mehello">站主，你好</p>
+  ${NOTIF_TABS_HTML}
+  <p class="memini">申請結果也會用 LINE 推播給你，這頁是站內總覽。</p>
+</div></div>${ME_STYLE}${NOTIF_STYLE}
+<script>window.__NOTIF__ = { mode: "session" }; window.__NOTIF_DATA__ = ${jsonForScript(data)};</script>
+${NOTIF_JS}`;
+    res.type("html").send(
+      uiShell({
+        title: "通知｜不說揪團",
+        desc: "待處理、報名、新團與公告通知。",
+        active: "me",
+        loggedIn: true,
+        body,
+      }),
+    );
+    return;
+  }
+  const wall = liffId
+    ? `<div id="nWall">
+    <p style="text-align:center;color:var(--sub);margin:0 0 16px" id="nHint">用 LINE 登入後，就能看到你的通知。</p>
+    <p style="text-align:center"><button class="bt lgreen" id="nLogin" type="button" style="max-width:340px;margin:0 auto">用 LINE 登入</button></p>
+  </div>
+  <div id="nMain" hidden>
+    ${NOTIF_TABS_HTML}
+  </div>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script>window.__NOTIF__ = { mode: "liff", liffId: ${JSON.stringify(liffId)} };</script>
+${NOTIF_JS}`
+    : `<div class="emp">
+    <p class="big">通知都在 LINE 裡</p>
+    <p>申請結果會用 LINE 推播給你；在 LINE 裡開啟此頁並登入，也能看站內通知總覽。</p>
+    <div class="row"><a class="bt pink" href="https://line.me/R/ti/p/@787wrtgy" target="_blank" rel="noopener">加 LINE 小幫手</a><a class="bt line" href="/party">去找團</a></div>
+  </div>`;
+  const body = `${heroHtml("通知", "")}
+<div class="pan"><div class="w">
+  ${wall}
+</div></div>${ME_STYLE}${NOTIF_STYLE}`;
+  res.type("html").send(
+    uiShell({
+      title: "通知｜不說揪團",
+      desc: "待處理、報名、新團與公告通知。",
+      active: "me",
+      body,
+    }),
+  );
+});
+
+router.post("/notifications/data", async (req, res) => {
+  await waitForPartyData(PARTY_READ_WAIT_MS);
+  const identity = await resolveDataIdentity(req);
+  if (!identity.ok) {
+    res.status(identity.status).json({ error: identity.error });
+    return;
+  }
+  const data = await buildNotificationsData(identity.uid, isOwnerRequest(req));
+  res.json({ ok: true, displayName: identity.displayName, pictureUrl: identity.pictureUrl, ...data });
+});
+
+router.post("/notifications/rate", async (req, res) => {
+  await waitForPartyData(PARTY_READ_WAIT_MS);
+  const identity = await resolveDataIdentity(req);
+  if (!identity.ok) {
+    res.status(identity.status).json({ error: identity.error });
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const code = typeof body.code === "string" ? body.code.trim() : "";
+  const stars = Number(body.stars);
+  const ev = code ? await getEventByCode(code) : null;
+  if (!ev) {
+    res.status(404).json({ error: "找不到這一團" });
+    return;
+  }
+  const result = await rateEvent(ev.id, {
+    lineUserId: identity.uid,
+    displayName: identity.displayName,
+    stars,
+  });
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  const data = await buildNotificationsData(identity.uid, isOwnerRequest(req));
+  res.json({ ok: true, rating: result.rating, notifications: data });
+});
+
 // ── v3：開團改站主專用。/party/new 不再是公開表單，直接 302 導向
 // 管理頁 /party-admin——該頁未登入會先顯示密碼登入、登入後就是完整
 // 開團表單（全站唯一開團入口），舊連結/書籤也不會撞到死頁。 ──
@@ -3038,7 +3343,10 @@ router.get("/party/host/enter", (req, res) => {
     secure: process.env.NODE_ENV === "production",
     maxAge: SESSION_MAX_AGE_MS,
   });
-  res.redirect(302, "/party-admin");
+  // v66：/g「再開一次」帶 copy=<eventId> 進來 → 換完 session 直接
+  // 進管理頁的複製開團（prefillFromEvent 會清日期重選）。
+  const copy = typeof req.query.copy === "string" ? req.query.copy : "";
+  res.redirect(302, /^[\w-]{1,64}$/.test(copy) ? `/party-admin?copy=${encodeURIComponent(copy)}` : "/party-admin");
 });
 
 router.get("/party/host", (req, res) => {
@@ -3523,7 +3831,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
         </div>
       </div>
       <label>分類</label>
-      <select id="fType"><option value="larp">劇本殺</option><option value="escape">密室逃脫</option></select>
+      <select id="fType"><option value="larp">劇本殺</option><option value="escape">密室逃脫</option><option value="other">其他局</option></select>
       <label>地區（選城市）</label>
       <select id="citySel"><option value="__none__">選擇地區</option></select>
       <p class="summary-line" id="catalogSummary"></p>
@@ -3745,6 +4053,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     return segs.join("・");
   }
   function currentTitle() {
+    if (curKind() === "other") return $("fTitle").value.trim();
     if (selected && selected.kind === "script") return selected.script.name;
     if (selected && selected.kind === "custom") return $("fTitle").value.trim();
     return "";
@@ -3753,12 +4062,13 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   // 點選清單）；選作品區文案跟著分類走（劇本殺=劇本、密室=主題），
   // 兩邊的已選狀態（選中作品/類型篩選/搜尋字/自訂名）分開
   // 存進 kindState，切換時存舊取新、不互相污染。
-  function curKind() { return $("fType").value === "escape" ? "escape" : "larp"; }
-  function kindNoun() { return curKind() === "escape" ? "主題" : "劇本"; }
+  function curKind() { return $("fType").value === "escape" ? "escape" : $("fType").value === "other" ? "other" : "larp"; }
+  function kindNoun() { return curKind() === "escape" ? "主題" : curKind() === "other" ? "標題" : "劇本"; }
   var lastKind = "larp";
   var kindState = {
     larp: { selected: null, genre: "", q: "", customTitle: "" },
-    escape: { selected: null, genre: "", q: "", customTitle: "" }
+    escape: { selected: null, genre: "", q: "", customTitle: "" },
+    other: { selected: null, genre: "", q: "", customTitle: "" }
   };
   function saveKindState(k) {
     var st = kindState[k];
@@ -3778,6 +4088,41 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     $("sSearch").placeholder = esc ? "打一兩個字找主題" : "打一兩個字找劇本";
     $("customTitleLabel").textContent = esc ? "自訂主題名／標題" : "自訂劇本名／標題";
     $("capLabel").textContent = esc ? "總名額（選主題後自動帶入人數，可改）" : "總名額（選劇本後自動帶入人數，可改）";
+  }
+  function detailsBySummary(text) {
+    var found = null;
+    document.querySelectorAll("details.mini").forEach(function (d) {
+      var s = d.querySelector("summary");
+      if (s && s.textContent.indexOf(text) >= 0) found = d;
+    });
+    return found;
+  }
+  // v66：其他局——不綁目錄/店家：藏起劇本挑選整區與場地挑選鈕，
+  // 標題走 fTitle 自由填、地點走自訂地點欄（venueChoice=__custom__）。
+  function applyTypeUi() {
+    var other = curKind() === "other";
+    ["scriptLabel", "sSearch", "scriptGrid", "catalogSummary"].forEach(function (id) {
+      var e = $(id); if (e) e.classList.toggle("hidden", other);
+    });
+    ["genreSel", "playedSel"].forEach(function (id) {
+      var e = $(id); if (!e) return;
+      if (e.previousElementSibling) e.previousElementSibling.classList.toggle("hidden", other);
+      e.classList.toggle("hidden", other);
+    });
+    var catDetails = detailsBySummary("管理劇本目錄");
+    if (catDetails) catDetails.classList.toggle("hidden", other);
+    if (other) {
+      show("customTitleBox");
+      $("customTitleLabel").textContent = "活動標題";
+      $("fTitle").placeholder = "例：週六晚上桌遊局";
+      $("fVenueBtn").classList.add("hidden");
+      $("venueList").classList.add("hidden");
+      venueChoice = "__custom__";
+      show("venueCustomBox");
+    } else {
+      $("fVenueBtn").classList.remove("hidden");
+      applyKindWording();
+    }
   }
   function fillSelect(sel, defs, want) {
     sel.innerHTML = "";
@@ -4029,6 +4374,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     return q;
   }
   function loadCatalog() {
+    // v66：其他局不綁目錄，不抓劇本（kind=other 後端也沒有目錄）。
+    if (curKind() === "other") { scripts = []; renderGrid(); refresh(); return; }
     fetch("/api/party-admin/scripts" + catalogQuery()).then(function (r) { return r.json(); }).then(function (data) {
       scripts = data.scripts || [];
       citiesFromScripts = data.cities || [];
@@ -4039,6 +4386,8 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     }).catch(function () {});
   }
   function loadVenues() {
+    // v66：其他局用地點自由填，不抓場地目錄（避免 kind=other 回空清掉快取）。
+    if (curKind() === "other") { renderVenueList(); return; }
     fetch("/api/party-admin/venues" + catalogQuery()).then(function (r) { return r.json(); }).then(function (data) {
       venuesCache = data.venues || [];
       citiesFromVenues = data.cities || [];
@@ -4098,14 +4447,14 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     var title = currentTitle();
     var genreText = "";
     if (selected && selected.kind === "script") genreText = scriptMeta(selected.script);
-    else genreText = [$("fCap").value ? $("fCap").value + (curKind() === "escape" ? " 人" : " 人本") : "", selGenre].filter(Boolean).join("・");
+    else genreText = [$("fCap").value ? $("fCap").value + (curKind() === "larp" ? " 人本" : " 人") : "", selGenre].filter(Boolean).join("・");
     $("pvTile").childNodes[0].textContent = title || kindNoun();
     $("pvTile").style.background = tileColor(selected && selected.kind === "script" ? selected.script.genres : selGenre);
     var pvImg = $("pvCover");
     var coverUrl = selected && selected.kind === "script" ? selected.script.coverUrl || "" : "";
     if (coverUrl) { pvImg.src = coverUrl; pvImg.classList.remove("hidden"); }
     else { pvImg.removeAttribute("src"); pvImg.classList.add("hidden"); }
-    $("pvTitle").textContent = title ? "《" + title + "》" : (curKind() === "escape" ? "選一款主題" : "選一本劇本");
+    $("pvTitle").textContent = title ? "《" + title + "》" : (curKind() === "escape" ? "選一款主題" : curKind() === "other" ? "輸入活動標題" : "選一本劇本");
     $("pvSub").textContent = genreText || "人數・類型";
     var whenText = "日期";
     if ($("fDateTbd").checked) {
@@ -4133,8 +4482,9 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     var missing = [];
     if (!title) missing.push(kindNoun());
     if (selCity === null) missing.push("地區");
-    if ($("fDateTbd").checked) { if (!$("fDateText").value.trim()) missing.push("日期文字"); }
-    else if (!$("fDate").value) missing.push("日期");
+    // v66：日期待定只要勾了就好，文字可空（送出時自動補「日期待定」，
+    // 對照 que1go 的待定選項，不必自己想一段文字）。
+    if (!$("fDateTbd").checked && !$("fDate").value) missing.push("日期");
     if (!$("fDateTbd").checked && !$("fTimeTbd").checked && !$("fTime").value) missing.push("時間");
     if ($("fTimeTbd").checked && !$("fTimeText").value.trim()) missing.push("時間文字");
     if (!currentVenue()) missing.push("地點");
@@ -4145,6 +4495,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
   function loadScripts() { loadCatalog(); }
   function initCreate() {
     applyKindWording();
+    applyTypeUi();
     loadCatalog();
     loadVenues();
     // v29：日期欄下限設今天，日曆直接翻不到過去（後端仍會再驗）。
@@ -4156,6 +4507,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       lastKind = curKind();
       applyKindWording();
       restoreKindState(lastKind);
+      applyTypeUi();
       loadCatalog();
       loadVenues();
       refresh();
@@ -4272,7 +4624,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
     }
     var total = Number($("fCap").value || 0);
     var sum = needSum();
-    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, dateText: dateTbd ? $("fDateText").value.trim() : "", timeText: timeTbd ? $("fTimeText").value.trim() : "", city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: ($("fSubsidyOn").checked && Math.floor(Number($("fSubsidyAmt").value || 0)) > 0) ? String(Math.floor(Number($("fSubsidyAmt").value))) : copySubsidy, groupUrl: $("fGroupUrl").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, booked: $("fBooked").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, memberNote: $("fMemberNote").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : (copyCover || "") };
+    var body = { type: $("fType").value, title: currentTitle(), startsAt: when, dateText: dateTbd ? ($("fDateText").value.trim() || "日期待定") : "", dateTbd: dateTbd, timeText: timeTbd ? $("fTimeText").value.trim() : "", city: eventCity, venue: currentVenue(), fee: Number($("fFee").value || 0), subsidy: ($("fSubsidyOn").checked && Math.floor(Number($("fSubsidyAmt").value || 0)) > 0) ? String(Math.floor(Number($("fSubsidyAmt").value))) : copySubsidy, groupUrl: $("fGroupUrl").value, seatsTotal: total, seatsTaken: Math.max(0, total - sum), needMale: needs.needMale, needFemale: needs.needFemale, needAny: needs.needAny, canCrossdress: $("fCross").checked, beginnerOk: $("fBeginner").checked, booked: $("fBooked").checked, roleNote: $("fRole").value, contactNote: $("fContact").value, memberNote: $("fMemberNote").value, hostName: $("fHost").value, coverUrl: selected && selected.kind === "script" ? selected.script.coverUrl || "" : (copyCover || "") };
     $("createBtn").disabled = true;
     $("createBtn").textContent = "建立中…";
     fetch("/api/party-admin/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
@@ -4380,6 +4732,7 @@ const ADMIN_PAGE = `<!DOCTYPE html>
       lastKind = curKind();
       applyKindWording();
       restoreKindState(lastKind);
+      applyTypeUi();
     }
     selected = { kind: "custom" };
     show("customTitleBox");
