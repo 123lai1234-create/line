@@ -1,5 +1,6 @@
 import { textMessage, quickReply, type LineMessage, type QuickItem } from "./flex";
 import { charactersCarousel, characterDetail } from "./characters";
+import { parseMySoftwareIntent, mySoftwareReply } from "./my-software";
 import { weatherEntry, weatherFor, locByKeyword } from "./weather";
 import { stockMenu, stockTrend, parseStockIntent, hasStockMenuIntent } from "./stock";
 import { musicMenu } from "./music";
@@ -1111,6 +1112,18 @@ export async function routeMessage(
   if (/專案|作品|project|介紹/i.test(text)) {
     const hasName = /基因|ngs|互動|量化|遺傳|etf/i.test(text);
     return hasName ? withMenu(projectResult(text, ctx.websiteUrl)) : withMenu(projectsMenu());
+  }
+
+  // 我的電腦軟體清單:版主問「你知道我桌機的軟體嗎」→ 回 Muse 盤點過
+  // 的靜態清單(services/my-software.ts)。只有版主能查(個人資訊),
+  // 且要在本地腦 fallback 之前攔:腦沒有這份清單,只會瞎猜或回不懂
+  // (2027-01-02 版主實測被回 fallback 選單)。
+  const swIntent = parseMySoftwareIntent(text);
+  if (swIntent) {
+    if (!isAgentBridgeOwner(userId)) {
+      return withMenu([textMessage("查版主電腦裝什麼軟體是版主專屬功能 🙏 其他服務可以照常用下面的選單問我。")]);
+    }
+    return withMenu([textMessage(mySoftwareReply(swIntent))]);
   }
 
   // Fallback:固定功能都比對不到 → 先送桌機的本地腦自由回答(brain.ts)。
